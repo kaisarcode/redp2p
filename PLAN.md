@@ -1,0 +1,283 @@
+# REDP2P implementation plan
+
+## Objective
+
+Rebuild REDP2P as a compact native C library and CLI for direct encrypted
+peer-to-peer communication. A publisher exposes a service under a stable
+identifier for the lifetime of its publication. Independent consumers can
+connect concurrently without replacing the publication or each other.
+
+The index coordinates discovery and connection establishment over HTTPS.
+Application traffic travels directly between peers over UDP. TCP stream
+semantics are provided by librstrm (KCP); UDP retains datagram semantics.
+
+## References and scope
+
+- [Native backup](https://github.com/kaisarcode/libredp2p-bkp/tree/master):
+    functional and security reference, including native tests.
+- [Kaiman](https://gitlab.com/kaisarcode/kaiman.c): source layout, build,
+    artifact composition and dependency conventions.
+- [KCS](https://gitlab.com/kaisarcode/kcs): mandatory authoring standard.
+- [Protocol requirements](doc/protocol.md): security and topology constraints.
+- [Build contract](doc/build.md): build and distribution requirements.
+- [Tasks](TASKS.md): implementation progress and acceptance evidence.
+
+Work exclusively on the existing slave branch. Keep the clean project
+structure and build infrastructure. Write new source; do not restore the
+discarded implementation, API or one-to-one rendezvous architecture. Use
+the backup to recover observable behavior and guarantees rather than copy
+its infrastructure code or preserve its wire format.
+
+TURN, relaying, WebRTC, PHP, SQLite, JavaScript and WASM are outside scope.
+No GUI, installer, agent framework or unrelated service is required.
+Compatibility with the previous wire protocol or ABI is not required.
+
+## Composition
+
+| Dependency | Baseline | Responsibility |
+| --- | --- | --- |
+| libnetl.c | 1.0.1 | TCP and UDP socket interfaces. |
+| libhttp.c | 1.0.0 | Incremental HTTP parsing and serialization. |
+| libtls.c | 1.0.0 | Authenticated TLS sessions. |
+| libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
+| libpow.c | 1.0.0 | Opaque proof-of-work challenges and solutions. |
+| libpact.c | 1.0.1 | Noise enrollment and protected messages. |
+| libstun.c | 1.0.0 | UDP mapping, STUN transactions and datagram I/O. |
+| librstrm.c | 1.0.0 | Reliable ordered full-duplex KCP streams. |
+| libb64.c | 1.0.0 | Binary encoding only if directly required. |
+
+Resolve dependencies from their independent repositories and record the
+actual revisions used. Verify manifests, public headers and relevant tests.
+Declare only actual direct dependencies. Compose through public contracts;
+never read private binary layouts, call private symbols, duplicate existing
+algorithms or modify upstream libraries for REDP2P.
+
+REDP2P owns publication policy, rendezvous, session dispatch, authenticated
+control, resource limits, application-facing channels and their lifecycle.
+Use OS cryptographic randomness for required identifiers and credentials,
+with explicit failure. Do not implement cryptographic primitives.
+
+## Public contract
+
+Design the header before implementing domain behavior. Preserve the native
+backup's useful abstractions: index, publisher, consumer and publisher-side
+client connection. Use opaque handles, explicit options, documented status
+codes, callbacks and ownership rules. Keep library roles independent of
+application ports and local service forwarding.
+
+- Index: start, stop and list live publications.
+- Publisher: register a caller-selected ID and transport, maintain its lease,
+    accept independent clients, deliver data with client context and close.
+- Consumer: resolve a publisher ID, learn its transport, establish one
+    authenticated channel, send, receive and close.
+- Publisher client: respond, send or close independently; support directional
+    shutdown and remote EOF for TCP streams.
+- Discovery and connection errors: distinguish unavailable publication,
+    admission or authorization failure, capacity, timeout and transport error.
+
+Define whether establishment is synchronous or asynchronous, when callbacks
+can begin, callback buffer lifetime, send acceptance versus delivery,
+backpressure, shutdown, cancellation, concurrency and close-from-callback
+behavior. No callback may observe freed state. Keep the public surface small;
+do not expose STUN, KCP, Pact enrollment or index control internals.
+
+## Index
+
+Compose libnetl, libtls and libhttp. Use a separate TLS and HTTP parser
+context for each TCP connection. Require actual server certificate and
+private key configuration; clients verify the server name and configured
+CA or native trust store. No HTTP fallback or embedded production key.
+
+Maintain independent bounded state for registrations, admission challenges,
+pending connections and source/target rate accounting. Use libkv for suitable
+keyed collections. Serialize compound checks and updates. Never hold state
+locks across network I/O or application callbacks.
+
+Implement the following logical operations; choose and document the precise
+wire encoding before implementation.
+
+| Operation | Required behavior |
+| --- | --- |
+| challenge | Issue a bounded, expiring, server-originated PoW challenge. |
+| register | Verify challenge, admission policy and ID availability atomically. |
+| lookup | Resolve only a live publication and its transport/candidates. |
+| list | Return live public publication IDs without private state. |
+| heartbeat | Authenticate owner, reject replay, renew lease and update candidates. |
+| punch request | Admit bounded connection requests for a live publisher. |
+| punch poll | Authenticate the publisher and retrieve only its pending work. |
+| signaling | Exchange enrollment and connection data scoped to one request. |
+| deregister | Authenticate owner, remove publication and associated pending state. |
+
+Use public libpow challenge, solve and verify operations; keep challenge
+entities opaque. Explicitly select the configured backend, including HashWX
+where supported. Bind issuance to its intended operation and relevant
+registration data in index state, enforce configured effort and expiration,
+and atomically consume valid challenges once. Bound challenge issuance by
+source and globally; prune expired entries and reject capacity exhaustion.
+Preserve any stronger relevant backup admission guarantee without inventing
+private libpow formats.
+
+Retain global admission passwords, VIP ID reservations and reserved seats.
+Separate admission policy from control authority. A public ID never grants
+control privileges. Associate a securely generated private control credential
+and monotonic sequence with each registration. Protect control requests over
+HTTPS, validate ownership and sequence before any mutation or destructive
+read, reject stale and cross-publication requests, and scope credentials to
+the index and registration. Define retry, restart and lost-response behavior
+so control sequences do not silently invalidate legitimate publishers or
+permit replay. Do not claim support for the old HMAC format unless it is
+actually implemented.
+
+Bound registration count, pending requests per publisher and globally,
+signaling messages and bytes, source/target token buckets, HTTP input,
+response sizes and concurrent connection resources. Validate numeric ranges,
+IDs, address families, candidates and endpoint provenance; observed
+addresses are server-derived, not trusted client assertions. Preserve
+relevant destination restrictions from the backup. Define TTL, cleanup,
+idempotency and failure behavior for every temporary state transition.
+An expired or removed registration must not leave usable pending work.
+
+## Publisher and consumer lifecycle
+
+A publisher owns the registration, control credential, heartbeat and
+signaling runtime, UDP transport and independent client sessions. Its ID
+must remain available while existing consumers are connected. Renew before
+expiry, recover registration when possible without taking over another
+owner's ID, update mappings and deregister on orderly close.
+
+A consumer resolves the publisher ID, requests a connection, exchanges
+validated candidates and completes establishment within a bounded timeout.
+The consumer does not consume a publisher registration seat.
+
+Use a distinct unguessable connection identifier and bounded handshake
+state for every attempt. Scope signaling reads and writes to the intended
+publisher or connection participant; another consumer must not drain,
+replace or confirm its neighbor's pending session. Separate pending and
+established state. Failure or closure of one connection does not close
+other clients or stop the publication.
+
+## UDP path and session dispatch
+
+Use libstun through its public mapping and datagram APIs. Maintain the
+mapping on the same UDP socket used for peer traffic. Support appropriate
+host, server-reflexive and index-observed candidates without TURN. Select
+viable direct routes using bounded, authenticated connection checks and
+retry/timeouts. Do not treat an observed IP and declared port as proof of a
+public UDP mapping.
+
+Prefer a shared publisher UDP mapping with explicit session dispatch.
+Each librstrm instance receives only its own datagrams. Distinguish STUN
+messages from peer records and validate framing, source/path, session and
+integrity before delivery. Unknown or invalid datagrams must not create
+unbounded state. Maintain live mappings and clean expired attempts.
+
+## Peer security and trust
+
+Perform Pact invite, join and confirm implicitly for each connection.
+Convey enrollment only through its authorized HTTPS signaling context.
+Keep invitation and confirmation details out of the public application API
+and CLI. Enforce one-use enrollment, timeout, confirmation binding and
+revocation on failed or completed lifecycles as appropriate. Manage Pact's
+persistent scoped records explicitly; do not leave unbounded abandoned
+invitations or per-connection trust state.
+
+Authenticate the established relationship and bind protected records to the
+connection and direction. Implement freshness and replay policy in REDP2P;
+Pact itself does not reject replay. Validate bounded record lengths before
+allocation and reject invalid or unauthenticated input without exposing it
+to the application. Protect stream control traffic as well as payloads.
+
+HTTPS authenticates and protects the connection to the index. Pact
+authenticates the established cryptographic relationship and encrypts peer
+traffic. The initial enrollment does not independently authenticate a
+human, device or application identity against a malicious intermediary.
+
+The application chooses its own trust level. A public service can accept any
+established channel. A private service can validate an independently
+exchanged secret, signature or credential inside the protected channel
+before exposing data. REDP2P never requires, generates, exposes or validates
+that application-level secret. The library must allow the application to
+perform this check before forwarding sensitive application traffic.
+
+## Transport semantics
+
+For TCP, compose one librstrm stream per logical connection over its
+authenticated datagram path. Use its send, input, EOF, drain, error,
+shutdown and shutdown-complete contracts. Preserve ordered full-duplex
+bytes, backpressure, graceful directional EOF and abortive close. Do not
+reimplement KCP or assume send boundaries are preserved.
+
+For UDP, preserve one application datagram per send and receive, with
+authenticated framing, bounded datagram size and replay rejection. Do not
+force unreliable datagrams through a reliable ordered byte stream.
+
+The CLI's TCP adapter must preserve local socket EOF and half-close as far
+as required by the service contract. The current libnetl public API lacks
+directional shutdown; determine the minimal consumer-owned adapter using
+existing contracts and native socket APIs if necessary. Report any actual
+contract gap; do not modify libnetl or conceal unsupported behavior.
+
+## Source and build
+
+Keep src/libredp2p.h, src/libredp2p.c, src/redp2p.c and src/test.c.
+Use short responsibility-specific filenames such as index.c, publisher.c,
+consumer.c and session.c only when needed. Keep private helpers local;
+introduce private headers only for real shared contracts. No duplicate
+libredp2p prefixes in private filenames or generic framework.
+
+Retain Make, CMake, Ninja, manifest version authority, platform/architecture
+targets and project-local dependency acquisition. Remove the rewrite guard
+when real source exists. Keep src/.gitkeep only until the directory contains
+tracked source. Update the manifest and build dependency list together.
+
+Produce self-contained libredp2p.a and the platform shared library.
+Both incorporate every required dependency object or archive; the CLI and
+tests consume the composed static library. No separately installed kclibs
+are required at runtime. Preserve permitted platform system dependencies.
+Validate archive contents, actual exported symbols and dynamic dependencies;
+avoid accidental private dependency ABI exposure where the platform permits.
+
+## CLI
+
+Provide idx, pub and con commands as consumers of the public library.
+The index command configures the HTTPS listener, real certificate and key,
+admission policy, seats, TTL and PoW. Publisher and consumer commands accept
+the index address, appropriate ID, trust configuration and STUN settings.
+The publisher bridges to a local TCP or UDP service; the consumer exposes
+a local endpoint. Support independent concurrent local connections without
+collapsing them into a single remote stream or UDP session.
+
+Expose help, version, clear status and meaningful exit codes. Define exact
+syntax after the library contracts are established. Application-specific
+identity verification is outside the generic CLI protocol.
+
+## Implementation sequence
+
+- Define public API, wire state machines and security invariants.
+- Implement the HTTPS index and verify authorization and resource policies.
+- Implement publisher registration, renewal, discovery and signaling.
+- Implement direct UDP path establishment and session dispatch.
+- Integrate implicit Pact enrollment and protected peer records.
+- Integrate TCP and UDP channel semantics and lifecycle.
+- Implement the CLI over the public library.
+- Complete integration tests, artifact validation and documentation.
+
+Each increment must have a meaningful contract test. A later milestone
+must not conceal missing security guarantees in an earlier one.
+
+## Acceptance
+
+Reconstruct relevant native tests from the backup, excluding removed
+platforms and transports. Verify hostile index inputs, replay, capacity,
+authorization, expiry, registration recovery, parallel consumers, session
+isolation, NAT mapping, cryptographic failures, TCP and UDP semantics,
+backpressure, half-close, concurrency and cleanup.
+
+Use a local STUN responder, configured test TLS credentials and isolated
+Pact state to make local integration tests reproducible. Test independent
+idx, pub and con processes. Local tests are not evidence of interoperability
+across all NAT configurations; record actual network and platform results.
+
+Run the actual KCS validator and build/test commands where available.
+Record executed commands, results and remaining failures in TASKS.md.
+Never claim release readiness, successful builds or tests without evidence.
