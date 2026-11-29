@@ -26,17 +26,16 @@ same index and the UID it assigned to rendezvous.
 
 ## Quick start
 
-Start one index with a server certificate and private key:
+Start one signaling index:
 
 ```sh
-redp2p idx 127.0.0.1:19000 -c cert.pem -k key.pem -a my-index
+redp2p idx 127.0.0.1:19000
 ```
 
 Publish from machine A. The printed UID is the only value the consumer needs:
 
 ```sh
 redp2p pub 127.0.0.1:19000 --stun stun.example.org:3478 \
-      --ca ca.pem --authority my-index \
       --service 127.0.0.1:9000 --tcp
 # uid 4f4d4b2e-8d1a-4f3b-9c22-7a1e6d5b0c31
 ```
@@ -46,7 +45,6 @@ Pass that UID to machine B out of band, for example in a message:
 ```sh
 redp2p con 127.0.0.1:19000 4f4d4b2e-8d1a-4f3b-9c22-7a1e6d5b0c31 \
       --stun stun.example.org:3478 \
-      --ca ca.pem --authority my-index \
       --listen 127.0.0.1:9001 --tcp
 ```
 
@@ -56,20 +54,14 @@ remains UDP in both modes.
 ### CLI options
 
 ```text
-redp2p idx <host:port> -c cert -k key [-t ttl_ms] [-s seats] [-p pow] [-a authority]
+redp2p idx <host:port> [options]
 redp2p pub <index> --stun <host:port> [options]
 redp2p con <index> <uid> --stun <host:port> [options]
 
 -t MS           Registration TTL for idx (default 60000)
 -s N            Seats for idx (default 64)
--p N            Minimum HashWX effort (default 256)
--a NAME         Public proof authority (default host:port)
--c FILE         Server certificate for idx (PEM or DER)
--k FILE         Server private key for idx
---ca FILE       CA certificate used to verify the index
+-p N, --pow N   HashWX effort (default 256)
 --stun          STUN server endpoint
---pow           Client HashWX effort (default 256)
---authority     Public proof authority
 --listen        Local endpoint to expose (default 127.0.0.1:8080)
 --service       Local service to expose remotely
 --tcp           Local TCP endpoint (default)

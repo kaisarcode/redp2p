@@ -1,16 +1,16 @@
 /**
- * test_tls.h - Local test certificate for HTTPS index tests.
- * Summary: Self-signed 127.0.0.1 certificate, key and trust anchor.
+ * index-identity.h - Built-in signaling index identity.
+ * Summary: Self-signed certificate and key used by local indexes.
  *
  * Author:  KaisarCode
  * Website: https://kaisarcode.com
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#ifndef KC_REDP2P_TEST_TLS_H
-#define KC_REDP2P_TEST_TLS_H
+#ifndef KC_REDP2P_INDEX_IDENTITY_H
+#define KC_REDP2P_INDEX_IDENTITY_H
 
-static const char rp_test_certificate[] =
+static const char kc_redp2p_index_certificate[] =
     "-----BEGIN CERTIFICATE-----\n"
     "MIIDJTCCAg2gAwIBAgIUeQVvyBJhEu3045yr3nSEfa9RP6owDQYJKoZIhvcNAQEL\n"
     "BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTEyOTEzMTI1MloXDTM2MTEy\n"
@@ -32,7 +32,7 @@ static const char rp_test_certificate[] =
     "-----END CERTIFICATE-----\n"
     ;
 
-static const char rp_test_private_key[] =
+static const char kc_redp2p_index_private_key[] =
     "-----BEGIN PRIVATE KEY-----\n"
     "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDDrpHbs5pfRo4f\n"
     "seHRantuX8MGYxMSWtfT5vBcQtYTUFsi2Vh9MA+7/lYpOjifFSvOyEqwzDXaxtni\n"

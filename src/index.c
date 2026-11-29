@@ -7,11 +7,14 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-/* Windows defines interface as struct; load libnetl.h before internal.h. */
+/* Windows defines interface as struct; load libnetl.h before helper headers. */
 #include <libnetl.h>
 
-#include "internal.h"
+#include "clock.h"
+#include "identity.h"
 #include "pow.h"
+#include "threads.h"
+#include "wire.h"
 
 #include <libhttp.h>
 #include <libkv.h>

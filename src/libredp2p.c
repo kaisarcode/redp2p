@@ -7,7 +7,12 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#include "internal.h"
+#include "enrollment.h"
+#include "clock.h"
+#include "entropy.h"
+#include "identity.h"
+#include "threads.h"
+#include "wire.h"
 
 #include <stdio.h>
 #include <stdlib.h>

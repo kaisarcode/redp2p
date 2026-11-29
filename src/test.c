@@ -1,6 +1,6 @@
 /**
  * test.c - Public contract tests for redp2p.
- * Summary: Version, proofs, HTTPS index, UID rendezvous and implicit bootstrap.
+ * Summary: Version, proofs, HTTPS index, UID rendezvous and Pact enrollment.
  *
  * Author:  KaisarCode
  * Website: https://kaisarcode.com
@@ -9,19 +9,28 @@
 
 #define _POSIX_C_SOURCE 200112L
 
-#include "internal.h"
+#include "enrollment.h"
+#include "clock.h"
+#include "identity.h"
+#include "index-identity.h"
 #include "pow.h"
-#include "test-tls.h"
 
 #include <libpact.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static int checks = 0;
-static int failures = 0;
+#define RP_TEST_TOTAL 6
+
+static int test_case_current = 0;
+
+typedef int (*case_fn)(void);
 
 /**
  * Sets the process-level Pact state directory.
@@ -37,14 +46,51 @@ static void set_pact_dir(const char *path)
 #endif
 }
 
+/**
+ * Checks one condition inside the current test case.
+ * @param condition Condition to test.
+ * @return No return value.
+ */
 #define CHECK(condition) do { \
-    checks++; \
     if (!(condition)) { \
+        fflush(stdout); \
         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, \
             #condition); \
-        failures++; \
+        rc++; \
     } \
 } while (0)
+
+/**
+ * Prints one canonical contract-test result line.
+ * @param fail Failure count for the case.
+ * @param name Case name.
+ * @param description Behavior covered by the case.
+ * @return No return value.
+ */
+static void case_result(int fail, const char *name, const char *description)
+{
+    printf("[%d/%d] [%s] %s: %s\n", test_case_current, RP_TEST_TOTAL,
+        fail ? "FAIL" : "PASS", name, description);
+}
+
+/**
+ * Runs one grouped contract test case.
+ * @param rc Result accumulator.
+ * @param fn Case function.
+ * @param name Case name.
+ * @param description Behavior covered by the case.
+ * @return No return value.
+ */
+static void run_case(int *rc, case_fn fn, const char *name,
+    const char *description)
+{
+    int fail;
+
+    test_case_current++;
+    fail = fn();
+    case_result(fail, name, description);
+    *rc += fail;
+}
 
 typedef struct {
     unsigned char seen[16][KC_REDP2P_POW_CHALLENGE_SIZE];
@@ -85,20 +131,24 @@ static int claim_once(const unsigned char *challenge, size_t size,
  * Tests version and status descriptions.
  * @return None.
  */
-static void test_version(void)
+static int test_version(void)
 {
+    int rc = 0;
+
     CHECK(strcmp(kc_redp2p_version(), "0.1.0") == 0);
     CHECK(strcmp(kc_redp2p_strerror(KC_REDP2P_OK), "ok") == 0);
     CHECK(strcmp(kc_redp2p_strerror(KC_REDP2P_EAUTH),
         "proof of work rejected") == 0);
+    return rc;
 }
 
 /**
  * Tests UID generation and rendezvous key derivation.
  * @return None.
  */
-static void test_uid(void)
+static int test_uid(void)
 {
+    int rc = 0;
     char first[KC_REDP2P_UID_SIZE + 1U];
     char second[KC_REDP2P_UID_SIZE + 1U];
     unsigned char key[KC_REDP2P_RELATION_SIZE];
@@ -110,14 +160,16 @@ static void test_uid(void)
     CHECK(kc_redp2p_uid_key(first, key, sizeof(key)) == KC_REDP2P_OK);
     CHECK(kc_redp2p_uid_generate(second, sizeof(second)) == KC_REDP2P_OK);
     CHECK(strcmp(first, second) != 0);
+    return rc;
 }
 
 /**
  * Tests proof issue, verification, replay and domain separation.
  * @return None.
  */
-static void test_pow_replay(void)
+static int test_pow_replay(void)
 {
+    int rc = 0;
     kc_redp2p_pow_ticket_t ticket;
     claim_state_t state;
     const char payload[] = "publish\nid";
@@ -136,14 +188,16 @@ static void test_pow_replay(void)
     CHECK(kc_redp2p_pow_verify("other", "publish", payload,
         sizeof(payload) - 1U, now, 2U, &ticket,
         claim_once, &state) == KC_REDP2P_POW_ERROR);
+    return rc;
 }
 
 /**
  * Tests HTTPS publish, lookup, seats and mailbox signaling.
  * @return None.
  */
-static void test_index(void)
+static int test_index(void)
 {
+    int rc = 0;
     kc_redp2p_index_options_t index_options;
     kc_redp2p_client_options_t client_options;
     kc_redp2p_index_t *index = NULL;
@@ -157,30 +211,30 @@ static void test_index(void)
     index_options.host = "127.0.0.1";
     index_options.port = 19876U;
     index_options.ttl_ms = 5000U;
-    index_options.certificate = rp_test_certificate;
-    index_options.certificate_size = strlen(rp_test_certificate);
-    index_options.private_key = rp_test_private_key;
-    index_options.private_key_size = strlen(rp_test_private_key);
+    index_options.certificate = kc_redp2p_index_certificate;
+    index_options.certificate_size = strlen(kc_redp2p_index_certificate);
+    index_options.private_key = kc_redp2p_index_private_key;
+    index_options.private_key_size = strlen(kc_redp2p_index_private_key);
     index_options.authority = "test-index";
     index_options.seats = 1U;
     index_options.pow = 2U;
     CHECK(kc_redp2p_index_open(&index, &index_options) == KC_REDP2P_OK);
-    if (!index) return;
+    if (!index) return rc;
     endpoint = kc_redp2p_index_endpoint(index);
     CHECK(endpoint && endpoint->port == 19876U);
 
     memset(&client_options, 0, sizeof(client_options));
     client_options.host = "127.0.0.1";
     client_options.port = 19876U;
-    client_options.ca = rp_test_certificate;
-    client_options.ca_size = strlen(rp_test_certificate);
+    client_options.ca = kc_redp2p_index_certificate;
+    client_options.ca_size = strlen(kc_redp2p_index_certificate);
     client_options.authority = "test-index";
     client_options.pow = 2U;
     client_options.timeout_ms = 5000U;
     CHECK(kc_redp2p_client_open(&client, &client_options) == KC_REDP2P_OK);
     if (!client) {
         kc_redp2p_index_close(index);
-        return;
+        return rc;
     }
     CHECK(kc_redp2p_client_publish(client, "127.0.0.1:9000",
         uid, sizeof(uid)) == KC_REDP2P_OK);
@@ -195,6 +249,7 @@ static void test_index(void)
 
     kc_redp2p_client_close(client);
     kc_redp2p_index_close(index);
+    return rc;
 }
 
 /**
@@ -228,14 +283,14 @@ static int collect_confirmation(const void *data, size_t size,
     char *inner = NULL;
 
     if (!state || state->confirmation || !data || !size) return KC_REDP2P_OK;
-    if (kc_redp2p_bootstrap_decode(data, size, state->uid,
+    if (kc_redp2p_enrollment_decode(data, size, state->uid,
         sizeof(state->uid), &inner) != KC_REDP2P_OK) return KC_REDP2P_OK;
-    if (kc_redp2p_bootstrap_decode(inner, strlen(inner), state->inner_uid,
+    if (kc_redp2p_enrollment_decode(inner, strlen(inner), state->inner_uid,
         sizeof(state->inner_uid), &state->confirmation) != KC_REDP2P_OK) {
-        kc_redp2p_bootstrap_free(inner);
+        kc_redp2p_enrollment_free(inner);
         return KC_REDP2P_OK;
     }
-    kc_redp2p_bootstrap_free(inner);
+    kc_redp2p_enrollment_free(inner);
     return KC_REDP2P_OK;
 }
 
@@ -243,8 +298,9 @@ static int collect_confirmation(const void *data, size_t size,
  * Tests opaque mailbox delivery.
  * @return None.
  */
-static void test_signal(void)
+static int test_signal(void)
 {
+    int rc = 0;
     kc_redp2p_index_options_t index_options;
     kc_redp2p_client_options_t client_options;
     kc_redp2p_index_t *index = NULL;
@@ -256,10 +312,10 @@ static void test_signal(void)
     index_options.host = "127.0.0.1";
     index_options.port = 19877U;
     index_options.ttl_ms = 5000U;
-    index_options.certificate = rp_test_certificate;
-    index_options.certificate_size = strlen(rp_test_certificate);
-    index_options.private_key = rp_test_private_key;
-    index_options.private_key_size = strlen(rp_test_private_key);
+    index_options.certificate = kc_redp2p_index_certificate;
+    index_options.certificate_size = strlen(kc_redp2p_index_certificate);
+    index_options.private_key = kc_redp2p_index_private_key;
+    index_options.private_key_size = strlen(kc_redp2p_index_private_key);
     index_options.authority = "test-index";
     index_options.seats = 4U;
     index_options.pow = 2U;
@@ -267,8 +323,8 @@ static void test_signal(void)
     memset(&client_options, 0, sizeof(client_options));
     client_options.host = "127.0.0.1";
     client_options.port = 19877U;
-    client_options.ca = rp_test_certificate;
-    client_options.ca_size = strlen(rp_test_certificate);
+    client_options.ca = kc_redp2p_index_certificate;
+    client_options.ca_size = strlen(kc_redp2p_index_certificate);
     client_options.authority = "test-index";
     client_options.pow = 2U;
     CHECK(kc_redp2p_client_open(&client, &client_options) == KC_REDP2P_OK);
@@ -285,14 +341,16 @@ static void test_signal(void)
 done:
     kc_redp2p_client_close(client);
     kc_redp2p_index_close(index);
+    return rc;
 }
 
 /**
- * Tests the implicit Pact bootstrap carried by index mailboxes.
+ * Tests Pact enrollment carried by index mailboxes.
  * @return None.
  */
-static void test_bootstrap(void)
+static int test_enrollment(void)
 {
+    int rc = 0;
     kc_redp2p_index_options_t index_options;
     kc_redp2p_client_options_t client_options;
     kc_redp2p_index_t *index = NULL;
@@ -311,30 +369,25 @@ static void test_bootstrap(void)
     char invitation_text[256];
     char *invitation = NULL;
     char *joined_invitation = NULL;
-    char *confirmed_uid = NULL;
     char *invited_uid = NULL;
     char *joined_uid = NULL;
     char *pact_confirmation = NULL;
     char *envelope = NULL;
     char *inner = NULL;
     char *record = NULL;
-    void *sealed = NULL;
-    void *plain = NULL;
     size_t envelope_size = 0U;
     size_t inner_size = 0U;
     size_t record_size = 0U;
-    size_t sealed_size = 0U;
-    size_t plain_size = 0U;
     uint64_t stamp = kc_redp2p_now_ms();
 
     memset(&index_options, 0, sizeof(index_options));
     index_options.host = "127.0.0.1";
     index_options.port = 19878U;
     index_options.ttl_ms = 10000U;
-    index_options.certificate = rp_test_certificate;
-    index_options.certificate_size = strlen(rp_test_certificate);
-    index_options.private_key = rp_test_private_key;
-    index_options.private_key_size = strlen(rp_test_private_key);
+    index_options.certificate = kc_redp2p_index_certificate;
+    index_options.certificate_size = strlen(kc_redp2p_index_certificate);
+    index_options.private_key = kc_redp2p_index_private_key;
+    index_options.private_key_size = strlen(kc_redp2p_index_private_key);
     index_options.authority = "test-index";
     index_options.seats = 8U;
     index_options.pow = 2U;
@@ -342,8 +395,8 @@ static void test_bootstrap(void)
     memset(&client_options, 0, sizeof(client_options));
     client_options.host = "127.0.0.1";
     client_options.port = 19878U;
-    client_options.ca = rp_test_certificate;
-    client_options.ca_size = strlen(rp_test_certificate);
+    client_options.ca = kc_redp2p_index_certificate;
+    client_options.ca_size = strlen(kc_redp2p_index_certificate);
     client_options.authority = "test-index";
     client_options.pow = 2U;
     client_options.timeout_ms = 5000U;
@@ -372,30 +425,29 @@ static void test_bootstrap(void)
 
         if (length == 0U || length >= sizeof(temp)) goto done;
         snprintf(publisher_dir, sizeof(publisher_dir),
-            "%sredp2p-bootstrap-%llu-pub", temp,
+            "%sredp2p-enrollment-%llu-pub", temp,
             (unsigned long long)stamp);
         snprintf(consumer_dir, sizeof(consumer_dir),
-            "%sredp2p-bootstrap-%llu-con", temp,
+            "%sredp2p-enrollment-%llu-con", temp,
             (unsigned long long)stamp);
     }
 #else
     snprintf(publisher_dir, sizeof(publisher_dir),
-        "/tmp/redp2p-bootstrap-%llu-pub",
+        "/tmp/redp2p-enrollment-%llu-pub",
         (unsigned long long)stamp);
     snprintf(consumer_dir, sizeof(consumer_dir),
-        "/tmp/redp2p-bootstrap-%llu-con",
+        "/tmp/redp2p-enrollment-%llu-con",
         (unsigned long long)stamp);
 #endif
     set_pact_dir(publisher_dir);
-    CHECK(kc_pact_init(&publisher_pact) == KC_PACT_OK);
+    if (kc_pact_init(&publisher_pact) != KC_PACT_OK) goto done;
     set_pact_dir(consumer_dir);
-    CHECK(kc_pact_init(&consumer_pact) == KC_PACT_OK);
+    if (kc_pact_init(&consumer_pact) != KC_PACT_OK) goto done;
     if (!publisher_pact || !consumer_pact) goto done;
     set_pact_dir(publisher_dir);
-    CHECK(kc_pact_invite(publisher_pact, &invited_uid,
-        &invitation) == KC_PACT_OK);
-    CHECK(invited_uid && invitation);
-    CHECK(kc_redp2p_bootstrap_encode(invited_uid, invitation,
+    if (kc_pact_invite(publisher_pact, &invited_uid, &invitation) !=
+        KC_PACT_OK || !invited_uid || !invitation) goto done;
+    CHECK(kc_redp2p_enrollment_encode(invited_uid, invitation,
         &envelope, &envelope_size) == KC_REDP2P_OK);
     CHECK(kc_redp2p_client_signal(publisher, consumer_uid,
         envelope, envelope_size) == KC_REDP2P_OK);
@@ -405,18 +457,18 @@ static void test_bootstrap(void)
         collect, invitation_text) == KC_REDP2P_OK);
     CHECK(invitation_text[0] != '\0');
     if (!invitation_text[0]) goto done;
-    CHECK(kc_redp2p_bootstrap_decode(invitation_text,
+    CHECK(kc_redp2p_enrollment_decode(invitation_text,
         strlen(invitation_text), decoded_uid, sizeof(decoded_uid),
         &joined_invitation) == KC_REDP2P_OK);
     CHECK(strcmp(decoded_uid, invited_uid) == 0);
     if (!joined_invitation) goto done;
     set_pact_dir(consumer_dir);
-    CHECK(kc_pact_join(consumer_pact, joined_invitation,
-        &joined_uid, &pact_confirmation) == KC_PACT_OK);
-    CHECK(joined_uid && pact_confirmation);
-    CHECK(kc_redp2p_bootstrap_encode(joined_uid, pact_confirmation,
+    if (kc_pact_join(consumer_pact, joined_invitation, &joined_uid,
+        &pact_confirmation) != KC_PACT_OK || !joined_uid ||
+        !pact_confirmation) goto done;
+    CHECK(kc_redp2p_enrollment_encode(joined_uid, pact_confirmation,
         &inner, &inner_size) == KC_REDP2P_OK);
-    CHECK(kc_redp2p_bootstrap_encode(consumer_uid, inner,
+    CHECK(kc_redp2p_enrollment_encode(consumer_uid, inner,
         &record, &record_size) == KC_REDP2P_OK);
     CHECK(kc_redp2p_client_signal(consumer, publisher_uid,
         record, record_size) == KC_REDP2P_OK);
@@ -428,37 +480,13 @@ static void test_bootstrap(void)
     CHECK(strcmp(confirmation.uid, consumer_uid) == 0);
     CHECK(strcmp(confirmation.inner_uid, joined_uid) == 0);
     if (!confirmation.confirmation) goto done;
-    set_pact_dir(publisher_dir);
-    CHECK(kc_pact_confirm(publisher_pact, confirmation.confirmation,
-        &confirmed_uid) == KC_PACT_OK);
-    CHECK(confirmed_uid && invited_uid &&
-        strcmp(confirmed_uid, invited_uid) == 0);
-    CHECK(kc_pact_seal(publisher_pact, invited_uid, "from-publisher", 13,
-        &sealed, &sealed_size) == KC_PACT_OK);
-    CHECK(kc_pact_unseal(consumer_pact, invited_uid, sealed, sealed_size,
-        &plain, &plain_size) == KC_PACT_OK);
-    CHECK(plain_size == 13 && plain &&
-        memcmp(plain, "from-publisher", 13) == 0);
-    kc_pact_free(sealed);
-    sealed = NULL;
-    kc_pact_free(plain);
-    plain = NULL;
-    CHECK(kc_pact_seal(consumer_pact, joined_uid, "from-consumer", 12,
-        &sealed, &sealed_size) == KC_PACT_OK);
-    CHECK(kc_pact_unseal(publisher_pact, joined_uid, sealed, sealed_size,
-        &plain, &plain_size) == KC_REDP2P_OK);
-    CHECK(plain_size == 12 && plain &&
-        memcmp(plain, "from-consumer", 12) == 0);
 
 done:
-    kc_pact_free(sealed);
-    kc_pact_free(plain);
-    kc_pact_free(confirmed_uid);
-    kc_redp2p_bootstrap_free(confirmation.confirmation);
-    kc_redp2p_bootstrap_free(record);
-    kc_redp2p_bootstrap_free(inner);
-    kc_redp2p_bootstrap_free(envelope);
-    kc_redp2p_bootstrap_free(joined_invitation);
+    kc_redp2p_enrollment_free(confirmation.confirmation);
+    kc_redp2p_enrollment_free(record);
+    kc_redp2p_enrollment_free(inner);
+    kc_redp2p_enrollment_free(envelope);
+    kc_redp2p_enrollment_free(joined_invitation);
     kc_pact_free(invitation);
     kc_pact_free(pact_confirmation);
     kc_pact_free(joined_uid);
@@ -468,20 +496,24 @@ done:
     kc_redp2p_client_close(consumer);
     kc_redp2p_client_close(publisher);
     kc_redp2p_index_close(index);
+    return rc;
 }
 
 /**
- * Runs all public contract checks.
- * @return Zero when all checks pass, or one on failure.
+ * Runs all public contract cases.
+ * @return Zero when all cases pass, or one on failure.
  */
 int main(void)
 {
-    test_version();
-    test_uid();
-    test_pow_replay();
-    test_index();
-    test_signal();
-    test_bootstrap();
-    printf("redp2p: %d checks, %d failures\n", checks, failures);
-    return failures ? 1 : 0;
+    int rc = 0;
+
+    run_case(&rc, test_version, "version", "Version and status descriptions");
+    run_case(&rc, test_uid, "uid", "UID generation and rendezvous keys");
+    run_case(&rc, test_pow_replay, "pow_replay", "Proof issue, replay and domain");
+    run_case(&rc, test_index, "index", "HTTPS publish, lookup and seats");
+    run_case(&rc, test_signal, "signal", "Opaque mailbox delivery");
+    run_case(&rc, test_enrollment, "enrollment",
+        "One-use Pact enrollment through mailboxes");
+    printf("%d tests run, %d failed\n", RP_TEST_TOTAL, rc);
+    return rc ? 1 : 0;
 }

@@ -247,7 +247,7 @@ typedef void (*kc_redp2p_receive_fn)(
  * UID. Both sides exchange Pact credentials through index mailboxes, punch the
  * UDP path and complete a sealed mutual handshake before returning.
  *
- * This authenticates the Pact bootstrap and protects channel records. It does
+ * This authenticates the Pact enrollment and protects channel records. It does
  * not decide application admission. An application with public data may accept
  * any completed channel. An application that must bind the peer to an
  * out-of-band identity performs its own authorization over this channel before

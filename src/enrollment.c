@@ -1,5 +1,5 @@
 /**
- * pair.c - Internal bootstrap envelopes.
+ * enrollment.c - Pact enrollment envelope records.
  * Summary: Encodes the consumer response delivered through an index mailbox.
  *
  * Author:  KaisarCode
@@ -7,16 +7,16 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#include "internal.h"
+#include "enrollment.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 /**
- * Handles kc_redp2p_bootstrap_encode.
+ * Handles kc_redp2p_enrollment_encode.
  * @return Function result.
  */
-int kc_redp2p_bootstrap_encode(const char *uid, const char *confirmation,
+int kc_redp2p_enrollment_encode(const char *uid, const char *confirmation,
     char **out, size_t *out_size)
 {
     size_t confirmation_size;
@@ -39,10 +39,10 @@ int kc_redp2p_bootstrap_encode(const char *uid, const char *confirmation,
 }
 
 /**
- * Handles kc_redp2p_bootstrap_decode.
+ * Handles kc_redp2p_enrollment_decode.
  * @return Function result.
  */
-int kc_redp2p_bootstrap_decode(const void *data, size_t size,
+int kc_redp2p_enrollment_decode(const void *data, size_t size,
     char *uid, size_t uid_size, char **out_confirmation)
 {
     const unsigned char *cursor = data;
@@ -72,10 +72,10 @@ int kc_redp2p_bootstrap_decode(const void *data, size_t size,
 }
 
 /**
- * Handles kc_redp2p_bootstrap_free.
+ * Handles kc_redp2p_enrollment_free.
  * @return None.
  */
-void kc_redp2p_bootstrap_free(void *value)
+void kc_redp2p_enrollment_free(void *value)
 {
     free(value);
 }

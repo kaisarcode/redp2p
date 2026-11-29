@@ -55,5 +55,5 @@ JavaScript projection is published.
 - implicit Pact bootstrap, confirmation binding and sealed records in both
     directions, using separate trust directories.
 
-The test index uses a local self-signed certificate embedded in `src/test-tls.h`.
+The test index uses a local self-signed certificate embedded in `src/index-identity.h`.
 No external service is required.

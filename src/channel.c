@@ -1,13 +1,18 @@
 /**
  * channel.c - Authenticated peer channel.
- * Summary: UDP mapping, implicit Pact bootstrap and protected stream messages.
+ * Summary: UDP mapping, Pact enrollment and protected stream messages.
  *
  * Author:  KaisarCode
  * Website: https://kaisarcode.com
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#include "internal.h"
+#include "enrollment.h"
+#include "clock.h"
+#include "entropy.h"
+#include "identity.h"
+#include "threads.h"
+#include "wire.h"
 
 #include <libpact.h>
 #include <libstun.h>
@@ -281,12 +286,12 @@ static int channel_confirm_collect(const void *data, size_t size,
     if (!record) return KC_REDP2P_OK;
     memcpy(record, data, size);
     record[size] = '\0';
-    if (kc_redp2p_bootstrap_decode(record, size, uid, sizeof(uid),
+    if (kc_redp2p_enrollment_decode(record, size, uid, sizeof(uid),
         &inner) != KC_REDP2P_OK) {
         free(record);
         return KC_REDP2P_OK;
     }
-    kc_redp2p_bootstrap_free(inner);
+    kc_redp2p_enrollment_free(inner);
     state->confirmation = record;
     memcpy(state->uid, uid, sizeof(state->uid));
     return KC_REDP2P_OK;
@@ -337,7 +342,7 @@ static int channel_wait_confirmation(kc_redp2p_client_t *client,
         int rc = kc_redp2p_client_signals(client, id,
             channel_confirm_collect, &state);
         if (rc < 0) {
-            kc_redp2p_bootstrap_free(state.confirmation);
+            kc_redp2p_enrollment_free(state.confirmation);
             return rc;
         }
         if (state.confirmation &&
@@ -345,7 +350,7 @@ static int channel_wait_confirmation(kc_redp2p_client_t *client,
             *confirmation = state.confirmation;
             return KC_REDP2P_OK;
         }
-        kc_redp2p_bootstrap_free(state.confirmation);
+        kc_redp2p_enrollment_free(state.confirmation);
         state.confirmation = NULL;
         if (kc_redp2p_now_ms() >= deadline) return KC_REDP2P_ETIMEOUT;
         kc_redp2p_sleep_ms(100U);
@@ -360,7 +365,7 @@ static int channel_wait_confirmation(kc_redp2p_client_t *client,
  * @param uid_userdata Callback context.
  * @return KC_REDP2P_OK or a negative status.
  */
-static int channel_bootstrap_publish(kc_redp2p_channel_t *channel,
+static int channel_enrollment_publish(kc_redp2p_channel_t *channel,
     const char *endpoint, kc_redp2p_uid_fn uid_fn, void *uid_userdata)
 {
     char decoded_uid[KC_REDP2P_UID_SIZE + 1U];
@@ -397,7 +402,7 @@ static int channel_bootstrap_publish(kc_redp2p_channel_t *channel,
         rc = KC_REDP2P_ESTATE;
         goto done;
     }
-    rc = kc_redp2p_bootstrap_encode(invited_uid, invitation,
+    rc = kc_redp2p_enrollment_encode(invited_uid, invitation,
         &envelope, &envelope_size);
     if (rc != KC_REDP2P_OK) goto done;
     rc = kc_redp2p_client_signal(channel->directory, join_uid,
@@ -406,13 +411,13 @@ static int channel_bootstrap_publish(kc_redp2p_channel_t *channel,
     rc = channel_wait_confirmation(channel->directory, channel->uid,
         join_uid, channel->timeout_ms, &confirmation);
     if (rc != KC_REDP2P_OK) goto done;
-    if (kc_redp2p_bootstrap_decode(confirmation, strlen(confirmation),
+    if (kc_redp2p_enrollment_decode(confirmation, strlen(confirmation),
         decoded_uid, sizeof(decoded_uid), &inner) != KC_REDP2P_OK ||
         strcmp(decoded_uid, join_uid) != 0) {
         rc = KC_REDP2P_ESTATE;
         goto done;
     }
-    if (kc_redp2p_bootstrap_decode(inner, strlen(inner), own_uid,
+    if (kc_redp2p_enrollment_decode(inner, strlen(inner), own_uid,
         sizeof(own_uid), &pact_confirmation) != KC_REDP2P_OK) {
         rc = KC_REDP2P_ESTATE;
         goto done;
@@ -429,10 +434,10 @@ static int channel_bootstrap_publish(kc_redp2p_channel_t *channel,
 
 done:
     kc_pact_free(confirmed_uid);
-    kc_redp2p_bootstrap_free(pact_confirmation);
-    kc_redp2p_bootstrap_free(inner);
-    kc_redp2p_bootstrap_free(confirmation);
-    kc_redp2p_bootstrap_free(envelope);
+    kc_redp2p_enrollment_free(pact_confirmation);
+    kc_redp2p_enrollment_free(inner);
+    kc_redp2p_enrollment_free(confirmation);
+    kc_redp2p_enrollment_free(envelope);
     free(join_uid);
     kc_pact_free(invitation);
     kc_pact_free(invited_uid);
@@ -447,7 +452,7 @@ done:
  * @param peer_endpoint Receives the publisher endpoint.
  * @return KC_REDP2P_OK or a negative status.
  */
-static int channel_bootstrap_connect(kc_redp2p_channel_t *channel,
+static int channel_enrollment_connect(kc_redp2p_channel_t *channel,
     const char *endpoint, const char *uid, char *peer_endpoint,
     size_t peer_endpoint_size)
 {
@@ -481,7 +486,7 @@ static int channel_bootstrap_connect(kc_redp2p_channel_t *channel,
     rc = channel_wait_string(channel->directory, own_uid,
         channel->timeout_ms, &envelope_text);
     if (rc != KC_REDP2P_OK) goto done;
-    if (kc_redp2p_bootstrap_decode(envelope_text, strlen(envelope_text),
+    if (kc_redp2p_enrollment_decode(envelope_text, strlen(envelope_text),
         local_uid, sizeof(local_uid), &invitation) != KC_REDP2P_OK) {
         rc = KC_REDP2P_EFORMAT;
         goto done;
@@ -492,10 +497,10 @@ static int channel_bootstrap_connect(kc_redp2p_channel_t *channel,
         rc = KC_REDP2P_ESTATE;
         goto done;
     }
-    rc = kc_redp2p_bootstrap_encode(joined_uid, confirmation,
+    rc = kc_redp2p_enrollment_encode(joined_uid, confirmation,
         &inner, &inner_size);
     if (rc != KC_REDP2P_OK) goto done;
-    rc = kc_redp2p_bootstrap_encode(own_uid, inner,
+    rc = kc_redp2p_enrollment_encode(own_uid, inner,
         &record, &record_size);
     if (rc != KC_REDP2P_OK) goto done;
     rc = kc_redp2p_client_signal(channel->directory, uid,
@@ -512,11 +517,11 @@ static int channel_bootstrap_connect(kc_redp2p_channel_t *channel,
     rc = KC_REDP2P_OK;
 
 done:
-    kc_redp2p_bootstrap_free(record);
-    kc_redp2p_bootstrap_free(inner);
+    kc_redp2p_enrollment_free(record);
+    kc_redp2p_enrollment_free(inner);
     kc_pact_free(confirmation);
     kc_pact_free(joined_uid);
-    kc_redp2p_bootstrap_free(invitation);
+    kc_redp2p_enrollment_free(invitation);
     free(envelope_text);
     return rc;
 }
@@ -673,10 +678,10 @@ int kc_redp2p_channel_open(kc_redp2p_channel_t **out,
     if (rc != KC_REDP2P_OK) goto fail;
 
     if (options->uid) {
-        rc = channel_bootstrap_connect(channel, local, options->uid,
+        rc = channel_enrollment_connect(channel, local, options->uid,
             remote, sizeof(remote));
     } else {
-        rc = channel_bootstrap_publish(channel, local,
+        rc = channel_enrollment_publish(channel, local,
             options->uid_fn, options->uid_userdata);
         if (rc == KC_REDP2P_OK) {
             deadline = kc_redp2p_now_ms() + channel->timeout_ms;

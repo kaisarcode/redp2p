@@ -48,7 +48,7 @@ set(KC_SOURCES
     src/libredp2p.c
     src/index.c
     src/pow.c
-    src/pair.c
+    src/enrollment.c
     src/channel.c
     src/bridge.c)
 
