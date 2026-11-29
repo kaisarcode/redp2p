@@ -1,0 +1,49 @@
+/**
+ * registration.h - Bounded publication intent encoding.
+ * Summary: Bounded publication intent encoding.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_REGISTRATION_H
+#define REDP2P_REGISTRATION_H
+
+#include "libredp2p.h"
+
+#define REDP2P_HOST 1
+#define REDP2P_REFLEXIVE 2
+#define REDP2P_CANDIDATES 8
+#define REDP2P_INTENT_MAX (6 + KC_REDP2P_ID_MAX + REDP2P_CANDIDATES * 20)
+
+typedef struct {
+    uint8_t type;
+    uint8_t family;
+    uint16_t port;
+    uint8_t address[16];
+} redp2p_candidate;
+
+typedef struct {
+    char id[KC_REDP2P_ID_MAX + 1];
+    uint8_t mode;
+    uint16_t port;
+    size_t count;
+    redp2p_candidate candidates[REDP2P_CANDIDATES];
+} redp2p_registration;
+
+/**
+ * Serialize a publisher's proposed endpoints in caller-selected probe order.
+ * @return Status. Size is reset on failure.
+ */
+int redp2p_registration_encode(const redp2p_registration *registration,
+    uint8_t *out, size_t capacity, size_t *size);
+
+/**
+ * Validate an exact registration intent before allocating admission state.
+ * @return Status. The destination is written only on success.
+ */
+int redp2p_registration_decode(redp2p_registration *out,
+    const uint8_t *wire, size_t size);
+
+#endif

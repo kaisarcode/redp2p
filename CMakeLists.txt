@@ -30,10 +30,6 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/libredp2p.c")
-    message(FATAL_ERROR "REDP2P implementation is being rewritten")
-endif()
-
 set(KC_DEP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/lib/kaisarcode")
 set(KC_DEP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.build/deps/${KC_TARGET}")
 set(KC_DEPS b64 http kv netl pact pow rstrm stun tls)
@@ -62,7 +58,7 @@ if(WIN32)
 endif()
 separate_arguments(KC_SYSTEM_LIBS NATIVE_COMMAND "${KC_SYSTEM_LIBS}")
 
-set(KC_SOURCES src/libredp2p.c)
+set(KC_SOURCES src/libredp2p.c src/registration.c)
 
 set(KC_CORE_LIB "${CMAKE_CURRENT_BINARY_DIR}/libredp2p-core.a")
 set(KC_STATIC_LIB "${KC_OUTPUT_DIR}/libredp2p.a")
@@ -90,11 +86,16 @@ add_custom_target(redp2p_static DEPENDS "${KC_STATIC_LIB}")
 
 add_library(redp2p_shared SHARED ${KC_SOURCES})
 set_target_properties(redp2p_shared PROPERTIES
-    OUTPUT_NAME "redp2p" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    OUTPUT_NAME "redp2p" C_VISIBILITY_PRESET hidden)
 target_include_directories(redp2p_shared PRIVATE src ${KC_DEP_INCLUDES})
-target_compile_definitions(redp2p_shared PRIVATE
+target_compile_definitions(redp2p_shared PRIVATE KC_REDP2P_SHARED
     KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
 target_link_options(redp2p_shared PRIVATE ${KC_LINK_FLAGS})
+if(APPLE)
+    target_link_options(redp2p_shared PRIVATE "-Wl,-exported_symbol,_kc_redp2p_*")
+elseif(UNIX)
+    target_link_options(redp2p_shared PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
 target_link_libraries(redp2p_shared PRIVATE ${KC_DEP_LIBS} ${KC_SYSTEM_LIBS})
 
 add_executable(redp2p-cli src/redp2p.c)

@@ -101,3 +101,22 @@ implementation. Cover index authorization and abuse controls, concurrent
 consumers, isolation of sessions, direct connectivity, TCP and UDP
 round trips, graceful stream shutdown, failure handling and resource
 cleanup. Include independent CLI process integration tests.
+
+## Registration intent encoding
+
+A publisher proposes its routing information as an exact binary message.
+The six initial octets contain version (1), mode (TCP 1 or UDP 2), UDP port
+(two octets, big-endian), ID length and candidate count. The ID consists of
+1 to 63 ASCII letters or digits. Up to eight candidates follow in probe
+order. Each contains kind (host 1 or server-reflexive 2), family (4 or 6),
+nonzero big-endian UDP port and four or sixteen network-order address bytes.
+
+The decoder rejects duplicate destinations, trailing bytes, loopback,
+unspecified, IPv4 multicast and class E, IPv6 multicast, IPv4-compatible
+and mapped IPv6, and IPv6 link-local addresses lacking a scope. Use native
+IPv4 encoding for an IPv4 candidate. Private LAN unicast addresses are valid.
+An index-observed candidate can only be derived locally from trusted source
+information. The declared UDP port and the source of a TCP request alone
+do not establish reachability. This message identifies an intent only.
+Admission, possession of the control credential and publication creation
+require additional authenticated operations.

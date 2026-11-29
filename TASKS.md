@@ -13,11 +13,11 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Inspect the native backup and public contracts of relevant kclibs.
 - [ ] Verify exact dependency revisions, direct dependencies and target support
     before implementing.
-- [ ] Review the applicable workspace instructions, KCS and Kaiman precedent.
+- [x] Review the applicable workspace instructions, KCS and Kaiman precedent.
 
 ## Contract
 
-- [ ] Define index, publisher, consumer and publisher-client public handles.
+- [x] Define index, publisher, consumer and publisher-client public handles.
 - [ ] Define options, errors, callback lifetimes, ownership and concurrency.
 - [ ] Define publication, connection and directional stream state machines.
 - [ ] Specify wire operations, bounded encoding and security invariants.
@@ -26,8 +26,8 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## Build foundation
 
-- [ ] Introduce the new public header, library implementation and test entry.
-- [ ] Restore compilation using the retained build system and remove the guard.
+- [x] Introduce the new public header, library implementation and test entry.
+- [x] Restore compilation using the retained build system and remove the guard.
 - [ ] Align manifest dependencies, includes and archive composition.
 - [ ] Verify static and shared artifacts and the statically composed CLI build.
 
@@ -132,4 +132,34 @@ corresponding milestone. Unexecuted validation remains open.
 Baseline: [e411db57](https://gitlab.com/kaisarcode/redp2p/-/commit/e411db57c1a57234918bb2a40a8e617169e4778c)
 removed the discarded source while retaining the build infrastructure and
 rewrite requirements. The dependency and backup review was static.
-No new implementation, build or executable test has been completed.
+The optional TLS correction was synchronized at `2b868d1`.
+
+### Registration intent checkpoint
+
+The public header reserves separate index, publisher, consumer and client
+types. Version and status descriptions can be called today. Opening or using
+a network role is still pending. The private registration codec rejects an
+invalid ID, disallowed destination, forged candidate origin, duplicate
+endpoint, length mismatch or excess candidates before admission. The CLI
+supports help and manifest version only.
+
+With the selected Linux x86_64 dependencies, `make`, `kcs` and `make test`
+passed (2 registration and destination cases). The baseline backup revision
+is `d6171c1` and the structural reference is Kaiman `59e3d8b`.
+
+| Dependency | Manifest | Local source reference |
+| --- | --- | --- |
+| b64 | 1.0.0 | 9defdabf0d9a0740218f413b9ff08a6965e5f6e5 |
+| http | 1.0.0 | ac4725ce84646e4e794fcc262bd9dae22ac3552d |
+| kv | 1.0.0 | f0c0546fbf530112e436faba6ed168ae2dfe5918 |
+| netl | 1.0.1 | 2018b64b3effa1895ca49193cfb88da614f5e4cc |
+| pact | 1.0.1 | 05338027d2ef1e2e801518f56a9b4b8249e3fac9 |
+| pow | 1.0.0 | fd875caf3816fd34b68af93df530f2054d52c948 |
+| rstrm | 1.0.0 | 296125462da25f2bd3bb957ccbe3bd67a157543a |
+| stun | 1.0.0 | 405cabd0a8aa4f2752b1d0fed1a8495b5d549dcc |
+| tls | 1.0.0 | 93f77d631fe184b29bdfd67220026d13d5f28c6b |
+
+Eight project-local source copies match the independent checkouts, excluding
+generated files and Git metadata. The local TLS checkout has a pre-existing
+CMake edit enabling position-independent code in its static archive.
+The full target matrix and an unmodified fresh dependency build remain open.

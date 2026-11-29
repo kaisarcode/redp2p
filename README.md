@@ -7,9 +7,9 @@ A publisher remains available to multiple independent consumers.
 
 ## Development status
 
-The implementation is being rewritten. The build structure is retained for
-the new implementation; this branch does not currently provide working
-artifacts.
+The reconstruction builds a library and CLI. The CLI currently provides
+help and version reporting. Network roles are under development.
+See [implementation progress](TASKS.md) for tested behavior.
 
 ## Documentation
 

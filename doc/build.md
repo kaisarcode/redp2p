@@ -1,8 +1,8 @@
 # Build contract
 
-The existing build infrastructure is retained during the implementation
-rewrite. Builds and functional tests are not available until the new source
-implementation is introduced.
+The native build produces the reconstruction checkpoint and its contract
+tests. See [implementation evidence](../TASKS.md) for the tested targets
+and available operations.
 
 ## Source conventions
 

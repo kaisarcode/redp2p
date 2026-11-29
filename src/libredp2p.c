@@ -1,0 +1,40 @@
+/**
+ * libredp2p.c - Library version and diagnostics.
+ * Summary: Library version and diagnostics.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#include "libredp2p.h"
+
+/**
+ * Read the build version.
+ * @return Static semantic version.
+ */
+const char *kc_redp2p_version(void) {
+    return KC_REDP2P_VERSION;
+}
+
+/**
+ * Describe a status without allocating.
+ * @return Static diagnostic string.
+ */
+const char *kc_redp2p_strerror(int status) {
+    switch (status) {
+        case KC_REDP2P_OK: return "ok";
+        case KC_REDP2P_NOT_FOUND: return "publication not found";
+        case KC_REDP2P_EINVAL: return "invalid argument";
+        case KC_REDP2P_ENOMEM: return "out of memory";
+        case KC_REDP2P_EAUTH: return "authentication failed";
+        case KC_REDP2P_EFULL: return "capacity exhausted";
+        case KC_REDP2P_ETIMEOUT: return "deadline expired";
+        case KC_REDP2P_ENET: return "network error";
+        case KC_REDP2P_EPROTO: return "invalid protocol message";
+        case KC_REDP2P_EBUSY: return "retry when ready";
+        case KC_REDP2P_ECLOSED: return "channel closed";
+        case KC_REDP2P_EEXIST: return "publication already active";
+        default: return "unknown status";
+    }
+}
