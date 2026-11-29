@@ -31,10 +31,15 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Align manifest dependencies, includes and archive composition.
 - [ ] Verify static and shared artifacts and the statically composed CLI build.
 
-## HTTPS index
+## Index
 
-- [ ] Compose TCP, TLS and incremental HTTP per connection.
-- [ ] Configure real TLS certificate/key and verified client trust.
+- [ ] Compose TCP and incremental HTTP per connection with optional TLS.
+- [ ] Support independent listener configuration and public HTTP/HTTPS URLs.
+- [ ] Require certificates and keys only for native TLS; verify HTTPS clients.
+- [ ] Support external TLS termination over an HTTP backend.
+- [ ] Define trusted proxy handling for source limits and observed candidates.
+- [ ] Preserve control-secret protection and authorization in HTTP mode;
+    document confidentiality and trust boundaries.
 - [ ] Bound connection count, request size, parser resources and timeouts.
 - [ ] Implement expiring server-issued libpow challenges using public APIs.
 - [ ] Enforce backend/effort policy, operation binding and single consumption.
@@ -48,8 +53,10 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Enforce per-publisher/global pending limits and signaling byte bounds.
 - [ ] Implement scoped pending request retrieval and enrollment signaling.
 - [ ] Implement expiry, atomic mutations and cleanup of associated state.
-- [ ] Test invalid TLS, malformed requests, admission, capacity, authorization,
-    replay, cross-publisher access, rate limits and expiry.
+- [ ] Test direct HTTP, native HTTPS, external TLS termination, invalid
+    certificates, no insecure downgrade and spoofed forwarding headers.
+- [ ] Test malformed requests, admission, capacity, authorization, replay,
+    cross-publisher access, rate limits and expiry in both transport modes.
 
 ## Publication and connection lifecycle
 
@@ -97,7 +104,8 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## CLI
 
-- [ ] Implement idx command with HTTPS identity and index policy configuration.
+- [ ] Implement idx command with HTTP/HTTPS listener and index policy options;
+    require TLS identity only for native HTTPS.
 - [ ] Implement pub and con commands using the public library only.
 - [ ] Implement local TCP/UDP adapters and independent concurrent connections.
 - [ ] Resolve local TCP half-close with a consumer-owned adapter if required.
@@ -109,7 +117,8 @@ corresponding milestone. Unexecuted validation remains open.
 
 - [ ] Reconcile relevant native backup tests with the new implementation.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
-- [ ] Run local native end-to-end tests with isolated TLS, STUN and Pact state.
+- [ ] Run local native end-to-end tests over HTTP, native HTTPS and externally
+    terminated HTTPS, with isolated STUN and Pact state.
 - [ ] Verify self-contained static archive, shared library and CLI dependencies.
 - [ ] Run KCS and resolve introduced violations.
 - [ ] Build and test applicable platform targets; record actual results.

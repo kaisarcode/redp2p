@@ -21,6 +21,10 @@ from their own repositories under `lib/kaisarcode/`. The retained
 manifest lists the initial dependency candidates. Verify actual direct
 dependencies when implementing the new code.
 
+Use libtls for native HTTPS support without requiring TLS configuration for
+an HTTP listener or HTTP client. Keep native TLS optional at runtime;
+external TLS termination must work without index-side certificates.
+
 Do not change upstream dependencies to accommodate REDP2P, reproduce their
 internal implementations or depend on their private representations.
 

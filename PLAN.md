@@ -7,7 +7,8 @@ peer-to-peer communication. A publisher exposes a service under a stable
 identifier for the lifetime of its publication. Independent consumers can
 connect concurrently without replacing the publication or each other.
 
-The index coordinates discovery and connection establishment over HTTPS.
+The index coordinates discovery and connection establishment over HTTP, with
+optional TLS supplied by REDP2P or an external reverse proxy or tunnel.
 Application traffic travels directly between peers over UDP. TCP stream
 semantics are provided by librstrm (KCP); UDP retains datagram semantics.
 
@@ -38,7 +39,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 | --- | --- | --- |
 | libnetl.c | 1.0.1 | TCP and UDP socket interfaces. |
 | libhttp.c | 1.0.0 | Incremental HTTP parsing and serialization. |
-| libtls.c | 1.0.0 | Authenticated TLS sessions. |
+| libtls.c | 1.0.0 | Optional authenticated TLS sessions. |
 | libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
 | libpow.c | 1.0.0 | Opaque proof-of-work challenges and solutions. |
 | libpact.c | 1.0.1 | Noise enrollment and protected messages. |
@@ -83,10 +84,24 @@ do not expose STUN, KCP, Pact enrollment or index control internals.
 
 ## Index
 
-Compose libnetl, libtls and libhttp. Use a separate TLS and HTTP parser
-context for each TCP connection. Require actual server certificate and
-private key configuration; clients verify the server name and configured
-CA or native trust store. No HTTP fallback or embedded production key.
+Compose libnetl and libhttp for HTTP. Insert libtls between the socket and
+HTTP parser only when TLS is configured. Use one HTTP parser and, when
+applicable, one TLS context per TCP connection. Keep the same index protocol,
+state and authorization rules in both modes.
+
+Support direct HTTP, native HTTPS and external TLS termination (for example,
+NGINX or Cloudflare Tunnel forwarding to an HTTP listener). Configure the
+listener independently of the public index URL. Clients select HTTP or HTTPS
+explicitly through the URL scheme. HTTPS clients verify the server name and
+configured CA or native trust store. Require a certificate and private key
+only for a native HTTPS listener. Never downgrade a failed HTTPS connection
+to HTTP or embed a shared production private key.
+
+Plain HTTP supplies no transport confidentiality or server authentication.
+Do not assume that HTTP is confidential merely because a proxy is deployed.
+Document the trust boundary of the proxy-to-index hop and protect that hop
+as required by the deployment. Keep the index usable on HTTP without
+requiring a local certificate or private key.
 
 Maintain independent bounded state for registrations, admission challenges,
 pending connections and source/target rate accounting. Use libkv for suitable
@@ -120,10 +135,15 @@ private libpow formats.
 Retain global admission passwords, VIP ID reservations and reserved seats.
 Separate admission policy from control authority. A public ID never grants
 control privileges. Associate a securely generated private control credential
-and monotonic sequence with each registration. Protect control requests over
-HTTPS, validate ownership and sequence before any mutation or destructive
-read, reject stale and cross-publication requests, and scope credentials to
-the index and registration. Define retry, restart and lost-response behavior
+and monotonic sequence with each registration. Authenticate control
+requests independently of HTTP or HTTPS, validate ownership and sequence
+before any mutation or destructive read, reject stale and cross-publication
+requests, and scope credentials to the index and registration. Preserve the
+backup's secret protection and proof-of-possession guarantees where required
+without assuming TLS is present. Do not transmit reusable control or
+admission secrets in cleartext as a substitute for those guarantees. Define
+credential establishment and request authentication using available vetted
+primitives before implementing the wire protocol. Define retry, restart and lost-response behavior
 so control sequences do not silently invalidate legitimate publishers or
 permit replay. Do not claim support for the old HMAC format unless it is
 actually implemented.
@@ -132,7 +152,11 @@ Bound registration count, pending requests per publisher and globally,
 signaling messages and bytes, source/target token buckets, HTTP input,
 response sizes and concurrent connection resources. Validate numeric ranges,
 IDs, address families, candidates and endpoint provenance; observed
-addresses are server-derived, not trusted client assertions. Preserve
+addresses are derived from the connection or an explicitly trusted proxy.
+Ignore forwarded client addresses from untrusted peers. For external TLS
+termination, define an explicit trusted-proxy policy for source rate limits
+and index-observed candidates; otherwise use the socket peer address for
+rate accounting and omit proxy-derived candidate addresses. Preserve
 relevant destination restrictions from the backup. Define TTL, cleanup,
 idempotency and failure behavior for every temporary state transition.
 An expired or removed registration must not leave usable pending work.
@@ -174,7 +198,11 @@ unbounded state. Maintain live mappings and clean expired attempts.
 ## Peer security and trust
 
 Perform Pact invite, join and confirm implicitly for each connection.
-Convey enrollment only through its authorized HTTPS signaling context.
+Convey enrollment only through its authorized signaling context. Pact
+invitations are bearer secrets: confidential and authenticated delivery
+requires a protected signaling path, whether native TLS, external TLS over
+a trusted backend hop, or another independently protected transport. Plain
+HTTP over an untrusted path does not provide that protection.
 Keep invitation and confirmation details out of the public application API
 and CLI. Enforce one-use enrollment, timeout, confirmation binding and
 revocation on failed or completed lifecycles as appropriate. Manage Pact's
@@ -187,10 +215,12 @@ Pact itself does not reject replay. Validate bounded record lengths before
 allocation and reject invalid or unauthenticated input without exposing it
 to the application. Protect stream control traffic as well as payloads.
 
-HTTPS authenticates and protects the connection to the index. Pact
-authenticates the established cryptographic relationship and encrypts peer
-traffic. The initial enrollment does not independently authenticate a
-human, device or application identity against a malicious intermediary.
+When HTTPS is used, TLS authenticates and protects the signaling connection
+up to its termination point. Direct HTTP has no equivalent transport
+protection. Pact authenticates the established cryptographic relationship
+and encrypts peer traffic regardless of the index transport. The initial
+enrollment does not independently authenticate a human, device or
+application identity against a malicious intermediary.
 
 The application chooses its own trust level. A public service can accept any
 established channel. A private service can validate an independently
@@ -240,7 +270,8 @@ avoid accidental private dependency ABI exposure where the platform permits.
 ## CLI
 
 Provide idx, pub and con commands as consumers of the public library.
-The index command configures the HTTPS listener, real certificate and key,
+The index command configures an HTTP or HTTPS listener, certificate and key
+only for native TLS,
 admission policy, seats, TTL and PoW. Publisher and consumer commands accept
 the index address, appropriate ID, trust configuration and STUN settings.
 The publisher bridges to a local TCP or UDP service; the consumer exposes
@@ -254,7 +285,8 @@ identity verification is outside the generic CLI protocol.
 ## Implementation sequence
 
 - Define public API, wire state machines and security invariants.
-- Implement the HTTPS index and verify authorization and resource policies.
+- Implement the HTTP index with optional TLS and verify authorization and
+    resource policies in both modes.
 - Implement publisher registration, renewal, discovery and signaling.
 - Implement direct UDP path establishment and session dispatch.
 - Integrate implicit Pact enrollment and protected peer records.
@@ -273,7 +305,9 @@ authorization, expiry, registration recovery, parallel consumers, session
 isolation, NAT mapping, cryptographic failures, TCP and UDP semantics,
 backpressure, half-close, concurrency and cleanup.
 
-Use a local STUN responder, configured test TLS credentials and isolated
+Exercise direct HTTP, native HTTPS and external TLS termination over an
+HTTP backend, including trusted-proxy handling and rejection of spoofed
+forwarding headers. Use a local STUN responder, test TLS credentials and isolated
 Pact state to make local integration tests reproducible. Test independent
 idx, pub and con processes. Local tests are not evidence of interoperability
 across all NAT configurations; record actual network and platform results.

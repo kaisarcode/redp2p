@@ -1,7 +1,8 @@
 # redp2p - Peer-to-peer transport
 
 REDP2P is a native library and CLI for publishing services and establishing
-direct encrypted peer-to-peer channels through an HTTPS signaling index.
+direct encrypted peer-to-peer channels through an HTTP signaling index with
+optional native or externally terminated TLS.
 A publisher remains available to multiple independent consumers.
 
 ## Development status
