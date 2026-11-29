@@ -1,0 +1,21 @@
+{
+  "name": "redp2p",
+  "version": "0.1.0",
+  "description": "Authenticated encrypted peer channels over UDP hole punching",
+  "author": "KaisarCode",
+  "license": "LGPL-3.0-only",
+  "website": "https://kaisarcode.com",
+  "repository": "https://gitlab.com/kaisarcode/redp2p.c",
+  "level": 1,
+  "dependencies": [
+    "libb64",
+    "libhttp",
+    "libkv",
+    "libnetl",
+    "libpact",
+    "libpow",
+    "librstrm",
+    "libstun",
+    "libtls"
+  ]
+}
