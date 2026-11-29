@@ -1,68 +1,49 @@
-# Build and validation
+# Build contract
+
+The existing build infrastructure is retained during the implementation
+rewrite. Builds and functional tests are not available until the new source
+implementation is introduced.
+
+## Source conventions
+
+Follow the current [Kaiman project](https://gitlab.com/kaisarcode/kaiman.c)
+and [KaisarCode Standards](https://gitlab.com/kaisarcode/kcs).
+
+Keep the public library header and implementation in `src/libredp2p.h`
+and `src/libredp2p.c`, the CLI in `src/redp2p.c`, and tests in
+`src/test.c`. Add responsibility-specific source files only as needed,
+using short lowercase names. Keep the CLI as a consumer of the library API.
 
 ## Dependencies
 
-The project fetches its kclib dependencies into `lib/kaisarcode/` from their
-own repositories on `master`. `make` clones only the libraries that are
-missing; the directory is ignored by Git:
+Compose the independent kclibs through their public contracts. Fetch them
+from their own repositories under `lib/kaisarcode/`. The retained
+manifest lists the initial dependency candidates. Verify actual direct
+dependencies when implementing the new code.
 
-- `libb64`: Base64 helpers retained for the Pact dependency.
-- `libhttp`: HTTP/1.1 parsing and building.
-- `libkv`: in-memory registration, mailbox and replay state.
-- `libnetl`: TCP for the index and UDP for peer transport.
-- `libpact`: invitation, mutual trust and sealed records.
-- `libpow`: HashWX proof of work.
-- `librstrm`: ordered reliable stream over UDP datagrams.
-- `libstun`: mapping, hole punching and datagram I/O.
-- `libtls`: TLS sessions over caller-supplied transport.
+Do not change upstream dependencies to accommodate REDP2P, reproduce their
+internal implementations or depend on their private representations.
 
-`manifest.json` is the version and license authority. CMake reads the version
-from it and injects `KC_REDP2P_VERSION` into the native library and CLI.
+## Artifacts
 
-## Commands
+The build contract remains:
 
-```sh
-make
-make test
-make windows/x86_64
-make test wine
-make all
-```
+- `make` builds the native target.
+- `make all` builds configured targets.
+- `make <platform>/<architecture>` builds one target.
+- `make test` tests existing native artifacts.
+- `make test wine` tests existing Windows artifacts through Wine.
 
-`make` builds the native target and any dependency artifact it needs.
-`make test` runs the existing test binary without rebuilding dependencies.
-`make windows/x86_64` and `make windows/i686` build the supported Windows
-targets. `make test wine` runs the same contract suite under Wine against the
-existing `windows/x86_64` artifacts; it requires Wine, `winepath` and the MinGW
-compiler. `make test-wine` remains a direct alias for that same run. `make all`
-builds every configured target whose toolchain is installed.
+Use Make, CMake and Ninja. Keep the version in `manifest.json`.
+Place build intermediates under `.build/` and artifacts under
+`bin/<platform>/<architecture>/`.
 
-Every target publishes `libredp2p.a` and the platform shared library
-(`libredp2p.so`, `libredp2p.dylib` or `libredp2p.dll`). The static artifact is a
-merge of the redp2p objects and every kclib object; the shared artifact links
-the kclib archives inside it. Both are self-contained: a consumer links one
-artifact plus the platform system libraries and does not need the kclib sources
-or archives. The CLI and the tests use the static artifact.
+Publish a self-contained static library and platform shared library
+(`libredp2p.a`, `libredp2p.so`, `libredp2p.dylib` or
+`libredp2p.dll`, as applicable), incorporating the required dependency
+objects. Link the CLI statically against the composed library. Consumers
+must not need separate kclib archives, shared libraries or source trees.
+Platform system libraries remain permitted.
 
-The kclib archives are fetched and built only in this project to produce those
-artifacts. Native artifacts are written to `bin/<target>/`; kclib archives are
-copied to `.build/deps/<target>/`. These are generated locations and are
-preserved between runs; `make clean` removes `bin/` and `.build/` when a full
-rebuild is needed.
-
-WASM is not configured. `libnetl` does not support that target, so no partial
-JavaScript projection is published.
-
-## Tests
-
-`src/test.c` exercises the public contracts available without a STUN server:
-
-- version and status descriptions;
-- UID generation and rendezvous key derivation;
-- HashWX issue, verification, replay rejection and domain separation;
-- HTTPS publish, lookup, seats and mailbox signaling;
-- implicit Pact bootstrap, confirmation binding and sealed records in both
-    directions, using separate trust directories.
-
-The test index uses a local self-signed certificate embedded in `src/index-identity.h`.
-No external service is required.
+Keep the build and distribution contracts aligned with the implemented
+source and verify the actual artifacts before release.

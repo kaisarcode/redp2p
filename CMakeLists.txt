@@ -30,6 +30,10 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${KC_OUTPUT_DIR}")
 
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/libredp2p.c")
+    message(FATAL_ERROR "REDP2P implementation is being rewritten")
+endif()
+
 set(KC_DEP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/lib/kaisarcode")
 set(KC_DEP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.build/deps/${KC_TARGET}")
 set(KC_DEPS b64 http kv netl pact pow rstrm stun tls)
@@ -58,13 +62,7 @@ if(WIN32)
 endif()
 separate_arguments(KC_SYSTEM_LIBS NATIVE_COMMAND "${KC_SYSTEM_LIBS}")
 
-set(KC_SOURCES
-    src/libredp2p.c
-    src/index.c
-    src/pow.c
-    src/enrollment.c
-    src/channel.c
-    src/bridge.c)
+set(KC_SOURCES src/libredp2p.c)
 
 set(KC_CORE_LIB "${CMAKE_CURRENT_BINARY_DIR}/libredp2p-core.a")
 set(KC_STATIC_LIB "${KC_OUTPUT_DIR}/libredp2p.a")
