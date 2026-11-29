@@ -37,9 +37,18 @@ existing `windows/x86_64` artifacts; it requires Wine, `winepath` and the MinGW
 compiler. `make test-wine` remains a direct alias for that same run. `make all`
 builds every configured target whose toolchain is installed.
 
-Native artifacts are written to `bin/<target>/`. Dependency archives and shared
-objects are copied to `.build/deps/<target>/`. These are generated locations and
-are preserved between runs; `make clean` is not part of the supported workflow.
+Every target publishes `libredp2p.a` and the platform shared library
+(`libredp2p.so`, `libredp2p.dylib` or `libredp2p.dll`). The static artifact is a
+merge of the redp2p objects and every kclib object; the shared artifact links
+the kclib archives inside it. Both are self-contained: a consumer links one
+artifact plus the platform system libraries and does not need the kclib sources
+or archives. The CLI and the tests use the static artifact.
+
+The kclib archives are fetched and built only in this project to produce those
+artifacts. Native artifacts are written to `bin/<target>/`; kclib archives are
+copied to `.build/deps/<target>/`. These are generated locations and are
+preserved between runs; `make clean` removes `bin/` and `.build/` when a full
+rebuild is needed.
 
 WASM is not configured. `libnetl` does not support that target, so no partial
 JavaScript projection is published.

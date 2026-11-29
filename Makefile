@@ -43,14 +43,11 @@ ifeq ($(NATIVE_ARCH),armv7l)
 NATIVE_ARCH := armv7
 endif
 NATIVE_PLATFORM := linux
-NATIVE_EXT := so
 ifeq ($(NATIVE_SYSTEM),Darwin)
 NATIVE_PLATFORM := macos
-NATIVE_EXT := dylib
 endif
 ifneq ($(filter MINGW% MSYS% CYGWIN%,$(NATIVE_SYSTEM)),)
 NATIVE_PLATFORM := windows
-NATIVE_EXT := dll
 endif
 NATIVE_TARGET := $(NATIVE_PLATFORM)/$(NATIVE_ARCH)
 
@@ -66,15 +63,14 @@ SUPPORTED_TARGETS := $(LINUX_TARGETS) $(WINDOWS_TARGETS) \
 DARWIN_SYSTEM_LIBS := -Wl,-framework,Security -Wl,-framework,CoreFoundation -lm
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
-.PHONY: all test wine build-target check-deps kclibs deps $(SUPPORTED_TARGETS)
+.PHONY: all test wine clean build-target check-deps kclibs deps $(SUPPORTED_TARGETS)
 
 all: $(SUPPORTED_TARGETS)
 
 define linux_target
 linux/$(1):
 	@$(MAKE) -s --no-print-directory build-target TARGET=linux/$(1) \
-		TARGET_CC="$(2)" TARGET_EXT=$(NATIVE_EXT) TARGET_CFLAGS="-fPIC" \
-		TARGET_SHARED="-shared" \
+		TARGET_CC="$(2)" TARGET_CFLAGS="-fPIC" TARGET_SHARED="-shared" \
 		TARGET_SYSTEM_LIBS="-pthread -ldl -lm $(if $(filter armv7 armv7hf mips mipsel mips64el,$(1)),-latomic)"
 endef
 
@@ -94,8 +90,7 @@ $(eval $(call linux_target,loongarch64,loongarch64-linux-gnu-gcc))
 define windows_target
 windows/$(1):
 	@$(MAKE) -s --no-print-directory build-target TARGET=windows/$(1) \
-		TARGET_CC="$(2)" TARGET_EXT=dll TARGET_CFLAGS="" \
-		TARGET_CLI_EXT=.exe TARGET_SHARED="" \
+		TARGET_CC="$(2)" TARGET_CFLAGS="" TARGET_SHARED="" \
 		TARGET_SYSTEM_LIBS="-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -lm"
 endef
 
@@ -106,7 +101,7 @@ define macos_target
 macos/$(1):
 	@$(MAKE) -s --no-print-directory build-target TARGET=macos/$(1) \
 		TARGET_CC="$(OSXCROSS_ROOT)/bin/$(2)" TARGET_AR="$(3)" \
-		TARGET_EXT=dylib TARGET_CFLAGS="-fPIC" TARGET_SHARED="-dynamiclib -Wl,-install_name,@rpath/libredp2p.dylib" \
+		TARGET_CFLAGS="-fPIC" TARGET_SHARED="-dynamiclib -Wl,-install_name,@rpath/libredp2p.dylib" \
 		TARGET_SYSTEM_LIBS="$(DARWIN_SYSTEM_LIBS)"
 endef
 
@@ -117,7 +112,7 @@ define ios_target
 $(1)/$(2):
 	@test -d "$(5)" || { echo "redp2p: missing iOS SDK: $(5)" >&2; exit 1; }
 	@$(MAKE) -s --no-print-directory build-target TARGET=$(1)/$(2) \
-		TARGET_CC="$(3)" TARGET_AR="$(4)" TARGET_EXT=dylib \
+		TARGET_CC="$(3)" TARGET_AR="$(4)" \
 		TARGET_SHARED="-dynamiclib -Wl,-install_name,@rpath/libredp2p.dylib" \
 		TARGET_CFLAGS="-fPIC -isysroot $(5) $(6) -Wno-unused-command-line-argument" \
 		TARGET_SDK="$(5)" TARGET_SYSTEM_LIBS="$(DARWIN_SYSTEM_LIBS)"
@@ -131,7 +126,7 @@ define android_target
 android/$(1):
 	@$(MAKE) -s --no-print-directory build-target TARGET=android/$(1) \
 		TARGET_CC="$(NDK_BIN)/$(2)$(ANDROID_API)-clang" \
-		TARGET_EXT=$(NATIVE_EXT) TARGET_CFLAGS="-fPIC" TARGET_SHARED="-shared" \
+		TARGET_CFLAGS="-fPIC" TARGET_SHARED="-shared" \
 		TARGET_SYSTEM_LIBS="-ldl -lm"
 endef
 
@@ -140,14 +135,6 @@ $(eval $(call android_target,armv7,armv7a-linux-androideabi))
 
 DEP_ROOT := lib/kaisarcode
 DEP_NAMES := b64 http kv netl pact pow rstrm stun tls
-DEP_SHARED_EXT := so
-DEP_IMPORT_EXT :=
-ifeq ($(findstring windows/,$(TARGET)),windows/)
-DEP_SHARED_EXT := dll
-DEP_IMPORT_EXT := .dll.a
-else ifneq ($(filter macos/% ios/% iossim/%,$(TARGET)),)
-DEP_SHARED_EXT := dylib
-endif
 DEP_PATHS := $(foreach dep,$(DEP_NAMES),$(DEP_ROOT)/lib$(dep).c)
 DEP_LIB_DIR = $(BUILD_DIR)/deps/$(TARGET)
 DEP_LIBS = $(foreach dep,$(DEP_NAMES),$(DEP_LIB_DIR)/lib$(dep).a)
@@ -197,18 +184,6 @@ deps: kclibs
 		target="$(DEP_LIB_DIR)/lib$$name.a"; \
 		test -f "$$source" || { echo "redp2p: missing dependency for $(TARGET): $$source" >&2; rm -f "$$log"; exit 1; }; \
 		if ! cmp -s "$$source" "$$target"; then cp "$$source" "$$target" || { rm -f "$$log"; exit 1; }; fi; \
-		shared="$(DEP_ROOT)/lib$$name.c/bin/$(TARGET)/lib$$name.$(DEP_SHARED_EXT)"; \
-		copied="$(DEP_LIB_DIR)/lib$$name.$(DEP_SHARED_EXT)"; \
-		test -f "$$shared" || { echo "redp2p: missing dependency for $(TARGET): $$shared" >&2; rm -f "$$log"; exit 1; }; \
-		if ! cmp -s "$$shared" "$$copied"; then cp "$$shared" "$$copied" || { rm -f "$$log"; exit 1; }; fi; \
-		mkdir -p "$(BIN_DIR)/$(TARGET)" || { rm -f "$$log"; exit 1; }; \
-		cp "$$shared" "$(BIN_DIR)/$(TARGET)/lib$$name.$(DEP_SHARED_EXT)" || { rm -f "$$log"; exit 1; }; \
-		if [ -n "$(DEP_IMPORT_EXT)" ]; then \
-			import="$(DEP_ROOT)/lib$$name.c/bin/$(TARGET)/lib$$name$(DEP_IMPORT_EXT)"; \
-			import_copy="$(DEP_LIB_DIR)/lib$$name$(DEP_IMPORT_EXT)"; \
-			test -f "$$import" || { echo "redp2p: missing dependency for $(TARGET): $$import" >&2; rm -f "$$log"; exit 1; }; \
-			if ! cmp -s "$$import" "$$import_copy"; then cp "$$import" "$$import_copy" || { rm -f "$$log"; exit 1; }; fi; \
-		fi; \
 	done; \
 	rm -f "$$log"
 
@@ -281,21 +256,20 @@ build-target: check-deps
 	exit "$$build_status"
 	@echo "OK redp2p $(TARGET)"
 
-NATIVE_SHARED := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.$(NATIVE_EXT)
+NATIVE_STATIC := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.a
+WINE_TARGET := windows/x86_64
+WINE_STATIC := $(BIN_DIR)/$(WINE_TARGET)/libredp2p.a
 
-$(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h $(NATIVE_SHARED)
+$(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h $(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-o "$@" src/test.c -L"$(BIN_DIR)/$(NATIVE_TARGET)" \
-		-lredp2p -lb64 -lhttp -lkv -lnetl -lpact -lpow -lrstrm -lstun \
-		-L"$(DEP_LIB_DIR)" -pthread -ldl -lm
+		-o "$@" src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
 
 test: $(BUILD_DIR)/test/redp2p-test
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
 		$(MAKE) -s --no-print-directory test-wine; \
 	else \
-		LD_LIBRARY_PATH="$(BIN_DIR)/$(NATIVE_TARGET):$(DEP_LIB_DIR)$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}" \
-			"$(BUILD_DIR)/test/redp2p-test"; \
+		"$(BUILD_DIR)/test/redp2p-test"; \
 	fi
 
 wine:
@@ -311,11 +285,9 @@ test-wine:
 	if ! command -v "$(WINE_X86_64_CC)" >/dev/null 2>&1; then \
 		echo "Missing Windows cross-compiler" >&2; exit 1; \
 	fi; \
-	for file in libredp2p.dll redp2p.exe libb64.dll libhttp.dll libkv.dll \
-		libnetl.dll libpact.dll libpow.dll librstrm.dll libstun.dll \
-		libtls.dll; do \
-		test -f "$(CURDIR)/$(BIN_DIR)/windows/x86_64/$$file" || \
-			{ echo "Missing Windows artifact: $$file; run make windows/x86_64 first" >&2; exit 1; }; \
+	for file in "$(CURDIR)/$(WINE_STATIC)" "$(CURDIR)/$(BIN_DIR)/$(WINE_TARGET)/redp2p.exe"; do \
+		test -f "$$file" || \
+			{ echo "Missing Windows artifact: $$file; run make $(WINE_TARGET) first" >&2; exit 1; }; \
 	done; \
 	if [ -z '$(WINE_BIN_PATH)' ] || [ -z '$(WINE_GCC_LIB_PATH)' ]; then \
 		echo "Missing winepath or MinGW runtime for $(WINE)" >&2; exit 1; \
@@ -323,8 +295,11 @@ test-wine:
 	mkdir -p "$(BUILD_DIR)/test-wine" || exit 1; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
 		-o "$(BUILD_DIR)/test-wine/redp2p-test.exe" src/test.c \
-		-L"$(CURDIR)/$(BIN_DIR)/windows/x86_64" -lredp2p \
-		-lb64 -lhttp -lkv -lnetl -lpact -lpow -lrstrm -lstun -ltls \
+		"$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -lm; \
 	WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all \
 		"$(WINE)" "$(BUILD_DIR)/test-wine/redp2p-test.exe"
+
+clean:
+	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"
+	@echo "OK clean"

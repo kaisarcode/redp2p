@@ -1,5 +1,5 @@
 # CMakeLists.txt
-# Summary: Cross-platform build for redp2p with source dependencies.
+# Summary: Cross-platform build for redp2p with self-contained artifacts.
 #
 # Author:  KaisarCode
 # Website: https://kaisarcode.com
@@ -44,6 +44,20 @@ foreach(dep IN LISTS KC_DEPS)
     list(APPEND KC_DEP_LIBS "${KC_DEP_DIR}/lib${dep}.a")
 endforeach()
 
+find_program(KC_HOST_AR NAMES ar PATHS /usr/bin /bin NO_DEFAULT_PATH)
+if(NOT KC_HOST_AR)
+    find_program(KC_HOST_AR NAMES ar)
+endif()
+if(NOT KC_HOST_AR)
+    message(FATAL_ERROR "Missing host ar")
+endif()
+
+separate_arguments(KC_LINK_FLAGS NATIVE_COMMAND "${KC_SHARED_FLAGS}")
+if(WIN32)
+    set(KC_LINK_FLAGS "")
+endif()
+separate_arguments(KC_SYSTEM_LIBS NATIVE_COMMAND "${KC_SYSTEM_LIBS}")
+
 set(KC_SOURCES
     src/libredp2p.c
     src/index.c
@@ -52,20 +66,43 @@ set(KC_SOURCES
     src/channel.c
     src/bridge.c)
 
-add_library(redp2p SHARED ${KC_SOURCES})
+set(KC_CORE_LIB "${CMAKE_CURRENT_BINARY_DIR}/libredp2p-core.a")
+set(KC_STATIC_LIB "${KC_OUTPUT_DIR}/libredp2p.a")
+
+add_library(redp2p STATIC ${KC_SOURCES})
+set_target_properties(redp2p PROPERTIES
+    OUTPUT_NAME "redp2p-core"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(redp2p PRIVATE src ${KC_DEP_INCLUDES})
-target_link_libraries(redp2p PRIVATE ${KC_DEP_LIBS} ${KC_SYSTEM_LIBS})
 target_compile_definitions(redp2p PRIVATE
     KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
+add_custom_command(
+    OUTPUT "${KC_STATIC_LIB}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DCMAKE_AR=${CMAKE_AR}"
+        "-DHOST_AR=${KC_HOST_AR}"
+        "-DOUTPUT=${KC_STATIC_LIB}"
+        "-DLIBS=${KC_CORE_LIB};${KC_DEP_LIBS}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_archives.cmake"
+    DEPENDS redp2p ${KC_DEP_LIBS}
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/merge_archives.cmake"
+    COMMENT "Merging libredp2p.a"
+    VERBATIM)
+add_custom_target(redp2p_static DEPENDS "${KC_STATIC_LIB}")
+
+add_library(redp2p_shared SHARED ${KC_SOURCES})
+set_target_properties(redp2p_shared PROPERTIES
+    OUTPUT_NAME "redp2p" WINDOWS_EXPORT_ALL_SYMBOLS ON)
+target_include_directories(redp2p_shared PRIVATE src ${KC_DEP_INCLUDES})
+target_compile_definitions(redp2p_shared PRIVATE
+    KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
+target_link_options(redp2p_shared PRIVATE ${KC_LINK_FLAGS})
+target_link_libraries(redp2p_shared PRIVATE ${KC_DEP_LIBS} ${KC_SYSTEM_LIBS})
 
 add_executable(redp2p-cli src/redp2p.c)
 set_target_properties(redp2p-cli PROPERTIES OUTPUT_NAME redp2p)
 target_include_directories(redp2p-cli PRIVATE src ${KC_DEP_INCLUDES})
-target_link_libraries(redp2p-cli PRIVATE redp2p ${KC_DEP_LIBS} ${KC_SYSTEM_LIBS})
+add_dependencies(redp2p-cli redp2p_static)
+target_link_libraries(redp2p-cli PRIVATE "${KC_STATIC_LIB}" ${KC_SYSTEM_LIBS})
 target_compile_definitions(redp2p-cli PRIVATE
     KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
-
-if(KC_SHARED_FLAGS)
-    set_target_properties(redp2p PROPERTIES
-        LINK_FLAGS "${KC_SHARED_FLAGS}")
-endif()

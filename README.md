@@ -135,9 +135,14 @@ make
 make test
 ```
 
-`make all` builds the configured cross-platform targets when their toolchains
-are installed. WASM is not configured because `libnetl` does not support it.
-Build state in `bin/` and `.build/` is generated and is left in place.
+The build publishes two self-contained artifacts per target: `libredp2p.a`
+includes every kclib object, and `libredp2p.so` links those kclib archives
+inside it. Consumers only need the artifact plus the platform system libraries;
+they do not need the kclib sources or archives. The CLI and the tests link the
+static artifact. `make all` builds the configured cross-platform targets when
+their toolchains are installed. WASM is not configured because `libnetl` does
+not support it. Build state in `bin/` and `.build/` is generated and is left in
+place.
 
 ## License
 
