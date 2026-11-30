@@ -24,11 +24,12 @@ JavaScript are outside the scope of this implementation.
 
 ## Index transport
 
-HTTP and HTTPS are supported. Native TLS is optional on the index listener;
-NGINX, Cloudflare Tunnel or another intermediary can terminate HTTPS and
-forward HTTP to the index. Clients select the transport through the URL
-scheme. Configure TLS credentials only when using native TLS. Do not
-silently downgrade HTTPS to HTTP.
+Native TLS is optional on the index listener; NGINX, Cloudflare Tunnel or
+another intermediary can terminate HTTPS and forward HTTP to the index.
+Publisher and consumer clients always use verified HTTPS. A bare index
+host or authority implies HTTPS and port 443 if omitted. Reject explicit
+HTTP client URLs and never downgrade HTTPS to HTTP. Configure certificates
+and keys only when using native index TLS.
 
 Apply the same admission and resource policies in both modes. Credential-bearing
 operations require protected signaling independently of which mode carries
@@ -312,12 +313,14 @@ cleartext. This is a documented limitation, not a policy weakening: none of
 the available public kclib contracts provides password-authenticated
 encryption over unprotected HTTP.
 
-Challenges are issued with `kc_pow_challenge_with_backend`. `effort` is the
+Challenges are issued with `kc_pow_challenge_with_backend` using
+`KC_POW_BACKEND_HASHWX` exclusively. Clients must reject other challenge
+backends. `effort` is the
 public libpow expected nonce-attempt count and is passed without bit
 conversion. A challenge expires after 60 seconds, is bound in index state to
 the requested operation and registration context, and is consumed once by
 `kc_pow_verify`. Issuance is bounded per source and globally, expired entries
-are pruned, and an unavailable explicit backend fails without fallback.
+are pruned, and unavailable HashWX fails without fallback when PoW is enabled.
 
 Credential establishment uses Pact only inside protected signaling:
 
@@ -393,7 +396,7 @@ registration is expired and its credential is revoked.
 ### Transport independence
 
 libtls is inserted only between libnetl bytes and libhttp plaintext when a
-native HTTPS listener or client is configured. HTTPS clients verify host and
+native HTTPS listener is configured or a client is connected. Clients verify host and
 CA through `kc_tls_open`; a failed HTTPS connection is never retried as HTTP.
 External TLS termination uses an HTTP listener with an explicit trusted-proxy
 policy. Pact seals peer records independently for each connection and

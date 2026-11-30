@@ -103,7 +103,6 @@ struct kc_redp2p_index {
     size_t reserved;
     unsigned lease;
     unsigned effort;
-    kc_pow_backend_t backend;
     char password[PASSWORD_LIMIT + 1];
     reservation *vips;
     size_t vip_count;
@@ -324,7 +323,7 @@ static int issue(kc_redp2p_index_t *idx, const char *source,
     }
     if (!available || issued >= 8) return KC_REDP2P_EFULL;
     buffer entity = {0};
-    if (kc_pow_challenge_with_backend(idx->backend, idx->effort,
+    if (kc_pow_challenge_with_backend(KC_POW_BACKEND_HASHWX, idx->effort,
         &entity.bytes, &entity.size)) return KC_REDP2P_ENET;
     redp2p_field field = {1, REDP2P_FIELD_BYTES, entity.bytes, entity.size};
     int rc = redp2p_payload_encode(reply, cap, &field, 1, size);
@@ -919,9 +918,8 @@ static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o)
     idx->max_pending = o->max_pending ? o->max_pending : 4096;
     idx->reserved = o->reserved_seats ? o->reserved_seats : o->vip_count;
     idx->effort = o->pow_effort;
-    idx->backend = o->pow_backend ? kc_pow_backend_from_name(o->pow_backend) :
-        KC_POW_BACKEND_SHA256;
-    if (!kc_pow_backend_available(idx->backend)) return KC_REDP2P_EINVAL;
+    if (idx->effort && !kc_pow_backend_available(KC_POW_BACKEND_HASHWX))
+        return KC_REDP2P_EINVAL;
     idx->lease = o->lease_ms ? o->lease_ms : 120000;
     idx->error = o->error;
     idx->userdata = o->userdata;

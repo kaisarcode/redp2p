@@ -844,7 +844,10 @@ static int enroll(endpoint ep, participant *p, const char *password, int pow) {
                 parsed[0].size > sizeof(entity)) return -100;
             entity_size = parsed[0].size;
             memcpy(entity, parsed[0].value, entity_size);
-            if (kc_pow_solve(entity, entity_size, &proof, &proof_size)) return -100;
+            kc_pow_backend_t backend;
+            if (kc_pow_get_backend(entity, entity_size, &backend) ||
+                backend != KC_POW_BACKEND_HASHWX ||
+                kc_pow_solve(entity, entity_size, &proof, &proof_size)) return -100;
         }
         args[0] = bytes(1, wire, length);
         args[1] = bytes(2, password, strlen(password));
@@ -1185,14 +1188,18 @@ static int cli_case(void) {
         "127.0.0.1:65536", ":9876", "::1:9876", "[::1]9876",
         "[::1]:-1", "[]:9876"};
     char portarg[32];
-    char *server[] = {(char *)cli(), (char *)"idx", portarg, NULL};
+    char *obsolete[] = {(char *)cli(), (char *)"idx", (char *)"--pow-backend",
+        (char *)"sha256", NULL};
+    char *server[] = {(char *)cli(), (char *)"idx", portarg,
+        (char *)"--max-pub", (char *)"64", NULL};
     child_process child = CHILD_NONE;
     endpoint ep = {0};
     exchange x;
     test_socket probe;
     int ok = 0, ready = 0;
     if (!run_cli(help, 0) || !run_cli(version, 0) ||
-        !run_cli(subhelp, 0) || !run_cli(invalid, 2) || !free_port(&ep.port))
+        !run_cli(subhelp, 0) || !run_cli(invalid, 2) ||
+        !run_cli(obsolete, 2) || !free_port(&ep.port))
         goto done;
     for (size_t i = 0; i < sizeof(invalid_endpoints) / sizeof(invalid_endpoints[0]);
         ++i) {

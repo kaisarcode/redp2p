@@ -98,8 +98,8 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  * TLS configuration is optional. An index TLS configuration with a certificate
  * and private key enables a native HTTPS listener. Without it the listener is
  * HTTP, including when the public URL is HTTPS behind a trusted terminator.
- * Publisher and consumer TLS configurations verify an HTTPS index; the URL
- * scheme selects HTTP or HTTPS and HTTPS is never downgraded.
+ * Publishers and consumers always connect to the index using verified HTTPS.
+ * TLS options customize verification; cleartext client transport is unsupported.
  */
 
 /**
@@ -264,7 +264,7 @@ typedef struct {
  * A NULL password disables the global admission password. Zero sizes, counts
  * and durations select library defaults; zero pow_effort disables challenges.
  * Only listed trusted proxies may supply forwarded client addresses.
- * pow_backend selects auto, sha256 (default) or hashwx when available.
+ * Enabled proof of work always uses HashWX without backend fallback.
  */
 typedef struct {
     const char *listen_host;
@@ -284,12 +284,12 @@ typedef struct {
     const kc_redp2p_tls_options_t *tls;
     kc_redp2p_error_fn error;
     void *userdata;
-    const char *pow_backend;
 } kc_redp2p_index_options_t;
 
 /**
  * Publisher registration and channel callbacks. Initialize all fields to zero.
- * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
+ * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
+ * A NULL bind_host uses the wildcard
  * address and zero bind_port selects an ephemeral port. A NULL stun disables
  * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
  * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations
@@ -318,7 +318,8 @@ typedef struct {
 
 /**
  * Consumer channel configuration and callbacks. Initialize all fields to zero.
- * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
+ * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
+ * A NULL bind_host uses the wildcard
  * address and zero bind_port selects an ephemeral port. A NULL stun disables
  * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
  * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations

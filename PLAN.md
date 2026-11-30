@@ -91,7 +91,7 @@ the handle on return.
 
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
-effort and backend, trusted proxies and optional TLS. `kc_redp2p_index_port` exposes the
+effort, trusted proxies and optional index TLS. `kc_redp2p_index_port` exposes the
 effective listener port when zero requests an ephemeral port. Publisher and
 consumer options cover the index URL, publication ID, transport, admission
 password, STUN endpoint, local bind address, queue limits, connect timeout,
@@ -120,10 +120,10 @@ of a dynamic candidate with `kc_netl_open` attempts, as specified in
 `doc/protocol.md`. The selected port is recorded before the handle is published
 and is fixed for its lifetime.
 
-Support direct HTTP, native HTTPS and external TLS termination (for example,
+Support native HTTPS and external TLS termination (for example,
 NGINX or Cloudflare Tunnel forwarding to an HTTP listener). Configure the
-listener independently of the public index URL. Clients select HTTP or HTTPS
-explicitly through the URL scheme. HTTPS clients verify the server name and
+listener independently of the public index URL. Clients always use HTTPS;
+a bare index authority implies HTTPS and port 443. Clients verify the server name and
 configured CA or native trust store. Require a certificate and private key
 only for a native HTTPS listener. Never downgrade a failed HTTPS connection
 to HTTP or embed a shared production private key.
@@ -157,8 +157,8 @@ rules are specified in [Design decisions](doc/protocol.md#design-decisions).
 | deregister | Authenticate owner, remove publication and associated pending state. |
 
 Use public libpow challenge, solve and verify operations; keep challenge
-entities opaque. Explicitly select the configured backend, including HashWX
-where supported. `pow_effort` is the public API's expected nonce-attempt
+entities opaque. Always explicitly select HashWX; never accept SHA-256 or AUTO
+as a REDP2P backend. Fail when enabled proof of work cannot use HashWX. `pow_effort` is the public API's expected nonce-attempt
 count, not a difficulty-bit count; it is passed unchanged and zero disables
 challenges. Bind issuance to its intended operation and relevant registration
 data in index state, enforce configured effort and expiration, and atomically
@@ -326,13 +326,17 @@ Provide idx, pub and con commands as consumers of the public library.
 The index command configures an HTTP or HTTPS listener, certificate and key
 only for native TLS,
 admission policy, seats, TTL and PoW. Publisher and consumer commands accept
-the index address, appropriate ID, trust configuration and STUN settings.
+a compact `id@host[:port]` address, implicit verified HTTPS, trust configuration
+and optional STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
+also accepting `HOST:PORT` and bracketed IPv6. Bare local ports bind or connect
+to loopback. Use concise long options for additional configuration.
 The publisher bridges to a local TCP or UDP service; the consumer exposes
 a local endpoint. Support independent concurrent local connections without
 collapsing them into a single remote stream or UDP session.
 
-Expose help, version, clear status and meaningful exit codes. Define exact
-syntax after the library contracts are established. Application-specific
+Expose help, version, clear status and meaningful exit codes. The CLI syntax
+is `idx HOST:PORT [options]`, `pub ID@INDEX --tcp ENDPOINT [options]` and
+`con ID@INDEX --tcp ENDPOINT [options]`, with `--udp` for datagrams. Application-specific
 identity verification is outside the generic CLI protocol.
 
 ## Implementation sequence

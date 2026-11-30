@@ -1,8 +1,8 @@
 # redp2p - Peer-to-peer transport
 
 REDP2P is a native library and CLI for publishing services and establishing
-direct encrypted peer-to-peer channels through an HTTP signaling index with
-optional native or externally terminated TLS.
+direct encrypted peer-to-peer channels through an HTTPS signaling index with
+native or externally terminated TLS.
 A publisher remains available to multiple independent consumers.
 
 ## Development status
@@ -24,11 +24,12 @@ Syntax: `redp2p idx [HOST:PORT] [options]`. Use `[::1]:9876` for IPv6.
 Omitting the endpoint selects loopback and a dynamically chosen port; port
 `0` also selects a dynamic port.
 
-Options are `--public-url URL`,
-`--cert FILE`, `--key FILE`, `--trusted-proxy IP` (repeatable), `--password PASS`,
-`--vip ID:PASS` (repeatable), `--reserved-seats N`, `--max-publications N`,
-`--max-pending N`, `--max-request-bytes N`, `--lease-ms N`, `--pow-effort N`
-and `--pow-backend auto|sha256|hashwx`. A certificate and key enable native
+Options are `--url URL`,
+`--cert FILE`, `--key FILE`, `--proxy IP` (repeatable), `--pass PASS`,
+`--vip ID:PASS` (repeatable), `--reserved N`, `--max-pub N`,
+`--max-pending N`, `--max-request N`, `--lease N`, `--pow N`
+(expected nonce attempts; zero disables proof of work). Enabled proof of work
+always uses HashWX. A certificate and key enable native
 HTTPS; without them the listener is HTTP. The command prints `port=N` when
 ready, waits for `SIGINT` or `SIGTERM`, and exits nonzero on an asynchronous
 listener or credential-store failure.
@@ -38,6 +39,17 @@ operations require verified native TLS or an explicitly trusted HTTPS
 terminator that forwards `X-Forwarded-Proto: https`. The proxy-to-index hop
 must be protected by the deployment; forwarded client addresses are accepted
 only from configured trusted proxies.
+
+## Planned publisher and consumer commands
+
+```sh
+redp2p pub myserv@example.com --tcp 8080
+redp2p con myserv@example.com --tcp 9000
+```
+
+The address is `id@host[:port]`, using verified HTTPS and port 443 by default.
+A local TCP or UDP endpoint accepts `PORT` or `HOST:PORT`; a bare port uses
+loopback. These commands are not implemented yet.
 
 ## Documentation
 

@@ -68,7 +68,7 @@ corresponding milestone. Unexecuted validation remains open.
     confidentiality and trust boundaries for native and terminated TLS.
 - [x] Bound connection count, request size, parser resources and timeouts.
 - [x] Implement expiring server-issued libpow challenges using public APIs.
-- [x] Enforce backend/effort policy, operation binding and single consumption.
+- [x] Enforce HashWX-only effort policy, operation binding and single consumption.
 - [x] Bound challenge issuance and replay state; prune expired entries.
 - [x] Implement registration, global password and VIP admission.
 - [x] Enforce total and reserved seats and active-ID replacement protection.
@@ -134,7 +134,9 @@ corresponding milestone. Unexecuted validation remains open.
 
 - [x] Implement idx command with HTTP/HTTPS listener and index policy options;
     require TLS identity only for native HTTPS.
-- [ ] Implement pub and con commands using the public library only.
+- [ ] Implement pub and con commands using the public library only, with
+    `id@host[:port]`, implicit verified HTTPS and `--tcp` or `--udp` endpoints.
+- [ ] Reject non-HTTPS client transports and non-HashWX index challenges.
 - [ ] Implement local TCP/UDP endpoint composition and independent concurrent
     connections using libnetl's directional TCP API.
 - [x] Implement help, version, argument validation and meaningful exit status.
@@ -146,7 +148,7 @@ corresponding milestone. Unexecuted validation remains open.
 
 - [ ] Reconcile relevant native backup tests with the new implementation.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
-- [ ] Run local native end-to-end tests over HTTP, native HTTPS and externally
+- [ ] Run local native end-to-end tests over native HTTPS and externally
     terminated HTTPS, with isolated STUN and Pact state.
 - [x] Verify self-contained static archive, shared library and CLI dependencies.
 - [x] Run KCS and resolve introduced violations.

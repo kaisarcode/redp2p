@@ -117,11 +117,11 @@ static void *identity_file(const char *path, size_t *size) {
 static void idx_help(void) {
     puts("Usage: redp2p idx [HOST:PORT] [options]");
     puts("  IPv6: [::1]:9876");
-    puts("  --public-url URL");
-    puts("  --cert FILE  --key FILE  --trusted-proxy IP (repeatable)");
-    puts("  --password PASS  --vip ID:PASS (repeatable)  --reserved-seats N");
-    puts("  --max-publications N  --max-pending N  --max-request-bytes N");
-    puts("  --lease-ms N  --pow-effort N  --pow-backend auto|sha256|hashwx");
+    puts("  --url URL");
+    puts("  --cert FILE  --key FILE  --proxy IP (repeatable)");
+    puts("  --pass PASS  --vip ID:PASS (repeatable)  --reserved N");
+    puts("  --max-pub N  --max-pending N  --max-request N");
+    puts("  --lease MS  --pow N");
 }
 
 /**
@@ -159,12 +159,11 @@ static int run_index(int argc, char **argv) {
         if (++i >= argc) goto done;
         char *value = argv[i];
         size_t n;
-        if (!strcmp(name, "--public-url")) options.public_url = value;
-        else if (!strcmp(name, "--password")) options.password = value;
-        else if (!strcmp(name, "--pow-backend")) options.pow_backend = value;
+        if (!strcmp(name, "--url")) options.public_url = value;
+        else if (!strcmp(name, "--pass")) options.password = value;
         else if (!strcmp(name, "--cert")) cert = value;
         else if (!strcmp(name, "--key")) key = value;
-        else if (!strcmp(name, "--trusted-proxy"))
+        else if (!strcmp(name, "--proxy"))
             proxies[options.trusted_proxy_count++] = value;
         else if (!strcmp(name, "--vip")) {
             char *separator = strchr(value, ':');
@@ -172,12 +171,12 @@ static int run_index(int argc, char **argv) {
             *separator = 0;
             vips[options.vip_count++] = (kc_redp2p_vip_t){value, separator + 1};
         } else if (!numeric(value, UINT_MAX, &n)) goto done;
-        else if (!strcmp(name, "--reserved-seats")) options.reserved_seats = n;
-        else if (!strcmp(name, "--max-publications")) options.max_publications = n;
+        else if (!strcmp(name, "--reserved")) options.reserved_seats = n;
+        else if (!strcmp(name, "--max-pub")) options.max_publications = n;
         else if (!strcmp(name, "--max-pending")) options.max_pending = n;
-        else if (!strcmp(name, "--max-request-bytes")) options.max_request_bytes = n;
-        else if (!strcmp(name, "--lease-ms")) options.lease_ms = (unsigned)n;
-        else if (!strcmp(name, "--pow-effort")) options.pow_effort = (unsigned)n;
+        else if (!strcmp(name, "--max-request")) options.max_request_bytes = n;
+        else if (!strcmp(name, "--lease")) options.lease_ms = (unsigned)n;
+        else if (!strcmp(name, "--pow")) options.pow_effort = (unsigned)n;
         else goto done;
     }
     if (!!cert != !!key) goto done;
