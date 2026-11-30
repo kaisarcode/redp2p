@@ -57,15 +57,17 @@ corresponding milestone. Unexecuted validation remains open.
     the Windows import library and iOS app bundle where applicable.
 - [x] Ignore generated distribution artifacts in Git.
 
-## Index
+## 1. Index
 
 - [x] Compose TCP and incremental HTTP per connection with optional TLS.
 - [x] Support independent listener configuration and public HTTP/HTTPS URLs.
 - [x] Require certificates and keys only for native TLS; verify HTTPS clients.
 - [x] Support external TLS termination over an HTTP backend.
 - [x] Define trusted proxy handling for source limits and observed candidates.
-- [x] Reject credential-bearing operations on unprotected HTTP; document
-    confidentiality and trust boundaries for native and terminated TLS.
+- [x] Reject unsealed enrollment and confirmation on unprotected HTTP;
+    require verified HTTPS in production index clients.
+- [ ] Review the HTTP policy for authenticated Pact-sealed control frames
+    and reconcile the protocol documentation with the accepted contract.
 - [x] Bound connection count, request size, parser resources and timeouts.
 - [x] Implement expiring server-issued libpow challenges using public APIs.
 - [x] Enforce HashWX-only effort policy, operation binding and single consumption.
@@ -85,7 +87,7 @@ corresponding milestone. Unexecuted validation remains open.
     cross-publisher access, rate limits and expiry; native TLS, HTTP and
     externally terminated HTTPS are exercised by the named cases below.
 
-## Shared index client
+### Shared index client
 
 - [x] Implement private HTTPS authority parsing and bounded HTTP/TLS exchanges.
 - [x] Implement HashWX challenge handling and Pact grant enrollment.
@@ -94,36 +96,42 @@ corresponding milestone. Unexecuted validation remains open.
     hostname verification and rejection of non-HashWX challenges locally.
 - [ ] Verify loss of responses and retry behavior through the production client.
 
-## Publication and connection lifecycle
+## 2. Publisher
 
 - [x] Implement private publisher registration and lease maintenance.
 - [x] Implement controlled registration recovery and candidate refresh.
 - [x] Implement bounded authenticated pending-work retrieval and deregistration.
-- [ ] Integrate the publication lifecycle with a running UDP transport and
-    the public publisher handle; drive service from its owning runtime.
 - [x] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
+
+## 3. Consumer
+
 - [x] Implement private consumer discovery and transport selection by ID.
 - [x] Implement independent index grants, pending deadlines and scoped signaling.
 - [x] Validate consumer discovery, signaling isolation, cancellation and
     timeout cases in the local native and Wine suites.
-- [ ] Integrate rendezvous with peer enrollment and direct channel setup.
-- [ ] Keep the publisher active while accepting multiple consumers.
-- [ ] Implement orderly deregistration and failure cleanup.
-- [ ] Test concurrent consumers, renewal, replacement rejection, reconnection
-    and independence of client lifetimes.
 
-## Direct UDP path
+## 4. Direct connectivity
 
-- [x] Compose libstun mapping and datagram transport on the same UDP socket.
-- [ ] Implement validated host, server-reflexive and observed candidates.
-- [ ] Implement bounded direct path selection and connection checks.
-- [ ] Implement shared publisher transport and per-session dispatch.
-- [ ] Implement mapping keepalive, refresh and path failure handling.
-- [ ] Test candidate rejection, STUN mapping, concurrent routes, unknown
-    session traffic and failed establishment with a local STUN responder.
+- [x] Open a persistent strictly bound UDP socket and query its actual endpoint.
+- [x] Compose optional libstun mapping and datagram transport on that socket.
+- [x] Bound socket output and the callback-to-runtime receive queue.
+- [x] Provide mapping poll, keepalive and refresh operations on the same socket.
+- [x] Test no-STUN binding, multidestination sends, source-port preservation,
+    local STUN mapping, refresh and mapping timeout.
+- [ ] Collect and validate eligible host and server-reflexive candidates.
+- [ ] Exchange bounded candidate sets through scoped signaling and maintain
+    observed UDP sources as provisional path evidence.
+- [ ] Implement bounded UDP hole punching, probe scheduling, timeouts and
+    provisional route selection. Authentication is required in stage 5.
+- [ ] Implement shared publisher transport and bounded per-session dispatch;
+    only authorized signaling may create a session.
+- [ ] Implement runtime-owned mapping keepalive, refresh scheduling and
+    mapping/path failure handling.
+- [ ] Test candidate rejection, concurrent routes, unknown session traffic,
+    mapping changes and failed establishment with a local STUN responder.
 
-## Pact and peer security
+## 5. Secure channels
 
 - [ ] Implement implicit invite, join and confirm through authorized signaling.
 - [ ] Bind enrollment and confirmation to the intended connection.
@@ -131,37 +139,49 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Implement authenticated peer record framing and session/direction binding.
 - [ ] Implement replay rejection, bounded framing and secure entropy failure.
 - [ ] Protect payload and transport-control records.
+- [ ] Integrate rendezvous with peer enrollment and authenticated direct
+    candidate checks; reject unauthenticated route establishment.
 - [ ] Expose established channels without application-specific trust policy.
 - [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
     failed enrollment, revocation and independent concurrent sessions.
 - [ ] Verify that application admission can occur before sensitive data is sent.
 
-## Transport
+## 6. Transport and public runtimes
 
 - [ ] Compose librstrm per TCP connection using its public callbacks and API.
 - [ ] Handle backpressure, ordered byte delivery, EOF and directional shutdown
     through libnetl's public options, callbacks and peer operations.
 - [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
 - [ ] Implement bounded send/receive resources and transport error propagation.
+- [ ] Integrate the publication lifecycle with the running UDP transport and
+    public publisher handle; drive service from its owning runtime.
+- [ ] Integrate consumer rendezvous and established channels into the public
+    consumer handle; preserve synchronous open and application admission.
+- [ ] Keep the publisher active while accepting multiple consumers.
+- [ ] Implement orderly deregistration and failure cleanup.
 - [ ] Implement independent client response, close and publisher-wide shutdown.
 - [ ] Test TCP and UDP bidirectional transfer, packet loss and reordering,
     backpressure, half-close, timeouts, isolation and close races.
+- [ ] Test concurrent consumers, renewal, replacement rejection, reconnection
+    and independence of client lifetimes.
 
-## CLI
+## 7. CLI
 
 - [x] Implement idx command with HTTP/HTTPS listener and index policy options;
     require TLS identity only for native HTTPS.
 - [ ] Implement pub and con commands using the public library only, with
     `id@host[:port]`, implicit verified HTTPS and `--tcp` or `--udp` endpoints.
-- [ ] Reject non-HTTPS client transports and non-HashWX index challenges.
+- [x] Reject non-HTTPS index client transports and non-HashWX challenges in
+    the shared client.
+- [ ] Verify pub/con argument handling preserves those client requirements.
 - [ ] Implement local TCP/UDP endpoint composition and independent concurrent
     connections using libnetl's directional TCP API.
 - [x] Implement help, version, argument validation and meaningful exit status.
 - [x] Test a separate idx process and HTTP request against its bound port.
-- [ ] Test separate pub/con processes, multiple consumers and actual TCP/UDP
-    service traffic through local endpoints.
+## 8. Integration and delivery
 
-## Integration and delivery
+- [ ] Test separate idx/pub/con processes, multiple consumers and actual
+    TCP/UDP service traffic through local endpoints.
 
 - [ ] Reconcile relevant native backup tests with the new implementation.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
@@ -177,6 +197,11 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+The checkpoints below are historical evidence. Earlier dependency acquisition
+and socket workarounds are superseded by the manifest resolver and libnetl
+1.2.0. Earlier test and distribution results apply to their recorded
+revisions, not automatically to later source changes.
 
 Baseline: [e411db57](https://gitlab.com/kaisarcode/redp2p/-/commit/e411db57c1a57234918bb2a40a8e617169e4778c)
 removed the discarded source while retaining the build infrastructure and
@@ -409,3 +434,15 @@ manifest-derived build paths and static/shared/CLI composition satisfy the
 remaining baseline and build foundation tasks. The same-socket STUN
 composition task is complete; candidate gathering, authenticated routing,
 full mapping lifecycle and public runtime integration remain open.
+
+### Sequence review
+
+The eight functional stages in PLAN.md and this checklist now correspond.
+Stages 2 and 3 are complete as private building blocks. Stage 4 is in
+progress; its remaining work is candidate collection, scoped exchange,
+bounded hole punching, provisional route selection, session dispatch and
+mapping maintenance. Stage 5 authenticates the direct route before any
+application delivery. Stage 6 integrates the public runtimes. Production
+client HTTPS and HashWX rejection are already tested; pub/con CLI
+integration is still pending. The existing index HTTP sealed-control policy
+and response-loss verification remain open review items.

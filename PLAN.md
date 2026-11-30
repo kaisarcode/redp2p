@@ -47,15 +47,18 @@ Compatibility with the previous wire protocol or ABI is not required.
 | librstrm.c | 1.0.0 | Reliable ordered full-duplex KCP streams. |
 | libb64.c | 1.0.0 | Binary encoding only if directly required. |
 
-Resolve dependencies from their independent repositories and record the
-actual revisions used. Clone missing dependencies directly into
-`lib/kaisarcode/` from `KCLIB_REMOTE` at `KCLIB_BRANCH` (default `master`),
-preserving Git metadata. Never fetch, pull, checkout or overwrite an existing
-dependency during a build; keep `lib/kaisarcode/` ignored by Git. Verify
-manifests, public headers and relevant tests. Declare only actual direct
-dependencies. Compose through public contracts; never read private binary
-layouts, call private symbols, duplicate existing algorithms or modify
-upstream libraries for REDP2P.
+Declare each direct Git dependency in `manifest.json` with its repository
+URL, exact release tag or full commit ID, and project-relative checkout
+path. `make deps` synchronizes those revisions and reports their status;
+ordinary builds invoke the same resolver automatically. Keep independent
+Git checkouts and preserve their metadata under ignored dependency paths.
+Reject dirty or mismatched checkouts. Change a dependency revision only
+by editing the manifest; never select a newer revision automatically.
+Verify public headers, relevant tests and target support. Compose through
+public contracts; never read private binary layouts, call private symbols
+or duplicate existing algorithms. When a dependency contract is
+insufficient, implement and validate the extension in its own repository
+and publish a new version before changing REDP2P's manifest.
 
 REDP2P owns publication policy, rendezvous, session dispatch, authenticated
 control, resource limits, application-facing channels and their lifecycle.
@@ -170,10 +173,13 @@ Retain global admission passwords, VIP ID reservations and reserved seats and
 enforce them for every registration regardless of signaling transport. A
 public ID never grants control privileges. Credential-bearing operations
 require protected signaling: verified native TLS or an explicitly trusted
-HTTPS terminator with a protected backend hop. Plain HTTP is limited to
-challenge, lookup and list; it rejects credential-bearing operations rather
-than carrying reusable secrets in cleartext. This is a documented dependency
-limitation, not a policy relaxation.
+HTTPS terminator with a protected backend hop. Public reads may use HTTP.
+Unsealed enrollment and confirmation require a protected path. The current
+index also accepts authenticated Pact-sealed control frames over an HTTP
+listener after enrollment. Production clients always use verified HTTPS.
+Review the sealed-control policy and reconcile the protocol documentation
+before final acceptance; never expose bearer invitations or passwords over
+unprotected HTTP.
 
 Establish control credentials with Pact invite, join and confirm inside that
 protected signaling path. A Pact invitation is a bearer secret, never itself
@@ -236,11 +242,20 @@ direct routes using bounded, authenticated connection checks and
 retry/timeouts. Do not treat an observed IP and declared port as proof of a
 public UDP mapping.
 
-Prefer a shared publisher UDP mapping with explicit session dispatch.
+Use a shared publisher UDP mapping with explicit session dispatch.
 Each librstrm instance receives only its own datagrams. Distinguish STUN
 messages from peer records and validate framing, source/path, session and
-integrity before delivery. Unknown or invalid datagrams must not create
-unbounded state. Maintain live mappings and clean expired attempts.
+integrity before delivery. Unknown session IDs must not allocate sessions.
+Maintain live mappings and clean expired attempts.
+
+Stage 4 implements the transport, candidate collection and exchange,
+bounded probing schedules, provisional route state and session dispatch.
+Only authorized signaling creates a pending session. Stage 5 supplies
+peer Pact enrollment, authenticated probes and replay protection before
+a route can become established. No unauthenticated probe may establish a
+channel, select a trusted route or deliver application bytes. An observed
+UDP source is local provisional path evidence; the registration intent
+codec represents host and server-reflexive candidates only.
 
 ## Peer security and trust
 
@@ -301,9 +316,10 @@ to libnetl.
 Keep src/libredp2p.h, src/libredp2p.c, src/registration.c/h,
 src/protocol.c/h, src/redp2p.c and src/test.c. Use short
 responsibility-specific filenames such as index.c, publisher.c, consumer.c
-and session.c only when needed. Keep private helpers local; introduce private
-headers only for real shared contracts. No duplicate libredp2p prefixes in
-private filenames or generic framework.
+and session.c only when needed. Prefer one-word domain filenames; use
+compound names only to distinguish modules of the same domain. Keep private
+helpers local; introduce private headers only for real shared contracts.
+No duplicate libredp2p prefixes in private filenames or generic framework.
 
 Retain Make, CMake, Ninja, manifest version authority, platform/architecture
 targets and project-local dependency acquisition. Remove the rewrite guard
@@ -338,19 +354,44 @@ identity verification is outside the generic CLI protocol.
 
 ## Implementation sequence
 
-- Define public API, wire state machines and security invariants.
-- Implement and test the private bounded envelope and field codec.
-- Implement the HTTP index with optional TLS and verify authorization and
-    resource policies in both modes.
-- Implement publisher registration, renewal, discovery and signaling.
-- Implement direct UDP path establishment and session dispatch.
-- Integrate implicit Pact enrollment and protected peer records.
-- Integrate TCP and UDP channel semantics and lifecycle.
-- Implement the CLI over the public library.
-- Complete integration tests, artifact validation and documentation.
+The baseline, public API, protocol codec, build and distribution foundation
+precede the eight functional stages. TASKS.md records their detailed
+acceptance conditions and implementation evidence.
+
+1. **Index.** Implement the index, admission policy, bounded signaling,
+    HTTPS index client and authenticated index control. Test transport,
+    authorization, capacity, leases and retries.
+2. **Publisher.** Implement the private publication lifecycle:
+    registration, renewal, recovery, candidate updates, pending work and
+    deregistration. Validate independently of direct channels.
+3. **Consumer.** Implement discovery, protocol selection, independent
+    grants, scoped rendezvous signaling, deadlines and cancellation.
+    Validate independently of direct channels.
+4. **Direct connectivity.** Compose strict UDP bind and optional STUN on
+    the same socket; gather and exchange validated candidates, implement
+    bounded UDP hole punching, provisional route selection and session
+    multiplexing. Keep mapping maintenance and receive resources bounded.
+    Establishment remains gated on the authenticated checks in stage 5.
+5. **Secure channels.** Compose peer Pact enrollment, authenticated and
+    encrypted records, connection/direction binding and replay rejection.
+    Authenticate candidate probes before selecting an established route.
+    Validate admission, isolation and cleanup.
+6. **Transport.** Compose TCP streams through librstrm, UDP datagrams,
+    flow control and directional shutdown. Integrate the publisher and
+    consumer building blocks into their public handles with independent
+    channel lifetimes and bounded resources.
+7. **CLI.** Implement pub and con over the public library, preserving the
+    compact syntax and existing idx command. Compose local TCP and UDP
+    endpoints and independent connections.
+8. **Integration.** Exercise real independent idx, pub and con processes,
+    concurrent consumers and application traffic; complete retry, failure,
+    lifecycle, artifact and documentation acceptance.
 
 Each increment must have a meaningful contract test. A later milestone
-must not conceal missing security guarantees in an earlier one.
+must not conceal missing security guarantees in an earlier one. Stages 2
+and 3 cover private building blocks; public role integration belongs to
+stage 6. The cross-stage authentication gate between stages 4 and 5 is
+explicit. Completion of a foundation task does not imply release readiness.
 
 ## Acceptance
 
