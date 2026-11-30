@@ -319,6 +319,8 @@ typedef struct {
 
 /**
  * Consumer channel configuration and callbacks. Initialize all fields to zero.
+ * Protocol zero selects the advertised publisher mode; an explicit TCP or UDP
+ * mode must match that publication.
  * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
  * A NULL bind_host uses the wildcard
  * address and zero bind_port selects an ephemeral port. A NULL stun disables
