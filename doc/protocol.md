@@ -3,8 +3,8 @@
 This document defines the requirements for the rewrite. It does not describe
 an implemented wire protocol. Use the native behavior and security contracts
 of the [previous implementation](https://github.com/kaisarcode/libredp2p-bkp)
-as the behavioral reference. Define the public API and wire encoding during
-the new implementation.
+as the behavioral reference. The public API is defined in
+`src/libredp2p.h`; the wire encoding remains to be specified.
 
 ## Topology
 

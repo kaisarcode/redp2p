@@ -18,11 +18,11 @@ corresponding milestone. Unexecuted validation remains open.
 ## Contract
 
 - [x] Define index, publisher, consumer and publisher-client public handles.
-- [ ] Define options, errors, callback lifetimes, ownership and concurrency.
+- [x] Define options, errors, callback lifetimes, ownership and concurrency.
 - [ ] Define publication, connection and directional stream state machines.
 - [ ] Specify wire operations, bounded encoding and security invariants.
 - [ ] Specify retry, restart, timeout, cancellation and cleanup behavior.
-- [ ] Verify public contracts against the native backup and agreed exclusions.
+- [x] Verify public contracts against the native backup and agreed exclusions.
 
 ## Build foundation
 
@@ -137,9 +137,10 @@ The optional TLS correction was synchronized at `2b868d1`.
 
 ### Registration intent checkpoint
 
-The public header reserves separate index, publisher, consumer and client
-types. Version and status descriptions can be called today. Opening or using
-a network role is still pending. The private registration codec rejects an
+The public header declares separate index, publisher, consumer and client
+lifecycle and channel operations. Version and status descriptions are the only
+implemented calls; opening or using a network role is still pending. The
+private registration codec rejects an
 invalid ID, disallowed destination, forged candidate origin, duplicate
 endpoint, length mismatch or excess candidates before admission. The CLI
 supports help and manifest version only.
@@ -176,3 +177,24 @@ Its obsolete consumer-owned TCP adapter task was removed from the CLI plan.
 A second `make` with the default remote succeeded without cloning or changing
 any dependency. `make`, `make test` (2 tests, 0 failed) and `kcs .` passed.
 No additional REDP2P functionality was implemented.
+
+### Public API checkpoint
+
+Reviewed [PLAN.md](PLAN.md), [TASKS.md](TASKS.md),
+[protocol requirements](doc/protocol.md) and the native backup's public
+header. `src/libredp2p.h` now declares the complete role API with one function
+per operation: index open/list/close, publisher open/close, consumer
+open/send/shutdown-write/close, client send/shutdown-write/close, plus free,
+strerror and version. Options handle listener and public URL separation,
+admission policy, STUN endpoint, bind address, TLS verification, queue bounds
+and callbacks. The contract defines synchronous opening, borrowed callback
+data, connect-time admission, TCP queue acceptance versus delivery, drain,
+directional shutdown, remote EOF, close-from-callback behavior and explicit
+statuses including cancellation and TLS verification failure.
+
+Pact enrollment, STUN transactions, KCP streams and signaling internals remain
+outside the public API. The registration codec and its two tests are unchanged;
+no role, network or signaling implementation was added. `kc_redp2p_strerror`
+covers the two added statuses. With this declaration, `make`, `make test`
+(2 tests, 0 failed) and `kcs .` passed. Wire encoding, complete state machines,
+retry and restart policy and role implementations remain open.

@@ -64,27 +64,36 @@ with explicit failure. Do not implement cryptographic primitives.
 
 ## Public contract
 
-Design the header before implementing domain behavior. Preserve the native
-backup's useful abstractions: index, publisher, consumer and publisher-side
-client connection. Use opaque handles, explicit options, documented status
-codes, callbacks and ownership rules. Keep library roles independent of
-application ports and local service forwarding.
+`src/libredp2p.h` is the authority for the public API. It preserves the native
+backup's useful abstractions with opaque index, publisher, consumer and
+publisher-client handles and one operation per action. The role operations are
+index open, list and close; publisher open and close; consumer open, send,
+shutdown write and close; and client send, shutdown write and close. Free,
+strerror and version are the only shared utilities.
 
-- Index: start, stop and list live publications.
-- Publisher: register a caller-selected ID and transport, maintain its lease,
-    accept independent clients, deliver data with client context and close.
-- Consumer: resolve a publisher ID, learn its transport, establish one
-    authenticated channel, send, receive and close.
-- Publisher client: respond, send or close independently; support directional
-    shutdown and remote EOF for TCP streams.
-- Discovery and connection errors: distinguish unavailable publication,
-    admission or authorization failure, capacity, timeout and transport error.
+Opening is synchronous. Publisher callbacks may begin before open returns; the
+connect callback is the application admission point and precedes receive
+callbacks for that client. Receive buffers are borrowed for the callback
+duration. TCP send accepts bytes into a bounded queue and reports renewed
+capacity through drain; UDP preserves one datagram per send and receive.
+Directional shutdown preserves queued output and reports peer EOF separately.
+Close prevents new callbacks and defers release when called from a callback.
 
-Define whether establishment is synchronous or asynchronous, when callbacks
-can begin, callback buffer lifetime, send acceptance versus delivery,
-backpressure, shutdown, cancellation, concurrency and close-from-callback
-behavior. No callback may observe freed state. Keep the public surface small;
-do not expose STUN, KCP, Pact enrollment or index control internals.
+Index options cover listener and public URL separation, admission password,
+VIP reservations, publication and pending limits, request bounds, lease, PoW
+effort, trusted proxies and optional TLS. Publisher and consumer options cover
+the index URL, publication ID, transport, admission password, STUN endpoint,
+local bind address, queue limits, connect timeout, TLS verification and the
+callbacks above. The shared TLS option supplies an index certificate and key
+for native HTTPS or CA and host verification for HTTPS clients; no HTTPS
+connection is downgraded to HTTP.
+
+Errors are explicit: unavailable publication, authorization, capacity,
+timeout, transport failure, protocol failure, backpressure, closed or canceled
+channels and TLS verification have distinct statuses. Asynchronous failures
+arrive through an error callback and final channel state through a disconnect
+callback with a reason. Pact enrollment, STUN transactions, KCP streams and
+signaling operations have no public representation.
 
 ## Index
 

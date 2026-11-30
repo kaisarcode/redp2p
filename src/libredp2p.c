@@ -35,6 +35,8 @@ const char *kc_redp2p_strerror(int status) {
         case KC_REDP2P_EBUSY: return "retry when ready";
         case KC_REDP2P_ECLOSED: return "channel closed";
         case KC_REDP2P_EEXIST: return "publication already active";
+        case KC_REDP2P_ECANCELED: return "operation canceled";
+        case KC_REDP2P_EVERIFY: return "certificate verification failed";
         default: return "unknown status";
     }
 }

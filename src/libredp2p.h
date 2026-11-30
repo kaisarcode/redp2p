@@ -1,8 +1,8 @@
 /**
- * libredp2p.h - REDP2P public types and status codes.
- * Summary: REDP2P public types and status codes.
+ * libredp2p.h - REDP2P public API.
+ * Summary: Publish and consume direct encrypted peer channels.
  *
- * Author: KaisarCode
+ * Author:  KaisarCode
  * Website: https://kaisarcode.com
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
@@ -42,22 +42,474 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
 #define KC_REDP2P_EBUSY -8
 #define KC_REDP2P_ECLOSED -9
 #define KC_REDP2P_EEXIST -10
+#define KC_REDP2P_ECANCELED -11
+#define KC_REDP2P_EVERIFY -12
 
 #define KC_REDP2P_TCP 1
 #define KC_REDP2P_UDP 2
 #define KC_REDP2P_ID_MAX 63
+
+#define KC_REDP2P_REASON_REMOTE_CLOSE 1
+#define KC_REDP2P_REASON_LOCAL_CLOSE 2
+#define KC_REDP2P_REASON_ABORT 3
+#define KC_REDP2P_REASON_TIMEOUT 4
+#define KC_REDP2P_REASON_TRANSPORT_FAILURE 5
+
+/**
+ * Contract overview.
+ *
+ * Opening an index, publisher or consumer is synchronous. A successful open
+ * returns an owned handle that remains valid until its close function returns.
+ * Callbacks may begin before the corresponding open function returns.
+ *
+ * Configuration strings and byte buffers are copied during open. Callback data
+ * is borrowed and valid only for the callback duration. An index listing is
+ * owned by the caller and released with kc_redp2p_free.
+ *
+ * A successful TCP send means the bytes were accepted by a bounded queue, not
+ * that the remote peer received them. A full queue returns KC_REDP2P_EBUSY and
+ * a drain callback reports renewed capacity. A UDP send emits one datagram and
+ * each receive callback carries exactly one datagram.
+ *
+ * Callbacks run on library threads. Callbacks for one consumer or one
+ * publisher client do not overlap; callbacks for different clients may run
+ * concurrently. Public functions may be called from any thread, including a
+ * callback. A close call prevents new callbacks. When close is called from a
+ * callback, release is deferred until that callback returns. No callback may
+ * observe a released handle.
+ *
+ * The publisher connect callback is the application admission point. Receive
+ * callbacks for that client begin only after connect returns; closing the
+ * client from connect rejects it before application data is exposed.
+ *
+ * TLS configuration is optional. An index TLS configuration with a certificate
+ * and private key enables a native HTTPS listener. Without it the listener is
+ * HTTP, including when the public URL is HTTPS behind a trusted terminator.
+ * Publisher and consumer TLS configurations verify an HTTPS index; the URL
+ * scheme selects HTTP or HTTPS and HTTPS is never downgraded.
+ */
+
+/**
+ * Receives an asynchronous runtime failure.
+ * @param status Public status describing the failure.
+ * @param userdata Consumer data supplied when opening the handle.
+ * @return void.
+ */
+typedef void (*kc_redp2p_error_fn)(int status, void *userdata);
+
+/**
+ * Receives notification that one publisher client channel is established.
+ * The client is borrowed and valid until it is closed. This callback is the
+ * application admission point for that channel.
+ * @param client Established publisher client.
+ * @param userdata Consumer data supplied when opening the publisher.
+ * @return void.
+ */
+typedef void (*kc_redp2p_connect_fn)(
+    kc_redp2p_client_t *client,
+    void *userdata
+);
+
+/**
+ * Receives application bytes from one publisher client.
+ * TCP bytes may be split or coalesced while remaining ordered. UDP delivers
+ * one datagram per call. Data is borrowed for the callback duration.
+ * @param client Sending publisher client.
+ * @param data Borrowed received bytes.
+ * @param size Byte count.
+ * @param userdata Consumer data supplied when opening the publisher.
+ * @return void.
+ */
+typedef void (*kc_redp2p_receive_fn)(
+    kc_redp2p_client_t *client,
+    const void *data,
+    size_t size,
+    void *userdata
+);
+
+/**
+ * Receives notification that a publisher client output queue has drained.
+ * @param client Publisher client with renewed output capacity.
+ * @param userdata Consumer data supplied when opening the publisher.
+ * @return void.
+ */
+typedef void (*kc_redp2p_client_drain_fn)(
+    kc_redp2p_client_t *client,
+    void *userdata
+);
+
+/**
+ * Receives notification that a publisher client reached remote EOF.
+ * The local write direction remains usable. This callback is TCP only.
+ * @param client Publisher client whose peer stopped sending.
+ * @param userdata Consumer data supplied when opening the publisher.
+ * @return void.
+ */
+typedef void (*kc_redp2p_client_eof_fn)(
+    kc_redp2p_client_t *client,
+    void *userdata
+);
+
+/**
+ * Receives the final notification for one publisher client.
+ * No further callback is delivered for that client after this returns.
+ * @param client Terminating publisher client.
+ * @param reason One of the KC_REDP2P_REASON values.
+ * @param userdata Consumer data supplied when opening the publisher.
+ * @return void.
+ */
+typedef void (*kc_redp2p_client_disconnect_fn)(
+    kc_redp2p_client_t *client,
+    int reason,
+    void *userdata
+);
+
+/**
+ * Receives application bytes from an established consumer channel.
+ * TCP bytes may be split or coalesced while remaining ordered. UDP delivers
+ * one datagram per call. Data is borrowed for the callback duration.
+ * @param consumer Receiving consumer handle.
+ * @param data Borrowed received bytes.
+ * @param size Byte count.
+ * @param userdata Consumer data supplied when opening the consumer.
+ * @return void.
+ */
+typedef void (*kc_redp2p_consumer_receive_fn)(
+    kc_redp2p_consumer_t *consumer,
+    const void *data,
+    size_t size,
+    void *userdata
+);
+
+/**
+ * Receives notification that a consumer output queue has drained.
+ * @param consumer Consumer with renewed output capacity.
+ * @param userdata Consumer data supplied when opening the consumer.
+ * @return void.
+ */
+typedef void (*kc_redp2p_consumer_drain_fn)(
+    kc_redp2p_consumer_t *consumer,
+    void *userdata
+);
+
+/**
+ * Receives notification that the consumer reached remote EOF.
+ * The local write direction remains usable. This callback is TCP only.
+ * @param consumer Consumer whose peer stopped sending.
+ * @param userdata Consumer data supplied when opening the consumer.
+ * @return void.
+ */
+typedef void (*kc_redp2p_consumer_eof_fn)(
+    kc_redp2p_consumer_t *consumer,
+    void *userdata
+);
+
+/**
+ * Receives the final notification for one consumer channel.
+ * No further callback is delivered after this returns.
+ * @param consumer Terminating consumer handle.
+ * @param reason One of the KC_REDP2P_REASON values.
+ * @param userdata Consumer data supplied when opening the consumer.
+ * @return void.
+ */
+typedef void (*kc_redp2p_consumer_disconnect_fn)(
+    kc_redp2p_consumer_t *consumer,
+    int reason,
+    void *userdata
+);
+
+/**
+ * Optional TLS configuration for index, publisher and consumer roles.
+ * Initialize all fields to zero before use. Certificate and private key apply
+ * only to a native HTTPS index listener. Host and CA apply only to HTTPS
+ * clients; a NULL CA uses the native trust store. Bytes are copied at open.
+ */
+typedef struct {
+    const char *host;
+    const void *ca;
+    size_t ca_size;
+    const void *certificate;
+    size_t certificate_size;
+    const void *private_key;
+    size_t private_key_size;
+} kc_redp2p_tls_options_t;
+
+/**
+ * One reserved publisher identifier and its admission credential.
+ */
+typedef struct {
+    const char *id;
+    const char *pass;
+} kc_redp2p_vip_t;
+
+/**
+ * Index listener and admission policy. Initialize all fields to zero.
+ * A NULL listen_host selects 127.0.0.1 and zero listen_port selects an
+ * ephemeral port. A NULL public_url is derived from the listener as HTTP.
+ * A NULL password disables the global admission password. Zero sizes, counts
+ * and durations select library defaults; zero pow_effort disables challenges.
+ * Only listed trusted proxies may supply forwarded client addresses.
+ */
+typedef struct {
+    const char *listen_host;
+    uint16_t listen_port;
+    const char *public_url;
+    const char *password;
+    const kc_redp2p_vip_t *vips;
+    size_t vip_count;
+    size_t reserved_seats;
+    size_t max_publications;
+    size_t max_pending;
+    size_t max_request_bytes;
+    unsigned lease_ms;
+    unsigned pow_effort;
+    const char *const *trusted_proxies;
+    size_t trusted_proxy_count;
+    const kc_redp2p_tls_options_t *tls;
+    kc_redp2p_error_fn error;
+    void *userdata;
+} kc_redp2p_index_options_t;
+
+/**
+ * Publisher registration and channel callbacks. Initialize all fields to zero.
+ * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
+ * address and zero bind_port selects an ephemeral port. A NULL stun disables
+ * mapping discovery. Zero sizes and durations select library defaults.
+ */
+typedef struct {
+    const char *index;
+    const char *id;
+    int protocol;
+    const char *password;
+    const char *stun;
+    const char *bind_host;
+    uint16_t bind_port;
+    size_t max_clients;
+    size_t max_queued_bytes;
+    unsigned connect_timeout_ms;
+    const kc_redp2p_tls_options_t *tls;
+    kc_redp2p_connect_fn connect;
+    kc_redp2p_receive_fn receive;
+    kc_redp2p_client_drain_fn drain;
+    kc_redp2p_client_eof_fn remote_eof;
+    kc_redp2p_client_disconnect_fn disconnect;
+    kc_redp2p_error_fn error;
+    void *userdata;
+} kc_redp2p_publisher_options_t;
+
+/**
+ * Consumer channel configuration and callbacks. Initialize all fields to zero.
+ * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
+ * address and zero bind_port selects an ephemeral port. A NULL stun disables
+ * mapping discovery. Zero sizes and durations select library defaults.
+ */
+typedef struct {
+    const char *index;
+    const char *id;
+    int protocol;
+    const char *password;
+    const char *stun;
+    const char *bind_host;
+    uint16_t bind_port;
+    size_t max_queued_bytes;
+    unsigned connect_timeout_ms;
+    const kc_redp2p_tls_options_t *tls;
+    kc_redp2p_consumer_receive_fn receive;
+    kc_redp2p_consumer_drain_fn drain;
+    kc_redp2p_consumer_eof_fn remote_eof;
+    kc_redp2p_consumer_disconnect_fn disconnect;
+    kc_redp2p_error_fn error;
+    void *userdata;
+} kc_redp2p_consumer_options_t;
+
+/**
+ * One live public publication identifier.
+ */
+typedef struct {
+    char id[KC_REDP2P_ID_MAX + 1];
+} kc_redp2p_index_entry_t;
+
+/**
+ * Start one index listener with its admission policy.
+ *
+ * The listener is ready when this returns. Callbacks may begin before the
+ * return. TLS options with a certificate and private key enable native HTTPS.
+ *
+ * @param out Destination index handle.
+ * @param options Listener, policy and TLS configuration.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_index_open(
+    kc_redp2p_index_t **out,
+    const kc_redp2p_index_options_t *options
+);
+
+/**
+ * List live public publication identifiers known by one index.
+ *
+ * The returned array is a snapshot and may be stale immediately. An empty
+ * index returns NULL with count zero. Release the array with kc_redp2p_free.
+ *
+ * @param index Live index handle.
+ * @param out_entries Destination array pointer.
+ * @param out_count Destination entry count.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_index_list(
+    kc_redp2p_index_t *index,
+    kc_redp2p_index_entry_t **out_entries,
+    size_t *out_count
+);
+
+/**
+ * Stop one index and release its resources. NULL is a safe no-op.
+ * @param index Index handle, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_index_close(kc_redp2p_index_t *index);
+
+/**
+ * Register one publisher and prepare it to accept independent clients.
+ *
+ * Registration and channel establishment complete before this returns.
+ * Publisher callbacks may begin before the return. The connect callback is
+ * the application admission point for each client.
+ *
+ * @param out Destination publisher handle.
+ * @param options Identity, index, transport, TLS and callback configuration.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_publisher_open(
+    kc_redp2p_publisher_t **out,
+    const kc_redp2p_publisher_options_t *options
+);
+
+/**
+ * Stop publication, deregister when possible and release resources.
+ * NULL is a safe no-op.
+ * @param publisher Publisher handle, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_publisher_close(
+    kc_redp2p_publisher_t *publisher
+);
+
+/**
+ * Resolve one publication and establish one authenticated channel.
+ *
+ * The channel is established when this returns. Consumer callbacks may begin
+ * before the return. A failure returns a negative status and no handle.
+ *
+ * @param out Destination consumer handle.
+ * @param options Target, index, transport, TLS and callback configuration.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_open(
+    kc_redp2p_consumer_t **out,
+    const kc_redp2p_consumer_options_t *options
+);
+
+/**
+ * Send bytes through one established consumer channel.
+ *
+ * TCP queues bytes in order; success does not mean remote delivery. UDP emits
+ * one datagram per call. A bounded full TCP queue returns KC_REDP2P_EBUSY;
+ * wait for the drain callback before retrying. Sending after local write
+ * shutdown returns KC_REDP2P_ECLOSED.
+ *
+ * @param consumer Established consumer handle.
+ * @param data Bytes to send.
+ * @param size Byte count.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_send(
+    kc_redp2p_consumer_t *consumer,
+    const void *data,
+    size_t size
+);
+
+/**
+ * End the local TCP write direction of one consumer channel.
+ *
+ * Previously queued bytes are preserved. The peer may continue sending until
+ * it independently shuts down, which produces the remote EOF callback. The
+ * handle remains valid. UDP channels reject this operation.
+ *
+ * @param consumer Established consumer handle.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_shutdown_write(
+    kc_redp2p_consumer_t *consumer
+);
+
+/**
+ * Close one consumer channel and release its resources. NULL is a safe no-op.
+ * @param consumer Consumer handle, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_consumer_close(
+    kc_redp2p_consumer_t *consumer
+);
+
+/**
+ * Send bytes to one publisher client.
+ *
+ * TCP queues bytes in order; success does not mean remote delivery. UDP emits
+ * one datagram per call. A bounded full TCP queue returns KC_REDP2P_EBUSY;
+ * wait for the drain callback before retrying. Sending after local write
+ * shutdown returns KC_REDP2P_ECLOSED.
+ *
+ * @param client Publisher client from the connect or receive callback.
+ * @param data Bytes to send.
+ * @param size Byte count.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_client_send(
+    kc_redp2p_client_t *client,
+    const void *data,
+    size_t size
+);
+
+/**
+ * End the local TCP write direction of one publisher client.
+ *
+ * Previously queued bytes are preserved. The peer may continue sending until
+ * it independently shuts down, which produces the remote EOF callback. The
+ * client remains valid. UDP clients reject this operation.
+ *
+ * @param client Publisher client from the connect or receive callback.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_client_shutdown_write(
+    kc_redp2p_client_t *client
+);
+
+/**
+ * Close one publisher client independently. NULL is a safe no-op.
+ * @param client Publisher client, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_client_close(kc_redp2p_client_t *client);
+
+/**
+ * Release memory returned by REDP2P. NULL is a safe no-op.
+ * @param ptr Memory returned by REDP2P, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_free(void *ptr);
+
+/**
+ * Describe one public status with a stable static string.
+ * @param status Public status code.
+ * @return Static diagnostic string.
+ */
+KC_REDP2P_API const char *kc_redp2p_strerror(int status);
 
 /**
  * Read the library version from the build manifest.
  * @return Static semantic version string.
  */
 KC_REDP2P_API const char *kc_redp2p_version(void);
-
-/**
- * Describe a library status.
- * @return Static diagnostic string.
- */
-KC_REDP2P_API const char *kc_redp2p_strerror(int status);
 
 #ifdef __cplusplus
 }
