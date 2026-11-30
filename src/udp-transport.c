@@ -1,5 +1,5 @@
 /**
- * direct.c - Private shared UDP transport.
+ * udp-transport.c - Private shared UDP transport.
  * Summary: Compose libnetl UDP and borrowed libstun transactions.
  *
  * Author: KaisarCode
@@ -7,7 +7,7 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#include "direct.h"
+#include "udp-transport.h"
 #include "libnetl.h"
 #include "libstun.h"
 #include <stdlib.h>

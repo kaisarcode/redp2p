@@ -327,12 +327,16 @@ was not run in this validation. The direct UDP milestone remains next.
 
 The dependency blocker is resolved: libnetl `v1.2.0` is published at
 `1c07001bd91fb266f347fbee9f91765df6ed458c`, and REDP2P pins that tag.
-The private `direct.c/.h` module owns one strictly bound libnetl UDP
+The private `udp-transport.c/.h` module owns one strictly bound libnetl UDP
 socket, copies its verified endpoint, bounds input/output resources,
 and composes optional STUN through borrowed transport. STUN polling,
 refresh and keepalive are driven by the owning runtime; raw datagrams
 are untrusted and never application payloads. Three new integration
-cases bring the suite to 27. Validation of this checkpoint is pending.
+cases bring the suite to 27. At `6345f1e`, KCS and all 21 target builds had passed at the preceding
+checkpoint, and the user confirmed 27 native tests with zero failures.
+Wine compilation exposed a collision between the private direct.h and
+MinGW's system header; the private module was renamed. Validation of
+the renamed module and Wine tests remains pending.
 
 Next: collect validated host and reflexive candidates, then establish
 authenticated per-session routing and candidate checks with Pact.
