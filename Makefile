@@ -66,7 +66,8 @@ DIST_ENTRY = $(if $(filter windows/%,$(1)),redp2p.exe,\
     $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p))
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
-.PHONY: all test wine clean dist build-target check-deps kclibs deps $(SUPPORTED_TARGETS)
+.PHONY: all test wine test-wine clean dist build-target check-deps kclibs \
+    deps $(SUPPORTED_TARGETS)
 
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 DIST_TARGETS := $(filter $(SUPPORTED_TARGETS),$(MAKECMDGOALS))
@@ -347,7 +348,8 @@ wine:
 	@:
 
 test-wine:
-	@if ! command -v "$(WINE)" >/dev/null 2>&1; then \
+	@set -e; \
+	if ! command -v "$(WINE)" >/dev/null 2>&1; then \
 		echo "Missing Wine runtime: $(WINE)" >&2; exit 1; \
 	fi; \
 	if ! command -v "$(WINE_X86_64_CC)" >/dev/null 2>&1; then \
@@ -359,14 +361,17 @@ test-wine:
 	done; \
 	if [ -z '$(WINE_BIN_PATH)' ] || [ -z '$(WINE_GCC_LIB_PATH)' ]; then \
 		echo "Missing winepath or MinGW runtime for $(WINE)" >&2; exit 1; \
-	fi
-	mkdir -p "$(BUILD_DIR)/test-wine" || exit 1; \
+	fi; \
+	mkdir -p "$(BUILD_DIR)/test-wine"; \
+	out="$(BUILD_DIR)/test-wine/redp2p-test.exe"; \
+	tmp="$$out.tmp"; \
+	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-o "$(BUILD_DIR)/test-wine/redp2p-test.exe" src/test.c \
-		"$(CURDIR)/$(WINE_STATIC)" \
+		-o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -lm; \
+	mv -f "$$tmp" "$$out"; \
 	WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all \
-		"$(WINE)" "$(BUILD_DIR)/test-wine/redp2p-test.exe"
+		"$(WINE)" "$$out"
 
 clean:
 	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"

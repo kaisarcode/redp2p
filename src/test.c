@@ -76,6 +76,17 @@ static int destination_case(void) {
 }
 
 /**
+ * Verify distinct diagnostics for backpressure and oversized sends.
+ * @return Nonzero on success.
+ */
+static int status_case(void) {
+    const char *busy = kc_redp2p_strerror(KC_REDP2P_EBUSY);
+    const char *large = kc_redp2p_strerror(KC_REDP2P_ETOOBIG);
+    return busy && large && strcmp(busy, large) != 0 &&
+        strcmp(large, "unknown status") != 0;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -85,7 +96,8 @@ int main(void) {
         int (*run)(void);
     } cases[] = {
         {"registration: exact bounded wire representation", registration_case},
-        {"candidates: destination and provenance checks", destination_case}
+        {"candidates: destination and provenance checks", destination_case},
+        {"status: backpressure and oversized sends are distinct", status_case}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
     size_t failed = 0;

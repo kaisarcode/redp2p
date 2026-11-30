@@ -67,30 +67,37 @@ with explicit failure. Do not implement cryptographic primitives.
 `src/libredp2p.h` is the authority for the public API. It preserves the native
 backup's useful abstractions with opaque index, publisher, consumer and
 publisher-client handles and one operation per action. The role operations are
-index open, list and close; publisher open and close; consumer open, send,
-shutdown write and close; and client send, shutdown write and close. Free,
-strerror and version are the only shared utilities.
+index open, bound-port query, list and close; publisher open and close;
+consumer open, send, shutdown write and close; and client send, shutdown write
+and close. Free, strerror and version are the only shared utilities.
 
-Opening is synchronous. Publisher callbacks may begin before open returns; the
+Opening is synchronous. `publisher_open` succeeds only after registration and
+readiness to accept consumers; it does not establish a consumer channel. The
 connect callback is the application admission point and precedes receive
-callbacks for that client. Receive buffers are borrowed for the callback
-duration. TCP send accepts bytes into a bounded queue and reports renewed
-capacity through drain; UDP preserves one datagram per send and receive.
-Directional shutdown preserves queued output and reports peer EOF separately.
-Close prevents new callbacks and defers release when called from a callback.
+callbacks for that client. Opened handles are owned by the caller, callback
+handles are borrowed, and calls on one handle are serialized without external
+locking. Receive buffers are borrowed for the callback duration.
+
+TCP send accepts bytes into a bounded queue and reports renewed capacity
+through drain. Temporary fullness returns `KC_REDP2P_EBUSY`; a payload that
+cannot fit an empty queue returns `KC_REDP2P_ETOOBIG`. UDP preserves one
+datagram per send and receive. Directional shutdown preserves queued output
+and reports peer EOF separately. Close prevents new callbacks, invalidates the
+handle on return and defers release until current calls and callbacks finish.
 
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
-effort, trusted proxies and optional TLS. Publisher and consumer options cover
-the index URL, publication ID, transport, admission password, STUN endpoint,
-local bind address, queue limits, connect timeout, TLS verification and the
-callbacks above. The shared TLS option supplies an index certificate and key
+effort, trusted proxies and optional TLS. `kc_redp2p_index_port` exposes the
+effective listener port when zero requests an ephemeral port. Publisher and
+consumer options cover the index URL, publication ID, transport, admission
+password, STUN endpoint, local bind address, queue limits, connect timeout,
+TLS verification and the callbacks above. The shared TLS option supplies an index certificate and key
 for native HTTPS or CA and host verification for HTTPS clients; no HTTPS
 connection is downgraded to HTTP.
 
 Errors are explicit: unavailable publication, authorization, capacity,
-timeout, transport failure, protocol failure, backpressure, closed or canceled
-channels and TLS verification have distinct statuses. Asynchronous failures
+timeout, transport failure, protocol failure, backpressure, oversized sends,
+closed or canceled channels and TLS verification have distinct statuses. Asynchronous failures
 arrive through an error callback and final channel state through a disconnect
 callback with a reason. Pact enrollment, STUN transactions, KCP streams and
 signaling operations have no public representation.

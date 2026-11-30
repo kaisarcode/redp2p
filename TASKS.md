@@ -19,6 +19,8 @@ corresponding milestone. Unexecuted validation remains open.
 
 - [x] Define index, publisher, consumer and publisher-client public handles.
 - [x] Define options, errors, callback lifetimes, ownership and concurrency.
+- [x] Define bound index port query, publisher registration success and
+    backpressure versus oversized-send statuses.
 - [ ] Define publication, connection and directional stream state machines.
 - [ ] Specify wire operations, bounded encoding and security invariants.
 - [ ] Specify retry, restart, timeout, cancellation and cleanup behavior.
@@ -28,6 +30,8 @@ corresponding milestone. Unexecuted validation remains open.
 
 - [x] Introduce the new public header, library implementation and test entry.
 - [x] Restore compilation using the retained build system and remove the guard.
+- [x] Stop `make test wine` before running stale binaries when Windows test
+    compilation fails.
 - [ ] Align manifest dependencies, includes and archive composition.
 - [ ] Verify static and shared artifacts and the statically composed CLI build.
 
@@ -223,3 +227,22 @@ All 21 target archives were inspected. Each contains one `redp2p/` root with
 the CLI, `libredp2p.a`, the platform shared library and `libredp2p.h`.
 Windows also includes `libredp2p.dll.a` and iOS includes the `redp2p.app`
 bundle. No GUI, installer, updater or other repository was changed.
+
+### Public API review checkpoint
+
+Reworked `src/libredp2p.h` after review. `kc_redp2p_index_port` exposes the
+effective listener port when zero requests an ephemeral port. `publisher_open`
+succeeds only after registration and readiness to accept consumers, without
+establishing a consumer channel. The contract now states handle ownership,
+serialized calls on one handle, callback lifetimes and invalid handles after
+close. `KC_REDP2P_ETOOBIG` separates a permanently oversized send from temporary
+`KC_REDP2P_EBUSY` backpressure; `kc_redp2p_strerror` and the artifact test cover
+the new status.
+
+`test-wine` now runs under `set -e`, compiles to a temporary executable and
+promotes it only after success, so failed compilation cannot execute a stale
+test binary. No index networking, signaling or role implementation was added.
+
+`kcs .`, `make all`, `make test`, `make test wine` and `make dist all` passed.
+Tests: 3 run, 0 failed in both native and Wine runs. All 21 Kaiman-style
+packages were regenerated.

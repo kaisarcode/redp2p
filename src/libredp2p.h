@@ -44,6 +44,7 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
 #define KC_REDP2P_EEXIST -10
 #define KC_REDP2P_ECANCELED -11
 #define KC_REDP2P_EVERIFY -12
+#define KC_REDP2P_ETOOBIG -13
 
 #define KC_REDP2P_TCP 1
 #define KC_REDP2P_UDP 2
@@ -59,28 +60,38 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  * Contract overview.
  *
  * Opening an index, publisher or consumer is synchronous. A successful open
- * returns an owned handle that remains valid until its close function returns.
- * Callbacks may begin before the corresponding open function returns.
+ * returns an owned handle that the caller releases with the matching close
+ * function. Handles passed to callbacks are borrowed and must not be released
+ * unless the callback explicitly closes them.
  *
  * Configuration strings and byte buffers are copied during open. Callback data
  * is borrowed and valid only for the callback duration. An index listing is
  * owned by the caller and released with kc_redp2p_free.
  *
  * A successful TCP send means the bytes were accepted by a bounded queue, not
- * that the remote peer received them. A full queue returns KC_REDP2P_EBUSY and
- * a drain callback reports renewed capacity. A UDP send emits one datagram and
- * each receive callback carries exactly one datagram.
+ * that the remote peer received them. A temporarily full queue returns
+ * KC_REDP2P_EBUSY; wait for the drain callback and retry. A payload that cannot
+ * fit an empty configured queue returns KC_REDP2P_ETOOBIG; retrying the same
+ * size will never succeed. UDP emits one datagram per send and each receive
+ * callback carries exactly one datagram; an oversized datagram returns
+ * KC_REDP2P_ETOOBIG.
  *
  * Callbacks run on library threads. Callbacks for one consumer or one
  * publisher client do not overlap; callbacks for different clients may run
- * concurrently. Public functions may be called from any thread, including a
- * callback. A close call prevents new callbacks. When close is called from a
- * callback, release is deferred until that callback returns. No callback may
- * observe a released handle.
+ * concurrently. Calls on the same handle are serialized and need no external
+ * locking. Public functions may be called from any thread, including a
+ * callback. A call holds a reference for its duration. Close prevents new
+ * callbacks and defers release until current calls and callbacks return; calls
+ * that began before close may complete. After close returns, the handle must
+ * not be used. A close from a callback leaves the handle valid only until that
+ * callback returns. No callback may observe a released handle.
  *
  * The publisher connect callback is the application admission point. Receive
  * callbacks for that client begin only after connect returns; closing the
- * client from connect rejects it before application data is exposed.
+ * client from connect rejects it before application data is exposed. Client
+ * handles are borrowed from the publisher, close independently and are all
+ * closed by publisher_close. The final disconnect callback delivers the client
+ * while it is still valid.
  *
  * TLS configuration is optional. An index TLS configuration with a certificate
  * and private key enables a native HTTPS listener. Without it the listener is
@@ -99,8 +110,9 @@ typedef void (*kc_redp2p_error_fn)(int status, void *userdata);
 
 /**
  * Receives notification that one publisher client channel is established.
- * The client is borrowed and valid until it is closed. This callback is the
- * application admission point for that channel.
+ * The client is borrowed and valid until it is closed or its disconnect
+ * callback returns. This callback is the application admission point for that
+ * channel.
  * @param client Established publisher client.
  * @param userdata Consumer data supplied when opening the publisher.
  * @return void.
@@ -245,7 +257,8 @@ typedef struct {
 /**
  * Index listener and admission policy. Initialize all fields to zero.
  * A NULL listen_host selects 127.0.0.1 and zero listen_port selects an
- * ephemeral port. A NULL public_url is derived from the listener as HTTP.
+ * ephemeral port; kc_redp2p_index_port returns the bound port. A NULL
+ * public_url is derived from the listener as HTTP.
  * A NULL password disables the global admission password. Zero sizes, counts
  * and durations select library defaults; zero pow_effort disables challenges.
  * Only listed trusted proxies may supply forwarded client addresses.
@@ -274,7 +287,9 @@ typedef struct {
  * Publisher registration and channel callbacks. Initialize all fields to zero.
  * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
  * address and zero bind_port selects an ephemeral port. A NULL stun disables
- * mapping discovery. Zero sizes and durations select library defaults.
+ * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
+ * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations
+ * select library defaults.
  */
 typedef struct {
     const char *index;
@@ -301,7 +316,9 @@ typedef struct {
  * Consumer channel configuration and callbacks. Initialize all fields to zero.
  * The index URL selects HTTP or HTTPS. A NULL bind_host uses the wildcard
  * address and zero bind_port selects an ephemeral port. A NULL stun disables
- * mapping discovery. Zero sizes and durations select library defaults.
+ * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
+ * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations
+ * select library defaults.
  */
 typedef struct {
     const char *index;
@@ -345,6 +362,21 @@ KC_REDP2P_API int kc_redp2p_index_open(
 );
 
 /**
+ * Return the effective port bound by one index listener.
+ *
+ * The value equals listen_port unless zero requested an ephemeral port. It is
+ * fixed for the lifetime of the handle and uses host-order numeric form.
+ *
+ * @param index Live index handle.
+ * @param out_port Destination bound port.
+ * @return KC_REDP2P_OK on success, otherwise a negative status.
+ */
+KC_REDP2P_API int kc_redp2p_index_port(
+    kc_redp2p_index_t *index,
+    uint16_t *out_port
+);
+
+/**
  * List live public publication identifiers known by one index.
  *
  * The returned array is a snapshot and may be stale immediately. An empty
@@ -362,7 +394,8 @@ KC_REDP2P_API int kc_redp2p_index_list(
 );
 
 /**
- * Stop one index and release its resources. NULL is a safe no-op.
+ * Stop one index and release its resources. NULL is a safe no-op. After the
+ * call returns the handle is invalid; calls that began earlier may complete.
  * @param index Index handle, or NULL.
  * @return void.
  */
@@ -371,7 +404,8 @@ KC_REDP2P_API void kc_redp2p_index_close(kc_redp2p_index_t *index);
 /**
  * Register one publisher and prepare it to accept independent clients.
  *
- * Registration and channel establishment complete before this returns.
+ * Successful registration completes before this returns and the publisher is
+ * ready to accept consumers. This call does not establish a consumer channel.
  * Publisher callbacks may begin before the return. The connect callback is
  * the application admission point for each client.
  *
@@ -386,7 +420,8 @@ KC_REDP2P_API int kc_redp2p_publisher_open(
 
 /**
  * Stop publication, deregister when possible and release resources.
- * NULL is a safe no-op.
+ * NULL is a safe no-op. All clients of this publisher are closed and the
+ * publisher handle is invalid after the call returns.
  * @param publisher Publisher handle, or NULL.
  * @return void.
  */
@@ -413,9 +448,11 @@ KC_REDP2P_API int kc_redp2p_consumer_open(
  * Send bytes through one established consumer channel.
  *
  * TCP queues bytes in order; success does not mean remote delivery. UDP emits
- * one datagram per call. A bounded full TCP queue returns KC_REDP2P_EBUSY;
- * wait for the drain callback before retrying. Sending after local write
- * shutdown returns KC_REDP2P_ECLOSED.
+ * one datagram per call. A temporarily full TCP queue returns KC_REDP2P_EBUSY;
+ * wait for the drain callback and retry. A payload that cannot fit an empty
+ * configured queue returns KC_REDP2P_ETOOBIG and can never be sent on this
+ * channel. An oversized UDP datagram returns KC_REDP2P_ETOOBIG. Sending after
+ * local write shutdown returns KC_REDP2P_ECLOSED.
  *
  * @param consumer Established consumer handle.
  * @param data Bytes to send.
@@ -444,6 +481,7 @@ KC_REDP2P_API int kc_redp2p_consumer_shutdown_write(
 
 /**
  * Close one consumer channel and release its resources. NULL is a safe no-op.
+ * The handle is invalid after the call returns.
  * @param consumer Consumer handle, or NULL.
  * @return void.
  */
@@ -455,9 +493,11 @@ KC_REDP2P_API void kc_redp2p_consumer_close(
  * Send bytes to one publisher client.
  *
  * TCP queues bytes in order; success does not mean remote delivery. UDP emits
- * one datagram per call. A bounded full TCP queue returns KC_REDP2P_EBUSY;
- * wait for the drain callback before retrying. Sending after local write
- * shutdown returns KC_REDP2P_ECLOSED.
+ * one datagram per call. A temporarily full TCP queue returns KC_REDP2P_EBUSY;
+ * wait for the drain callback and retry. A payload that cannot fit an empty
+ * configured queue returns KC_REDP2P_ETOOBIG and can never be sent on this
+ * channel. An oversized UDP datagram returns KC_REDP2P_ETOOBIG. Sending after
+ * local write shutdown returns KC_REDP2P_ECLOSED.
  *
  * @param client Publisher client from the connect or receive callback.
  * @param data Bytes to send.
@@ -485,7 +525,9 @@ KC_REDP2P_API int kc_redp2p_client_shutdown_write(
 );
 
 /**
- * Close one publisher client independently. NULL is a safe no-op.
+ * Close one publisher client independently. NULL is a safe no-op. The client
+ * is invalid after the call returns and the disconnect callback, when enabled,
+ * is the final callback for that client.
  * @param client Publisher client, or NULL.
  * @return void.
  */
