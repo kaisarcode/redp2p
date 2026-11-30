@@ -37,7 +37,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 
 | Dependency | Baseline | Responsibility |
 | --- | --- | --- |
-| libnetl.c | 1.0.1 | TCP and UDP socket interfaces. |
+| libnetl.c | 1.1.0 | Bounded persistent TCP/UDP interfaces, directional shutdown and queue accounting. |
 | libhttp.c | 1.0.0 | Incremental HTTP parsing and serialization. |
 | libtls.c | 1.0.0 | Optional authenticated TLS sessions. |
 | libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
@@ -48,10 +48,14 @@ Compatibility with the previous wire protocol or ABI is not required.
 | libb64.c | 1.0.0 | Binary encoding only if directly required. |
 
 Resolve dependencies from their independent repositories and record the
-actual revisions used. Verify manifests, public headers and relevant tests.
-Declare only actual direct dependencies. Compose through public contracts;
-never read private binary layouts, call private symbols, duplicate existing
-algorithms or modify upstream libraries for REDP2P.
+actual revisions used. Clone missing dependencies directly into
+`lib/kaisarcode/` from `KCLIB_REMOTE` at `KCLIB_BRANCH` (default `master`),
+preserving Git metadata. Never fetch, pull, checkout or overwrite an existing
+dependency during a build; keep `lib/kaisarcode/` ignored by Git. Verify
+manifests, public headers and relevant tests. Declare only actual direct
+dependencies. Compose through public contracts; never read private binary
+layouts, call private symbols, duplicate existing algorithms or modify
+upstream libraries for REDP2P.
 
 REDP2P owns publication policy, rendezvous, session dispatch, authenticated
 control, resource limits, application-facing channels and their lifecycle.
@@ -86,8 +90,10 @@ do not expose STUN, KCP, Pact enrollment or index control internals.
 
 Compose libnetl and libhttp for HTTP. Insert libtls between the socket and
 HTTP parser only when TLS is configured. Use one HTTP parser and, when
-applicable, one TLS context per TCP connection. Keep the same index protocol,
-state and authorization rules in both modes.
+applicable, one TLS context per TCP connection. Configure libnetl's pending
+and active connection limits, queue bounds and timeouts for these listeners;
+`kc_netl_disconnect_ex_fn` reports the peer termination reason. Keep the same
+index protocol, state and authorization rules in both modes.
 
 Support direct HTTP, native HTTPS and external TLS termination (for example,
 NGINX or Cloudflare Tunnel forwarding to an HTTP listener). Configure the
@@ -241,11 +247,13 @@ For UDP, preserve one application datagram per send and receive, with
 authenticated framing, bounded datagram size and replay rejection. Do not
 force unreliable datagrams through a reliable ordered byte stream.
 
-The CLI's TCP adapter must preserve local socket EOF and half-close as far
-as required by the service contract. The current libnetl public API lacks
-directional shutdown; determine the minimal consumer-owned adapter using
-existing contracts and native socket APIs if necessary. Report any actual
-contract gap; do not modify libnetl or conceal unsupported behavior.
+libnetl 1.1.0 supplies the TCP lifecycle directly: `directional` enables
+`kc_netl_peer_shutdown_write` and `kc_netl_remote_eof_fn`, `disconnect_ex`
+reports termination reasons, and `drain`, deadlines, abort and queue counters
+bound output. Configure these options and callbacks through the public API;
+no consumer-owned local TCP adapter is required. Preserve local EOF and
+half-close with those contracts, without native socket workarounds or changes
+to libnetl.
 
 ## Source and build
 

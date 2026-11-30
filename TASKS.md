@@ -95,7 +95,8 @@ corresponding milestone. Unexecuted validation remains open.
 ## Transport
 
 - [ ] Compose librstrm per TCP connection using its public callbacks and API.
-- [ ] Handle backpressure, ordered byte delivery, EOF and directional shutdown.
+- [ ] Handle backpressure, ordered byte delivery, EOF and directional shutdown
+    through libnetl's public options, callbacks and peer operations.
 - [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
 - [ ] Implement bounded send/receive resources and transport error propagation.
 - [ ] Implement independent client response, close and publisher-wide shutdown.
@@ -107,8 +108,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Implement idx command with HTTP/HTTPS listener and index policy options;
     require TLS identity only for native HTTPS.
 - [ ] Implement pub and con commands using the public library only.
-- [ ] Implement local TCP/UDP adapters and independent concurrent connections.
-- [ ] Resolve local TCP half-close with a consumer-owned adapter if required.
+- [ ] Implement local TCP/UDP endpoint composition and independent concurrent
+    connections using libnetl's directional TCP API.
 - [ ] Implement help, version, argument validation and meaningful exit status.
 - [ ] Test separate idx/pub/con processes, multiple consumers and actual
     TCP/UDP service traffic through local endpoints.
@@ -143,7 +144,7 @@ invalid ID, disallowed destination, forged candidate origin, duplicate
 endpoint, length mismatch or excess candidates before admission. The CLI
 supports help and manifest version only.
 
-With the selected Linux x86_64 dependencies, `make`, `kcs` and `make test`
+With the cloned Linux x86_64 dependencies, `make`, `kcs` and `make test`
 passed (2 registration and destination cases). The baseline backup revision
 is `d6171c1` and the structural reference is Kaiman `59e3d8b`.
 
@@ -152,14 +153,26 @@ is `d6171c1` and the structural reference is Kaiman `59e3d8b`.
 | b64 | 1.0.0 | 9defdabf0d9a0740218f413b9ff08a6965e5f6e5 |
 | http | 1.0.0 | ac4725ce84646e4e794fcc262bd9dae22ac3552d |
 | kv | 1.0.0 | f0c0546fbf530112e436faba6ed168ae2dfe5918 |
-| netl | 1.0.1 | 2018b64b3effa1895ca49193cfb88da614f5e4cc |
+| netl | 1.1.0 | f3a935a3c47334effa50b0a6a0314218ec92035a |
 | pact | 1.0.1 | 05338027d2ef1e2e801518f56a9b4b8249e3fac9 |
 | pow | 1.0.0 | fd875caf3816fd34b68af93df530f2054d52c948 |
 | rstrm | 1.0.0 | 296125462da25f2bd3bb957ccbe3bd67a157543a |
 | stun | 1.0.0 | 405cabd0a8aa4f2752b1d0fed1a8495b5d549dcc |
 | tls | 1.0.0 | 93f77d631fe184b29bdfd67220026d13d5f28c6b |
 
-Eight project-local source copies match the independent checkouts, excluding
-generated files and Git metadata. The local TLS checkout has a pre-existing
-CMake edit enabling position-independent code in its static archive.
-The full target matrix and an unmodified fresh dependency build remain open.
+All nine dependencies are direct clones under `lib/kaisarcode/` with their Git
+metadata preserved; the staging and source-copy mechanism was removed. Builds
+only clone a missing dependency directory from `KCLIB_REMOTE` at
+`KCLIB_BRANCH` (default `master`) and never fetch, pull, checkout or overwrite
+an existing checkout. The full target matrix remains open.
+
+### Dependency acquisition checkpoint
+
+The local dependencies were populated from a `KCLIB_REMOTE` checkout using
+`master`. libnetl was acquired at manifest version 1.1.0, revision
+`f3a935a3c47334effa50b0a6a0314218ec92035a`, with directional TCP shutdown,
+remote EOF notification, connection/queue bounds and peer lifecycle controls.
+Its obsolete consumer-owned TCP adapter task was removed from the CLI plan.
+A second `make` with the default remote succeeded without cloning or changing
+any dependency. `make`, `make test` (2 tests, 0 failed) and `kcs .` passed.
+No additional REDP2P functionality was implemented.
