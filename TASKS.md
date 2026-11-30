@@ -31,6 +31,16 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Align manifest dependencies, includes and archive composition.
 - [ ] Verify static and shared artifacts and the statically composed CLI build.
 
+## Distribution
+
+- [x] Provide `make dist` for existing native artifacts and `make dist all`
+    for every built supported target.
+- [x] Use Kaiman's platform-architecture ZIP naming under `dist/` with the
+    version reported from `manifest.json`.
+- [x] Package the CLI, static library, shared library and public header, with
+    the Windows import library and iOS app bundle where applicable.
+- [x] Ignore generated distribution artifacts in Git.
+
 ## Index
 
 - [ ] Compose TCP and incremental HTTP per connection with optional TLS.
@@ -198,3 +208,18 @@ no role, network or signaling implementation was added. `kc_redp2p_strerror`
 covers the two added statuses. With this declaration, `make`, `make test`
 (2 tests, 0 failed) and `kcs .` passed. Wire encoding, complete state machines,
 retry and restart policy and role implementations remain open.
+
+### Distribution checkpoint
+
+Aligned the Makefile distribution block with Kaiman. `make dist` packages the
+native target, `make dist linux/x86_64` packages one explicit target and
+`make dist all` packages every built target. Archive names follow
+`redp2p-<platform>-<architecture>.zip`; the manifest version is reported when
+packaging and is not embedded in the Kaiman-style name. Generated `dist/`
+output is ignored by Git.
+
+`kcs .`, `make all`, `make test`, `make test wine` and `make dist all` passed.
+All 21 target archives were inspected. Each contains one `redp2p/` root with
+the CLI, `libredp2p.a`, the platform shared library and `libredp2p.h`.
+Windows also includes `libredp2p.dll.a` and iOS includes the `redp2p.app`
+bundle. No GUI, installer, updater or other repository was changed.

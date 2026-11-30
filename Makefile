@@ -7,6 +7,7 @@
 
 BIN_DIR := bin
 BUILD_DIR := .build
+DIST_DIR := dist
 WINE ?= wine
 WINE_X86_64_CC ?= x86_64-w64-mingw32-gcc
 WINE_BIN_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64" 2>/dev/null)
@@ -61,9 +62,82 @@ ANDROID_TARGETS := android/aarch64 android/armv7
 SUPPORTED_TARGETS := $(LINUX_TARGETS) $(WINDOWS_TARGETS) \
     $(MACOS_TARGETS) $(IOS_TARGETS) $(ANDROID_TARGETS)
 DARWIN_SYSTEM_LIBS := -Wl,-framework,Security -Wl,-framework,CoreFoundation -lm
+DIST_ENTRY = $(if $(filter windows/%,$(1)),redp2p.exe,\
+    $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p))
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
-.PHONY: all test wine clean build-target check-deps kclibs deps $(SUPPORTED_TARGETS)
+.PHONY: all test wine clean dist build-target check-deps kclibs deps $(SUPPORTED_TARGETS)
+
+ifneq ($(filter dist,$(MAKECMDGOALS)),)
+DIST_TARGETS := $(filter $(SUPPORTED_TARGETS),$(MAKECMDGOALS))
+ifneq ($(filter all,$(MAKECMDGOALS)),)
+DIST_TARGETS := $(foreach target,$(SUPPORTED_TARGETS),\
+    $(if $(wildcard $(BIN_DIR)/$(target)/$(call DIST_ENTRY,$(target))),$(target)))
+else ifeq ($(strip $(DIST_TARGETS)),)
+DIST_TARGETS := $(NATIVE_TARGET)
+endif
+
+ifneq ($(filter-out dist all $(SUPPORTED_TARGETS),$(MAKECMDGOALS)),)
+$(error Invalid distribution target)
+endif
+
+dist:
+	@test -n "$(strip $(DIST_TARGETS))" || \
+		{ echo "No built targets found" >&2; exit 1; }
+	@command -v zip >/dev/null 2>&1 || { echo "Missing zip" >&2; exit 1; }
+	@for target in $(DIST_TARGETS); do \
+		entry=redp2p; \
+		shared=libredp2p.so; \
+		case "$$target" in \
+			windows/*) entry=redp2p.exe; shared=libredp2p.dll ;; \
+			macos/*|ios/*|iossim/*) shared=libredp2p.dylib ;; \
+		esac; \
+		case "$$target" in \
+			ios/*|iossim/*) entry=redp2p.app ;; \
+		esac; \
+		for file in "$(BIN_DIR)/$$target/$$entry" \
+			"$(BIN_DIR)/$$target/libredp2p.a" \
+			"$(BIN_DIR)/$$target/$$shared" src/libredp2p.h; do \
+			test -e "$$file" || \
+				{ echo "Missing distribution artifact: $$file; run make $$target first" >&2; exit 1; }; \
+		done; \
+		case "$$target" in \
+			windows/*) test -f "$(BIN_DIR)/$$target/libredp2p.dll.a" || \
+				{ echo "Missing distribution artifact: $(BIN_DIR)/$$target/libredp2p.dll.a; run make $$target first" >&2; exit 1; } ;; \
+		esac; \
+	done
+	@mkdir -p "$(DIST_DIR)"
+	@temp=$$(mktemp -d "$(abspath $(DIST_DIR))/.redp2p-XXXXXX") || exit 1; \
+	trap 'rm -rf "$$temp"' EXIT; \
+	for target in $(DIST_TARGETS); do \
+		entry=redp2p; \
+		shared=libredp2p.so; \
+		case "$$target" in \
+			windows/*) entry=redp2p.exe; shared=libredp2p.dll ;; \
+			macos/*|ios/*|iossim/*) shared=libredp2p.dylib ;; \
+		esac; \
+		case "$$target" in \
+			ios/*|iossim/*) entry=redp2p.app ;; \
+		esac; \
+		name="redp2p-$$(printf '%s' "$$target" | tr / -).zip"; \
+		mkdir "$$temp/redp2p" || exit 1; \
+		cp -a "$(BIN_DIR)/$$target/$$entry" "$$temp/redp2p/" || exit 1; \
+		cp "$(BIN_DIR)/$$target/libredp2p.a" "$$temp/redp2p/" || exit 1; \
+		cp "$(BIN_DIR)/$$target/$$shared" "$$temp/redp2p/" || exit 1; \
+		case "$$target" in \
+			windows/*) cp "$(BIN_DIR)/$$target/libredp2p.dll.a" "$$temp/redp2p/" || exit 1 ;; \
+		esac; \
+		cp src/libredp2p.h "$$temp/redp2p/" || exit 1; \
+		(cd "$$temp" && zip -0qr "$$name" redp2p) || exit 1; \
+		rm -rf "$$temp/redp2p" || exit 1; \
+		mv -f "$$temp/$$name" "$(DIST_DIR)/$$name" || exit 1; \
+		echo "OK $(DIST_DIR)/$$name ($(KC_VERSION))"; \
+	done
+
+all $(SUPPORTED_TARGETS): dist
+	@:
+
+else
 
 all: $(SUPPORTED_TARGETS)
 
@@ -297,3 +371,5 @@ test-wine:
 clean:
 	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"
 	@echo "OK clean"
+
+endif
