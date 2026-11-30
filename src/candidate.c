@@ -264,3 +264,143 @@ int redp2p_candidates_collect(const redp2p_direct *direct,
     *registration = next;
     return KC_REDP2P_OK;
 }
+
+#define CANDIDATE_SIGNAL 1u
+
+/**
+ * Encode a typed signaling record using the registration intent codec.
+ * @return Status.
+ */
+static int encode_signal(const redp2p_registration *local,
+    const char *publication, uint8_t *wire, size_t *size) {
+    *size = 0;
+    if (!local || !publication ||
+        !memchr(local->id, 0, sizeof(local->id)) ||
+        strcmp(local->id, publication)) return KC_REDP2P_EINVAL;
+    size_t length;
+    int status = redp2p_registration_encode(local, wire + 1,
+        REDP2P_INTENT_MAX, &length);
+    if (status) return status;
+    wire[0] = CANDIDATE_SIGNAL;
+    *size = length + 1;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Validate the signal type, publication identity and negotiated protocol.
+ * @return Status; output is committed only after successful validation.
+ */
+static int decode_signal(redp2p_registration *remote,
+    const char *publication, int mode, const void *body, size_t length) {
+    const uint8_t *wire = body;
+    if (!remote || !publication || (mode != KC_REDP2P_TCP &&
+        mode != KC_REDP2P_UDP)) return KC_REDP2P_EINVAL;
+    if (!wire || length < 2 || length > REDP2P_CANDIDATE_SIGNAL_MAX ||
+        wire[0] != CANDIDATE_SIGNAL) return KC_REDP2P_EPROTO;
+    redp2p_registration next;
+    if (redp2p_registration_decode(&next, wire + 1, length - 1) ||
+        strcmp(next.id, publication) || next.mode != mode)
+        return KC_REDP2P_EPROTO;
+    *remote = next;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Send one candidate snapshot through the publisher's scoped grant.
+ * @return Status.
+ */
+int redp2p_candidates_post(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const char *connection,
+    const redp2p_registration *local) {
+    if (!grant || grant->connection[0]) return KC_REDP2P_EINVAL;
+    uint8_t wire[REDP2P_CANDIDATE_SIGNAL_MAX];
+    size_t size;
+    int status = encode_signal(local, grant->publication, wire, &size);
+    if (status) return status;
+    return redp2p_signal_post(target, grant, connection, wire, size);
+}
+
+/**
+ * Consume a scoped consumer candidate snapshot.
+ * @return Status.
+ */
+int redp2p_candidates_take(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const char *connection, int mode,
+    redp2p_registration *remote) {
+    if (!grant || grant->connection[0] || !remote ||
+        (mode != KC_REDP2P_TCP && mode != KC_REDP2P_UDP))
+        return KC_REDP2P_EINVAL;
+    void *body = NULL;
+    size_t length = 0;
+    int status = redp2p_signal_take(target, grant, connection,
+        &body, &length);
+    if (!status)
+        status = decode_signal(remote, grant->publication, mode,
+            body, length);
+    kc_pact_free(body);
+    return status;
+}
+
+/**
+ * Send a consumer snapshot through its deadline-aware rendezvous.
+ * @return Status.
+ */
+int redp2p_candidates_consumer_post(redp2p_rendezvous *pending,
+    const redp2p_registration *local) {
+    if (!pending || !pending->active) return KC_REDP2P_ECLOSED;
+    if (!local || local->mode != pending->publisher.mode)
+        return KC_REDP2P_EINVAL;
+    uint8_t wire[REDP2P_CANDIDATE_SIGNAL_MAX];
+    size_t size;
+    int status = encode_signal(local, pending->publisher.id, wire, &size);
+    if (status) return status;
+    return redp2p_rendezvous_post(pending, wire, size);
+}
+
+/**
+ * Consume a publisher snapshot within the consumer rendezvous deadline.
+ * @return Status.
+ */
+int redp2p_candidates_consumer_take(redp2p_rendezvous *pending,
+    redp2p_registration *remote) {
+    if (!pending || !pending->active) return KC_REDP2P_ECLOSED;
+    if (!remote) return KC_REDP2P_EINVAL;
+    void *body = NULL;
+    size_t length = 0;
+    int status = redp2p_rendezvous_take(pending, &body, &length);
+    if (!status)
+        status = decode_signal(remote, pending->publisher.id,
+            pending->publisher.mode, body, length);
+    kc_pact_free(body);
+    return status;
+}
+
+/**
+ * Preserve bounded numeric source observations separately from signaling.
+ * @return Status.
+ */
+int redp2p_candidates_observe(redp2p_candidate_paths *paths,
+    const redp2p_udp_endpoint *source) {
+    if (!paths || paths->observed_count > REDP2P_CANDIDATES ||
+        !source || !memchr(source->host, 0, sizeof(source->host)))
+        return KC_REDP2P_EINVAL;
+    redp2p_candidate candidate = {0};
+    int family = address_parse(source->host, candidate.address);
+    if (family == AF_UNSPEC) return KC_REDP2P_EINVAL;
+    candidate.type = REDP2P_HOST;
+    candidate.family = family == AF_INET ? 4 : 6;
+    candidate.port = source->port;
+    if (!redp2p_candidate_valid(&candidate)) return KC_REDP2P_EINVAL;
+    redp2p_udp_endpoint endpoint;
+    int status = redp2p_candidate_endpoint(&candidate, &endpoint);
+    if (status) return status;
+    for (size_t i = 0; i < paths->observed_count; ++i) {
+        const redp2p_udp_endpoint *other = &paths->observed[i];
+        if (other->port == endpoint.port &&
+            !strcmp(other->host, endpoint.host)) return KC_REDP2P_OK;
+    }
+    if (paths->observed_count == REDP2P_CANDIDATES)
+        return KC_REDP2P_EFULL;
+    paths->observed[paths->observed_count++] = endpoint;
+    return KC_REDP2P_OK;
+}

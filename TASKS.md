@@ -119,7 +119,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Provide mapping poll, keepalive and refresh operations on the same socket.
 - [x] Test no-STUN binding, multidestination sends, source-port preservation,
     local STUN mapping, refresh and mapping timeout.
-- [ ] Collect and validate eligible host and server-reflexive candidates.
+- [x] Collect and validate eligible host and server-reflexive candidates.
 - [ ] Exchange bounded candidate sets through scoped signaling and maintain
     observed UDP sources as provisional path evidence.
 - [ ] Implement bounded UDP hole punching, probe scheduling, timeouts and
@@ -460,3 +460,21 @@ use getifaddrs when available. IPv6 wildcard enumeration on the legacy
 fallback is unavailable. Windows uses GetAdaptersAddresses and iphlpapi.
 Two additional contract cases bring the suite to 29. Validation remains
 pending; candidate collection is not marked complete until it passes.
+
+At `e4d1017`, the user confirmed the validation sequence after enabling
+Darwin interface flags. The candidate collection task is complete.
+
+### Candidate signaling checkpoint
+
+The candidate signal consists of a type octet followed by an exact
+registration intent. Both participants exchange bounded snapshots through
+the existing scoped index mailbox. The receiver validates the type,
+publication ID, mode, exact length and candidate policy before replacing
+its remote snapshot. Consumer wrappers preserve rendezvous deadlines.
+Observed numeric UDP sources are kept in a separate bounded per-session
+collection and cannot establish routes or enter the advertised snapshot.
+The existing two-consumer rendezvous test now exercises candidate
+exchange and malformed-mode rejection; one additional test covers
+observation bounds, canonical deduplication and session isolation.
+The suite declares 30 cases; validation is pending. Runtime dispatch
+and authenticated path establishment remain open.

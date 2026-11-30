@@ -12,6 +12,7 @@
 
 #include "registration.h"
 #include "transport.h"
+#include "rendezvous.h"
 
 /**
  * Append an eligible numeric endpoint, ignoring duplicate destinations.
@@ -36,5 +37,53 @@ int redp2p_candidate_endpoint(const redp2p_candidate *candidate,
  */
 int redp2p_candidates_collect(const redp2p_direct *direct,
     redp2p_registration *registration);
+
+#define REDP2P_CANDIDATE_SIGNAL_MAX (REDP2P_INTENT_MAX + 1)
+
+typedef struct {
+    redp2p_registration advertised;
+    size_t observed_count;
+    redp2p_udp_endpoint observed[REDP2P_CANDIDATES];
+} redp2p_candidate_paths;
+
+/**
+ * Post a publisher candidate snapshot to one authorized pending consumer.
+ * @return Status; EBUSY leaves the existing mailbox record intact.
+ */
+int redp2p_candidates_post(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const char *connection,
+    const redp2p_registration *local);
+
+/**
+ * Take and validate a consumer candidate snapshot for the publication.
+ * @return Status; output remains unchanged on failure.
+ */
+int redp2p_candidates_take(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const char *connection, int mode,
+    redp2p_registration *remote);
+
+/**
+ * Post a consumer snapshot within its pending rendezvous deadline.
+ * @return Status.
+ */
+int redp2p_candidates_consumer_post(redp2p_rendezvous *pending,
+    const redp2p_registration *local);
+
+/**
+ * Take a publisher snapshot within the pending rendezvous deadline.
+ * @return Status; output remains unchanged on failure.
+ */
+int redp2p_candidates_consumer_take(redp2p_rendezvous *pending,
+    redp2p_registration *remote);
+
+/**
+ * Record one provisional observed source in an existing session.
+ * Call only after matching an authorized pending session in the runtime.
+ * This never authenticates a source or authorizes a reply. Observations
+ * are not included in the advertised candidate record.
+ * @return Status; duplicates are ignored and storage is bounded.
+ */
+int redp2p_candidates_observe(redp2p_candidate_paths *paths,
+    const redp2p_udp_endpoint *source);
 
 #endif

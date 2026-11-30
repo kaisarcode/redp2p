@@ -353,3 +353,15 @@ are not advertised. Android API 21-23 uses an IPv4 interface-query fallback;
 legacy IPv6 wildcard enumeration is unavailable. Windows adds the native
 iphlpapi system dependency. The suite now declares 29 cases; validation
 is pending. Next: scoped candidate exchange and provisional path state.
+
+## Candidate signaling checkpoint
+
+Candidate collection was validated by the user at `e4d1017`. Typed
+candidate snapshots now travel through the scoped index mailbox, using
+the registration intent codec and publication/mode validation.
+Provisional observed sources are stored separately and bounded per
+existing session; they do not authenticate paths. Tests cover exchange
+between two independent pending consumers and bounded observations.
+The 30-case suite requires local validation before marking the exchange
+task complete. Next: bounded session dispatch and hole-punch scheduling,
+followed by Pact-authenticated probes.

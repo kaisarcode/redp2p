@@ -497,3 +497,20 @@ information. The declared UDP port and the source of a TCP request alone
 do not establish reachability. This message identifies an intent only.
 Admission, possession of the control credential and publication creation
 require additional authenticated operations.
+
+## Candidate signaling
+
+A candidate snapshot is a signaling record of type 1 (one octet), followed
+by the exact registration intent above. Its ID denotes the target
+publication for either sender, and its mode must match the selected
+publication mode. The port and candidate records describe the sender's
+own bound UDP transport. Both participants can post a snapshot to the
+other participant's scoped mailbox. The receiver checks the type, length,
+publication, mode and candidate validity before accepting the snapshot.
+The consumer respects its pending rendezvous deadline.
+
+UDP sources observed locally are not encoded as advertised candidates.
+An authorized pending session can retain up to eight distinct eligible
+numeric source endpoints as provisional evidence. The collection neither
+authenticates a source nor authorizes a reply. Only authenticated checks
+with replay protection can select a usable established path.

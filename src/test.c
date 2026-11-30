@@ -1824,6 +1824,40 @@ static int consumer_rendezvous_case(void) {
             !strcmp(batch.ids[1], b.connection)) ||
             (!strcmp(batch.ids[0], b.connection) &&
             !strcmp(batch.ids[1], a.connection)))) goto done;
+    redp2p_registration local_a = reg, local_b = reg, wrong = reg;
+    redp2p_registration remote_a = {0}, remote_b = {0};
+    local_a.port = 23456;
+    local_a.candidates[0].port = local_a.port;
+    local_a.candidates[0].address[3] = 4;
+    local_b.port = 34567;
+    local_b.candidates[0].port = local_b.port;
+    local_b.candidates[0].address[3] = 5;
+    wrong.mode = KC_REDP2P_TCP;
+    if (redp2p_candidates_consumer_post(&a, &wrong)
+            != KC_REDP2P_EINVAL ||
+        redp2p_candidates_consumer_post(&a, &local_a) ||
+        redp2p_candidates_consumer_post(&a, &local_a)
+            != KC_REDP2P_EBUSY ||
+        redp2p_candidates_consumer_post(&b, &local_b) ||
+        redp2p_candidates_take(&target, &pub.grant, a.connection,
+            reg.mode, &remote_a) ||
+        redp2p_candidates_take(&target, &pub.grant, b.connection,
+            reg.mode, &remote_b) ||
+        remote_a.port != local_a.port || remote_b.port != local_b.port ||
+        remote_a.count != 1 || remote_b.count != 1 ||
+        remote_a.candidates[0].address[3] != 4 ||
+        remote_b.candidates[0].address[3] != 5 ||
+        redp2p_candidates_post(&target, &pub.grant, b.connection, &reg) ||
+        redp2p_candidates_consumer_take(&a, &remote_a)
+            != KC_REDP2P_NOT_FOUND || remote_a.port != local_a.port ||
+        redp2p_candidates_consumer_take(&b, &remote_b) ||
+        remote_b.port != reg.port ||
+        redp2p_candidates_post(&target, &pub.grant, a.connection, &wrong) ||
+        redp2p_candidates_consumer_take(&a, &remote_a)
+            != KC_REDP2P_EPROTO || remote_a.port != local_a.port ||
+        redp2p_candidates_post(&target, &pub.grant, a.connection, &reg) ||
+        redp2p_candidates_consumer_take(&a, &remote_a) ||
+        remote_a.port != reg.port) goto done;
     if (redp2p_rendezvous_post(&a, first, sizeof(first)) ||
         redp2p_rendezvous_post(&a, second, sizeof(second)) != KC_REDP2P_EBUSY ||
         redp2p_rendezvous_post(&b, second, sizeof(second)) ||
@@ -2139,6 +2173,33 @@ done:
 }
 
 /**
+ * Bound provisional observations without modifying advertised candidates.
+ * @return Nonzero on success.
+ */
+static int candidate_observe_case(void) {
+    redp2p_candidate_paths a = {0}, b = {0};
+    redp2p_udp_endpoint source = {"2001:db8::1", 1234};
+    redp2p_udp_endpoint alternate = {"2001:0db8:0:0:0:0:0:1", 1234};
+    redp2p_udp_endpoint invalid = {"127.0.0.1", 1234};
+    a.advertised.port = 12345;
+    if (redp2p_candidates_observe(&a, &invalid) != KC_REDP2P_EINVAL ||
+        redp2p_candidates_observe(&a, &source) ||
+        redp2p_candidates_observe(&a, &alternate) ||
+        a.observed_count != 1 || b.observed_count ||
+        a.advertised.port != 12345 || a.advertised.count)
+        return 0;
+    while (a.observed_count < REDP2P_CANDIDATES) {
+        ++source.port;
+        if (redp2p_candidates_observe(&a, &source)) return 0;
+    }
+    ++source.port;
+    return redp2p_candidates_observe(&a, &source) == KC_REDP2P_EFULL &&
+        !redp2p_candidates_observe(&a, &alternate) &&
+        !redp2p_candidates_observe(&b, &source) &&
+        b.observed_count == 1 && a.observed_count == REDP2P_CANDIDATES;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -2175,6 +2236,7 @@ int main(void) {
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
+        {"candidates: bounded provisional source observations", candidate_observe_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
