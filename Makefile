@@ -224,7 +224,7 @@ DEP_HEADERS := $(foreach dep,$(DEP_NAMES),$(call dep_path,$(dep))/src/lib$(dep).
 DEP_INCLUDES := $(foreach dep,$(DEP_NAMES),-I$(call dep_path,$(dep))/src)
 
 deps:
-	@cmake -P deps.cmake
+	@cmake $(if $(filter deps,$(MAKECMDGOALS)),-DDEPS_VERBOSE=ON) -P deps.cmake
 
 deps-build: deps
 	@mkdir -p "$(DEP_LIB_DIR)"

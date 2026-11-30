@@ -308,3 +308,17 @@ Review items that remain open:
 No release readiness or end-to-end peer transport is claimed. The immediate
 next step remains the validated libnetl release, followed by direct UDP
 transport in REDP2P.
+
+## Subsequent dependency and validation checkpoint
+
+The manifest-based resolver was integrated after the original handover.
+All nine dependencies now have explicit repository, ref and path fields.
+`make deps` synchronizes the declared exact Git revisions automatically
+and preserves independent clones; builds invoke it before compiling.
+This supersedes the original master-branch acquisition policy above.
+The historical KCLIB tags have been created. The required libnetl tag is
+still `v1.1.0` until the UDP bind extension is released.
+
+At `55869b0`, the user confirmed `make deps`, `kcs .`, all 21 build targets,
+24 native tests and 24 Wine tests succeeded (zero failures). Distribution
+was not run in this validation. The direct UDP milestone remains next.

@@ -90,7 +90,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement private HTTPS authority parsing and bounded HTTP/TLS exchanges.
 - [x] Implement HashWX challenge handling and Pact grant enrollment.
 - [x] Implement monotonic authenticated commands and exact transport retries.
-- [ ] Validate native HTTPS and external TLS termination, invalid authorities,
+- [x] Validate native HTTPS and external TLS termination, invalid authorities,
     hostname verification and rejection of non-HashWX challenges locally.
 - [ ] Verify loss of responses and retry behavior through the production client.
 
@@ -101,11 +101,11 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement bounded authenticated pending-work retrieval and deregistration.
 - [ ] Integrate the publication lifecycle with a running UDP transport and
     the public publisher handle; drive service from its owning runtime.
-- [ ] Validate publisher lease renewal, updates, recovery and replacement
+- [x] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
 - [x] Implement private consumer discovery and transport selection by ID.
 - [x] Implement independent index grants, pending deadlines and scoped signaling.
-- [ ] Validate consumer discovery, signaling isolation, cancellation and
+- [x] Validate consumer discovery, signaling isolation, cancellation and
     timeout cases in the local native and Wine suites.
 - [ ] Integrate rendezvous with peer enrollment and direct channel setup.
 - [ ] Keep the publisher active while accepting multiple consumers.
@@ -376,3 +376,13 @@ below claims them.
 cases, 0 failed in both native and Wine runs. `make test wasm` is not
 applicable because this project publishes no WASM target. `make dist all`
 regenerated 21 Kaiman-style ZIPs for inspection.
+
+### Manifest dependency and runtime checkpoint
+
+At `55869b0`, the user confirmed `make deps`, `kcs .`, `make all`,
+`make test` and `make test wine` passed after migrating temporary local
+origins to the canonical repository URLs. All 21 build targets succeeded;
+24 named tests passed in both native and Wine runs. Distribution was not
+rerun in this validation. The manifest now declares exact Git refs, URLs
+and checkout paths; `make deps` synchronizes independent Git checkouts.
+Direct UDP remains blocked on the planned libnetl extension.
