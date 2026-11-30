@@ -96,8 +96,13 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## Publication and connection lifecycle
 
-- [ ] Implement publisher registration and lease maintenance.
-- [ ] Implement controlled registration recovery and candidate refresh.
+- [x] Implement private publisher registration and lease maintenance.
+- [x] Implement controlled registration recovery and candidate refresh.
+- [x] Implement bounded authenticated pending-work retrieval and deregistration.
+- [ ] Integrate the publication lifecycle with a running UDP transport and
+    the public publisher handle; drive service from its owning runtime.
+- [ ] Validate publisher lease renewal, updates, recovery and replacement
+    rejection with the local native and Wine test suites.
 - [ ] Implement consumer discovery and transport selection by publisher ID.
 - [ ] Implement independent pending connection state and timeouts.
 - [ ] Keep the publisher active while accepting multiple consumers.

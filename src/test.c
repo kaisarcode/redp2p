@@ -12,6 +12,7 @@
 #endif
 #include "control.h"
 #include "index-client.h"
+#include "publication.h"
 #include "registration.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -1151,7 +1152,8 @@ static int index_client_case(int proxied) {
         redp2p_index_request(&target, REDP2P_OP_LIST, 0, 10, NULL, 0, reply) ||
         reply->status != REDP2P_WIRE_OK || reply->size ||
         redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT, "",
-            NULL, 0, &body, &length) || length) goto done;
+            NULL, 0, &body, &length) || length != 4 ||
+        memcmp(body, (const uint8_t[]){0, 1, 212, 192}, 4)) goto done;
     kc_pact_free(body);
     body = NULL;
     if (redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 11, &id, 1, reply) ||
@@ -1607,6 +1609,168 @@ done:
 }
 
 /**
+ * Check publication lookup and its current registered transport port.
+ * @return Nonzero on success.
+ */
+static int publication_visible(const redp2p_index_target *target,
+    const redp2p_registration *registration) {
+    redp2p_index_reply *reply = malloc(sizeof(*reply));
+    if (!reply) return 0;
+    redp2p_field id = bytes(1, registration->id, strlen(registration->id));
+    redp2p_field field;
+    redp2p_registration found;
+    size_t count;
+    int ok = !redp2p_index_request(target, REDP2P_OP_LOOKUP, 0, 1, &id, 1,
+        reply) && reply->status == REDP2P_WIRE_OK &&
+        !redp2p_payload_decode(&field, 1, reply->body, reply->size, &count) &&
+        count == 1 && field.id == 1 &&
+        !redp2p_registration_decode(&found, field.value, field.size) &&
+        !strcmp(found.id, registration->id) &&
+        found.mode == registration->mode && found.port == registration->port;
+    free(reply);
+    return ok;
+}
+
+/**
+ * Keep one publisher live while receiving independent pending requests.
+ * @return Nonzero on success.
+ */
+static int publication_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0}, duplicate = {0};
+    redp2p_index_grant a = {0}, b = {0};
+    redp2p_registration reg = {"Lifecycle", KC_REDP2P_TCP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    const char *first = "0123456789abcdef0123456789abcdef";
+    const char *second = "1123456789abcdef0123456789abcdef";
+    redp2p_pending_batch batch;
+    uint16_t port;
+    char address[64];
+    void *body = NULL;
+    size_t length;
+    int ok = 0;
+    opt.tls = &identity;
+    opt.lease_ms = 4000;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_publication_open(&pub, &target, trust, &reg, NULL) ||
+        !publication_visible(&target, &reg) ||
+        redp2p_publication_open(&duplicate, &target, trust, &reg, NULL)
+            != KC_REDP2P_EEXIST) goto done;
+    for (unsigned i = 0; i < 12; ++i) {
+        pause_ms(400);
+        if (redp2p_publication_service(&pub, &batch) || batch.count) goto done;
+    }
+    if (!publication_visible(&target, &reg)) goto done;
+    reg.port = 12346;
+    reg.candidates[0].port = reg.port;
+    if (redp2p_publication_update(&pub, &reg) ||
+        redp2p_publication_service(&pub, &batch) ||
+        !publication_visible(&target, &reg) ||
+        redp2p_index_enroll(&target, trust, &reg, first, NULL, &a) ||
+        redp2p_index_command(&target, &a, REDP2P_OP_PUNCH_REQ, first,
+            NULL, 0, &body, &length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_enroll(&target, trust, &reg, second, NULL, &b) ||
+        redp2p_index_command(&target, &b, REDP2P_OP_PUNCH_REQ, second,
+            NULL, 0, &body, &length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
+        !((!strcmp(batch.ids[0], first) && !strcmp(batch.ids[1], second)) ||
+        (!strcmp(batch.ids[0], second) && !strcmp(batch.ids[1], first))))
+        goto done;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        !publication_visible(&target, &reg) ||
+        redp2p_publication_close(&pub)) goto done;
+    kc_redp2p_index_entry_t *entries = NULL;
+    size_t count;
+    if (kc_redp2p_index_list(idx, &entries, &count) || count) {
+        kc_redp2p_free(entries);
+        goto done;
+    }
+    kc_redp2p_free(entries);
+    ok = 1;
+done:
+    kc_pact_free(body);
+    if (redp2p_publication_close(&pub)) ok = 0;
+    if (redp2p_publication_close(&duplicate)) ok = 0;
+    if (redp2p_index_grant_close(&a)) ok = 0;
+    if (redp2p_index_grant_close(&b)) ok = 0;
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Recover a lost registration without replacing another publisher.
+ * @return Nonzero on success.
+ */
+static int publication_recovery_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0}, other = {0};
+    redp2p_registration reg = {"Recovery", KC_REDP2P_TCP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_pending_batch batch;
+    uint16_t port;
+    char address[64], original[KC_PACT_UID_SIZE + 1];
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_publication_open(&pub, &target, trust, &reg, NULL)) goto done;
+    strcpy(original, pub.grant.remote);
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    opt.listen_port = port;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt)) goto done;
+    pub.renew_at = 0;
+    if (redp2p_publication_service(&pub, &batch) ||
+        !pub.grant.remote || !strcmp(pub.grant.remote, original) ||
+        !publication_visible(&target, &reg)) goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        redp2p_publication_open(&other, &target, trust, &reg, NULL)) goto done;
+    pub.renew_at = 0;
+    if (redp2p_publication_service(&pub, &batch) != KC_REDP2P_EEXIST ||
+        redp2p_publication_service(&pub, &batch) != KC_REDP2P_EEXIST ||
+        redp2p_publication_close(&pub) != KC_REDP2P_EAUTH ||
+        !publication_visible(&target, &reg) ||
+        redp2p_publication_close(&other)) goto done;
+    ok = 1;
+done:
+    redp2p_publication_close(&pub);
+    redp2p_publication_close(&other);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -1634,6 +1798,8 @@ int main(void) {
         {"client: verified native HTTPS and Pact control", native_client_case},
         {"client: verified HTTPS through an HTTP proxy", proxy_client_case},
         {"client: reject non-HashWX challenges", client_pow_case},
+        {"publisher: lease renewal, candidates and pending work", publication_case},
+        {"publisher: recover after restart and reject replacement", publication_recovery_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

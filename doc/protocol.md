@@ -371,9 +371,10 @@ registration is expired and its credential is revoked.
 
 ### Lease, timeout, retry, cancellation and cleanup
 
-- The default lease is 120 seconds and a heartbeat is sent every 15 seconds or
-    at half a shorter configured lease, with at most three retries inside the
-    remaining lease. Candidate changes are carried by the next accepted
+- The default lease is 120 seconds. A successful authenticated heartbeat
+    returns the actual lease duration as four big-endian bytes. The publisher
+    schedules renewal every 15 seconds or at half a shorter lease. It uses
+    bounded retries and verified discovery before attempting recovery. Candidate changes are carried by the next accepted
     heartbeat.
 - A lost lease response moves the publisher to RECOVERING. Re-registration uses
     the same ID only when the index confirms it is free; a conflict fails the
