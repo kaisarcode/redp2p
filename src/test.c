@@ -1986,7 +1986,7 @@ static int direct_stun_case(void) {
     int ok = 0;
     options.host = "127.0.0.1";
     if (kc_stun_server(&server, &options)) goto done;
-    snprintf(authority, sizeof(authority), "127.0.0.1:%u",
+    snprintf(authority, sizeof(authority), "%s:%u", options.host,
         (unsigned)kc_stun_server_port(server));
     if (redp2p_direct_open(&direct, "127.0.0.1", 0, authority, 2000) ||
         redp2p_direct_open(&peer, "127.0.0.1", 0, NULL, 0) ||
@@ -2025,7 +2025,7 @@ static int direct_stun_timeout_case(void) {
     int ok = 0;
     if (redp2p_direct_open(&sink, "127.0.0.1", 0, NULL, 0) ||
         redp2p_direct_local(sink, &target)) goto done;
-    snprintf(authority, sizeof(authority), "127.0.0.1:%u",
+    snprintf(authority, sizeof(authority), "%s:%u", target.host,
         (unsigned)target.port);
     if (redp2p_direct_open(&direct, "127.0.0.1", 0, authority, 100))
         goto done;
