@@ -120,8 +120,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Test no-STUN binding, multidestination sends, source-port preservation,
     local STUN mapping, refresh and mapping timeout.
 - [x] Collect and validate eligible host and server-reflexive candidates.
-- [ ] Exchange bounded candidate sets through scoped signaling and maintain
-    observed UDP sources as provisional path evidence.
+- [x] Exchange bounded candidate sets through scoped signaling and maintain
+    observed UDP sources as provisional path evidence in private session state.
 - [ ] Implement bounded UDP hole punching, probe scheduling, timeouts and
     provisional route selection. Authentication is required in stage 5.
 - [ ] Implement shared publisher transport and bounded per-session dispatch;
@@ -178,11 +178,11 @@ corresponding milestone. Unexecuted validation remains open.
     connections using libnetl's directional TCP API.
 - [x] Implement help, version, argument validation and meaningful exit status.
 - [x] Test a separate idx process and HTTP request against its bound port.
+
 ## 8. Integration and delivery
 
 - [ ] Test separate idx/pub/con processes, multiple consumers and actual
     TCP/UDP service traffic through local endpoints.
-
 - [ ] Reconcile relevant native backup tests with the new implementation.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
 - [ ] Run local native end-to-end tests over native HTTPS and externally
@@ -476,5 +476,14 @@ collection and cannot establish routes or enter the advertised snapshot.
 The existing two-consumer rendezvous test now exercises candidate
 exchange and malformed-mode rejection; one additional test covers
 observation bounds, canonical deduplication and session isolation.
-The suite declares 30 cases; validation is pending. Runtime dispatch
-and authenticated path establishment remain open.
+The suite declares 30 cases. The user confirmed the validation checkpoint
+at `b044dce` and requested updating TASKS.md and HANDOVER.md.
+No separate command output or per-target results were supplied for this
+checkpoint. The candidate exchange and bounded observation building blocks
+are complete. Runtime dispatch, hole punching, provisional route selection,
+mapping maintenance and authenticated path establishment remain open.
+
+Next: implement bounded UDP hole punching and per-session dispatch in
+stage 4. Allocate pending sessions only from authorized signaling, drop
+unknown IDs without allocating state, and keep observed source endpoints
+provisional until authenticated checks in stage 5.

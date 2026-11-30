@@ -1,14 +1,16 @@
 # REDP2P handover
 
-Checkpoint: 2026-11-30. Development is paused at the direct UDP transport
-milestone while libnetl is extended and the KCLIB version tags are established.
+Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is in progress.
+Strict UDP transport, optional STUN, candidate collection, scoped candidate
+exchange and bounded provisional observations are implemented. The next
+increment is bounded UDP hole punching and per-session dispatch.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Source checkpoint: [5fa179b2](https://gitlab.com/kaisarcode/redp2p/-/commit/5fa179b259845a75b4159deeac5282c08f26daa6).
+- Source checkpoint: [b044dce](https://gitlab.com/kaisarcode/redp2p/-/commit/b044dceb1e0a91a62d85e0ab888f733901cc51d1).
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -49,6 +51,8 @@ The historical CLI was part of kccli, not the backup repository.
     All code and documentation are English. Do not add internal comments.
     Functions require DocBlocks with summaries and return tags; DocBlock
     lines must fit 80 characters.
+- Prefer one-word domain filenames; use compound names only to distinguish
+    modules of the same domain.
 
 ## Implemented checkpoints
 
@@ -73,6 +77,12 @@ The historical CLI was part of kccli, not the backup repository.
 | `c8e5326a`, `16d43f18` | Shared HTTPS index client and integration tests. |
 | `e2c5583e`, `dcc9be46` | Publisher lease lifecycle and integration tests. |
 | `cd33d12a`, `5fa179b2` | Consumer discovery, rendezvous and integration tests. |
+| `55869b0`, `d686f24` | Exact manifest dependency resolver and validation checkpoint. |
+| `196f8df`, `d8eafc6` | Strict UDP transport, optional borrowed STUN and build fixes. |
+| `7395cd2` | Completed dependency and UDP foundation tasks. |
+| `ddf63f4` | Align PLAN.md and TASKS.md with eight functional stages. |
+| `ae32678`, `e4d1017` | Host and reflexive candidate collection; Darwin fix. |
+| `b044dce` | Scoped candidate exchange and bounded observed endpoints. |
 
 ### Current source structure
 
@@ -87,6 +97,8 @@ The historical CLI was part of kccli, not the backup repository.
 | `index-client.c/.h` | Shared HTTPS transport, HashWX, Pact grant enrollment and commands. |
 | `publication.c/.h` | Private registration, activation, renewal, recovery and pending polling. |
 | `rendezvous.c/.h` | Private discovery, independent consumer grants and mailbox operations. |
+| `transport.c/.h` | Persistent strictly bound UDP socket, bounded queues and optional borrowed STUN. |
+| `candidate.c/.h` | Local candidate snapshots, scoped exchange and provisional observations. |
 | `redp2p.c` | CLI: idx, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
@@ -116,100 +128,89 @@ Post, take and cancel are scoped to the connection and grant. Local deadlines
 are checked around operations; in-flight calls and blocking DNS are not
 preempted. No direct peer relationship is created yet.
 
-## Immediate blocker: libnetl UDP bind contract
+## Current implementation status
 
-The direct UDP implementation has not been committed. There is no direct
-transport source module in the checkpoint tree. Do not assume a draft from
-the interrupted conversation exists in the repository.
+| Stage | Status |
+| --- | --- |
+| 1. Index | Implemented; sealed HTTP control policy and response-loss review remain open. |
+| 2. Publisher | Private lifecycle complete. |
+| 3. Consumer | Private discovery and rendezvous complete. |
+| 4. Direct connectivity | In progress; UDP foundation and candidate exchange complete. |
+| 5. Secure channels | Pending. |
+| 6. Transport and public runtimes | Pending. |
+| 7. CLI | idx implemented; pub and con pending. |
+| 8. Integration | Pending. |
 
-Current libnetl 1.1.0, revision
-`f3a935a3c47334effa50b0a6a0314218ec92035a`, has these limitations:
+### Direct connectivity
 
-- Public open rejects port zero.
-- UDP AUTO first attempts to bind the configured address and may silently
-    fall back to a wildcard ephemeral socket.
-- There is no public accessor for the effective local endpoint.
-- Per-datagram destinations already work on the same UDP socket.
-- UDP output queue limits need review; TCP limits already exist.
+libnetl 1.2.0 is released at
+`1c07001bd91fb266f347fbee9f91765df6ed458c`. The previous UDP bind
+dependency blocker is resolved. `transport.c/.h` uses
+`KC_NETL_UDP_BIND`, `kc_netl_local`, a 16-datagram receive queue and a
+1 MiB output queue. The actual bound address and port are copied into
+the private transport. STUN is optional and uses libstun's borrowed
+transport; service, refresh and keepalive share the bound socket.
+The owning runtime drives these operations, and STUN responses are
+dispatched separately from untrusted raw datagrams. No separate data
+socket is opened for mapping.
 
-libstun 1.0.0 supports borrowed transport via `kc_stun_transport_t`,
-`kc_stun_client_receive`, poll, refresh and keepalive. Its owned client
-requires a STUN server and therefore cannot supply the desired general
-host-only UDP bind contract.
+`candidate.c/.h` collects eligible numeric addresses of the bound socket
+family. Explicit binds advertise only their eligible bound address;
+wildcard binds enumerate active interfaces. Host candidates use the
+actual local port. A valid STUN result reserves capacity and uses the
+mapped port. The registration policy rejects disallowed addresses and
+duplicates; at most eight candidates are advertised. Android API 21-23
+uses an IPv4 interface-query fallback; legacy IPv6 wildcard enumeration
+is unavailable. Windows uses GetAdaptersAddresses with iphlpapi.
 
-The old protocol document describes an owned libstun socket and fail-closed
-registration without successful STUN. That was an interim workaround and
-must be replaced after the dependency extension. The settled requirement is
-optional STUN with a verified UDP socket even when STUN is disabled.
+Candidate signals use a type octet followed by the exact registration
+intent. Both participants exchange their own snapshots in the existing
+scoped mailbox. The decoder verifies the publication ID, negotiated
+mode, record length and candidate validity before replacing the remote
+snapshot. Consumer calls preserve pending deadlines. Per-session
+observations keep up to eight eligible numeric source endpoints in a
+separate collection. They are deduplicated and never advertised or
+trusted merely because a packet arrived from them.
 
-### Dependency work before resuming REDP2P
+### Private interfaces for the next increment
 
-Work on [libnetl.c](https://gitlab.com/kaisarcode/libnetl.c) separately.
-The proposed next version is 1.2.0; the plan has been discussed but the new
-API is not implemented or released at this checkpoint.
-
-Proposed contract, subject to the final validated libnetl API:
-
-- Add `KC_NETL_UDP_AUTO` and `KC_NETL_UDP_BIND`, selected by a new
-    `udp_mode` field in the existing zero-initialized options structure.
-- Preserve UDP AUTO compatibility. BIND is a strict local bind without
-    silent fallback or an implicit remote destination.
-- Allow port zero in explicit UDP bind and TCP listen mode.
-- Expose the actual local address and port through `kc_netl_local`, using
-    the existing endpoint type and documented pointer lifetime.
-- Preserve same-socket explicit destination sends and callback semantics.
-- Review bounded UDP output queues and error handling without breaking TCP.
-- Validate IPv4, IPv6, ephemeral/fixed ports, bind conflicts, multiple
-    destinations, actual source ports, queue bounds and all old regressions.
-- Complete KCS, all supported builds, native tests and Wine tests before
-    bumping and publishing the validated libnetl version on master.
-
-A separate batch operation is reconstructing historical KCLIB version tags.
-Tags identify the final published master commit of each historical version.
-Do not move an existing release tag. The eventual dependency-resolution
-mechanism is a separate task; do not invent its manifest format here.
-
-After libnetl is released, explicitly update REDP2P's local dependency
-checkout to the selected validated version and verify the actual header.
-Builds must never silently update an existing clone. Reconcile the
-dependency manifest/build contract once version resolution is agreed.
+- `redp2p_direct_open/local/send/service/close`: shared UDP transport.
+- `redp2p_direct_mapping/refresh/keepalive`: explicit mapping operations.
+- `redp2p_candidates_collect`: refresh local registration candidates.
+- `redp2p_candidates_post/take`: publisher-side scoped candidate exchange.
+- `redp2p_candidates_consumer_post/take`: deadline-aware consumer exchange.
+- `redp2p_candidate_paths`: advertised registration plus bounded observed
+    endpoints; `redp2p_candidates_observe` stores provisional sources.
+- `redp2p_publication_service`: authenticated pending IDs and lease work.
+- `redp2p_rendezvous_open/post/take/close`: independent consumer grant
+    and pending signaling lifetime.
 
 ## Next implementation milestone
 
-Resume the direct UDP path only after the dependency gate above.
+Continue stage 4 from the remaining tasks in TASKS.md:
 
-Use libnetl as the sole owner of the UDP socket. Attach libstun as a borrowed
-transport when configured, dispatch STUN responses separately, and send
-STUN transactions and peer datagrams from the same local endpoint. Drive
-STUN polling, refresh and keepalive with serialized lifetime and bounded
-queues. With no STUN server, host-only candidate gathering must still work.
+1. Implement bounded UDP hole punching, probe scheduling, deadlines and
+    provisional route selection.
+2. Implement shared publisher transport with bounded per-session dispatch.
+    Only authorized pending signaling may create session state. Unknown
+    connection IDs must be dropped without allocating a session. Dispatch
+    and observation do not authenticate a peer or authorize replies.
+3. Integrate mapping keepalive and refresh schedules, candidate updates and
+    mapping/path failure handling into the owning runtime.
+4. Test candidate rejection, concurrent routes, malformed datagrams,
+    unknown IDs, mapping changes and failed establishment using local
+    transports and a local STUN responder.
 
-Use the actual bound port, never the requested or remote peer port. A
-wildcard address is not a usable advertised candidate: gather eligible
-numeric local interface addresses, or use the explicit local bind address.
-Filter and deduplicate host and server-reflexive candidates using the
-registration codec policy. Treat observed source endpoints as candidates,
-not authenticated routes; a TCP index source address is not proof of a UDP
-mapping.
+Stage 5 supplies implicit peer Pact invite/join/confirm, session and
+direction binding, authenticated record framing and replay protection.
+A provisional path cannot become established, authorize sensitive traffic
+or deliver application payloads before authenticated connection checks.
 
-Build bounded per-session routing over the shared socket. Drop unknown IDs
-without allocating sessions. Match candidate probes only after peer
-authentication and replay checks. Do not deliver application payloads or
-select a path solely from an unauthenticated packet or connection ID.
-
-Keep the callback-to-runtime queue bounded and ensure the transport worker
-cannot block the publication heartbeat or peer state machine indefinitely.
-Use real local STUN responder tests, explicit no-STUN tests, same-socket
-source-port checks, concurrent routes, malformed datagrams, unknown IDs,
-timeouts and mapping refresh.
-
-Then implement peer Pact invite/join/confirm through the scoped mailboxes,
-authenticated record framing, session and direction binding, replay
-protection, secure direct probes and path selection. Integrate the private
-modules into public publisher, consumer and client handles. Compose
-librstrm for TCP, preserve UDP datagrams, implement backpressure, EOF,
-half-close, independent close and callback-safe lifetime. Finally implement
-pub/con CLI and real multi-process end-to-end tests.
+Stage 6 integrates the private building blocks into public publisher,
+consumer and client handles, composes librstrm for TCP, preserves UDP
+datagrams, implements backpressure, EOF, half-close, independent close and
+callback-safe lifetime. Stage 7 implements pub and con; stage 8 exercises
+independent processes and multiple simultaneous consumers.
 
 ## CLI contract
 
@@ -236,27 +237,29 @@ always uses verified HTTPS regardless of the index backend configuration.
 
 ## Dependencies and build
 
-The last recorded dependency revisions are in TASKS.md. These are historical
-checkpoint references, not proof of current local checkout state.
+`manifest.json` is the current revision authority. All nine dependencies
+are independent direct Git checkouts under ignored project-relative paths.
 
-| Library | Recorded version |
+| Library | Exact ref |
 | --- | --- |
-| libb64 | 1.0.0 |
-| libhttp | 1.0.0 |
-| libkv | 1.0.0 |
-| libnetl | 1.1.0 |
-| libpact | 1.0.1 |
-| libpow | 1.0.0 |
-| librstrm | 1.0.0 |
-| libstun | 1.0.0 |
-| libtls | 1.0.0 |
+| libb64 | v1.0.0 |
+| libhttp | v1.0.0 |
+| libkv | v1.0.0 |
+| libnetl | v1.2.0 |
+| libpact | v1.0.1 |
+| libpow | v1.0.0 |
+| librstrm | v1.0.0 |
+| libstun | v1.0.0 |
+| libtls | v1.0.0 |
 
-Dependencies are independent direct Git clones under ignored
-`lib/kaisarcode/`, with their .git metadata preserved. The current Makefile
-clones only missing directories from the configured remote and branch
-(default master). Existing clones are not fetched, pulled, checked out or
-overwritten by builds. No staging copies, Git metadata removal, dependency
-submodule conversion or cross-repository source edits.
+Each dependency declares its repository, ref and path. `make deps`
+synchronizes the exact declared revision and reports status; ordinary
+builds invoke the same resolver automatically. Change a dependency
+version only by editing its manifest ref. Dirty checkouts, invalid paths
+and mismatched origins fail rather than being overwritten. Do not move
+existing release tags or stage source copies outside the project.
+Preserve Git metadata and dependency independence. Any necessary library
+extension is implemented and released in its own repository first.
 
 Preserve the existing CMakeLists.txt and Makefile. Do not introduce a root
 cmake directory or auxiliary build infrastructure. Generated output stays
@@ -266,27 +269,32 @@ Windows import library and iOS bundle are included where applicable.
 
 ## Validation and unresolved review
 
-The user confirmed that the complete local validation passed after the
-KCS fixes at `e5c32f63`. The index-era suite had 16 named cases and the
-earlier build checkpoints produced 21 target archives. No exact output
-for the later 20-, 22- or 24-case suites was supplied in the conversation.
-Those commits were written remotely; do not mark their validation complete
-without checking actual local results.
+TASKS.md retains historical validation evidence. The current test suite
+declares 30 named cases.
 
-At the current source checkpoint, test.c declares 24 named cases. The
-additional eight cover HTTPS client authority, native and proxied TLS,
-HashWX rejection, publication renewal and recovery, independent consumer
-signaling and pending deadlines.
+- `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
+    targets, 24 native tests and 24 Wine tests.
+- `196f8df` through `d8eafc6`: UDP foundation. KCS and all 21 targets
+    succeeded; 27 native tests passed with zero failures. The Wine
+    compilation collision with MinGW's direct.h was resolved by renaming
+    the private module to transport.c/.h. User confirmed completion.
+- `e4d1017`: user confirmed the candidate collection checkpoint after
+    the Darwin interface flag fix; suite contains 29 cases.
+- `b044dce`: user confirmed the candidate exchange checkpoint and requested
+    updating the documentation; suite contains 30 cases. No separate
+    command output or per-target results were supplied for this checkpoint.
 
-Run from the local REDP2P repository after synchronizing slave:
+Run after synchronizing each new source increment:
 
 ```sh
 git pull --ff-only origin slave
-kcs . && make all && make test && make test wine && make dist all
+kcs . && make all && make test && make test wine
 ```
 
-Record actual results and dependency revisions. Resolve every failure before
-continuing; do not weaken checks or silently change dependencies.
+Use `make deps` when the manifest changes or explicit dependency status is
+needed. Run `make dist all` for artifact acceptance; distribution was not
+rerun in the latest validation checkpoints. Record actual output when
+available, and do not claim execution by the remote editing assistant.
 
 Review items that remain open:
 
@@ -302,66 +310,7 @@ Review items that remain open:
 - Check publisher recovery, lease deadlines under slow requests, consumer
     cancellation on partial activation, persistent Pact cleanup and callback
     lifetime before exposing public channel runtimes.
-- Review all newly added files against KCS and the actual dependency headers;
-    no local execution was performed by the remote editing assistant.
+- Verify mapping maintenance, bounded session dispatch, authenticated route
+    establishment and real multi-peer data transfer before release.
 
-No release readiness or end-to-end peer transport is claimed. The immediate
-next step remains the validated libnetl release, followed by direct UDP
-transport in REDP2P.
-
-## Subsequent dependency and validation checkpoint
-
-The manifest-based resolver was integrated after the original handover.
-All nine dependencies now have explicit repository, ref and path fields.
-`make deps` synchronizes the declared exact Git revisions automatically
-and preserves independent clones; builds invoke it before compiling.
-This supersedes the original master-branch acquisition policy above.
-The historical KCLIB tags have been created. The required libnetl tag is
-still `v1.1.0` until the UDP bind extension is released.
-
-At `55869b0`, the user confirmed `make deps`, `kcs .`, all 21 build targets,
-24 native tests and 24 Wine tests succeeded (zero failures). Distribution
-was not run in this validation. The direct UDP milestone remains next.
-
-## Direct UDP foundation checkpoint
-
-The dependency blocker is resolved: libnetl `v1.2.0` is published at
-`1c07001bd91fb266f347fbee9f91765df6ed458c`, and REDP2P pins that tag.
-The private `transport.c/.h` module owns one strictly bound libnetl UDP
-socket, copies its verified endpoint, bounds input/output resources,
-and composes optional STUN through borrowed transport. STUN polling,
-refresh and keepalive are driven by the owning runtime; raw datagrams
-are untrusted and never application payloads. Three new integration
-cases bring the suite to 27. At `6345f1e`, KCS and all 21 target builds had passed at the preceding
-checkpoint, and the user confirmed 27 native tests with zero failures.
-Wine compilation exposed a collision between the private direct.h and
-MinGW's system header; the private module was renamed. The user confirmed completion of the validation sequence at `d8eafc6`.
-The baseline dependency, build foundation and same-socket STUN composition
-tasks are now marked complete in TASKS.md.
-
-Next: collect validated host and reflexive candidates, then establish
-authenticated per-session routing and candidate checks with Pact.
-
-## Candidate collection checkpoint
-
-Added `candidate.c/.h` for bounded local candidate snapshots using
-`transport.c` and the shared registration validation policy. Host addresses
-come from the actual bind or active interfaces of its address family;
-a successful eligible STUN mapping reserves a candidate slot. All host
-ports are actual bound ports. Invalid, duplicate and wildcard destinations
-are not advertised. Android API 21-23 uses an IPv4 interface-query fallback;
-legacy IPv6 wildcard enumeration is unavailable. Windows adds the native
-iphlpapi system dependency. The suite now declares 29 cases; validation
-is pending. Next: scoped candidate exchange and provisional path state.
-
-## Candidate signaling checkpoint
-
-Candidate collection was validated by the user at `e4d1017`. Typed
-candidate snapshots now travel through the scoped index mailbox, using
-the registration intent codec and publication/mode validation.
-Provisional observed sources are stored separately and bounded per
-existing session; they do not authenticate paths. Tests cover exchange
-between two independent pending consumers and bounded observations.
-The 30-case suite requires local validation before marking the exchange
-task complete. Next: bounded session dispatch and hole-punch scheduling,
-followed by Pact-authenticated probes.
+No release readiness or end-to-end peer transport is claimed.
