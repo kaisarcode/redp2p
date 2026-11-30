@@ -1,0 +1,632 @@
+/**
+ * index-client.c - Private HTTPS index client.
+ * Summary: Compose verified TLS, HTTP and Pact index control operations.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "index-client.h"
+#include "libnetl.h"
+#include "libhttp.h"
+#include "libtls.h"
+#include "libpow.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <bcrypt.h>
+#else
+#include <time.h>
+#endif
+
+#define HTTP_LIMIT (2u * REDP2P_MESSAGE_MAX + 8192u)
+#define CIPHER_LIMIT (4u * HTTP_LIMIT)
+
+typedef struct {
+    const redp2p_index_target *target;
+    kc_netl_peer_t *peer;
+    kc_tls_t *tls;
+    kc_http_parser_t *http;
+    const void *request;
+    size_t request_size;
+    size_t received;
+    size_t encrypted;
+    redp2p_index_reply *reply;
+    uint8_t operation;
+    uint32_t correlation;
+    atomic_int done;
+    int status;
+} index_exchange;
+
+/**
+ * Check a bounded ASCII identifier.
+ * @return Nonzero for a valid identifier.
+ */
+static int identifier(const char *s, size_t minimum) {
+    if (!s) return 0;
+    size_t n = strlen(s);
+    if (n < minimum || n > KC_REDP2P_ID_MAX) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') &&
+            !(c >= 'a' && c <= 'z')) return 0;
+    }
+    return 1;
+}
+
+/**
+ * Read a nonzero decimal TCP port.
+ * @return Nonzero on success.
+ */
+static int port_number(const char *s, uint16_t *out) {
+    unsigned n = 0;
+    if (!*s) return 0;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9') return 0;
+        n = n * 10u + (unsigned)(*s - '0');
+        if (n > 65535u) return 0;
+    }
+    if (!n) return 0;
+    *out = (uint16_t)n;
+    return 1;
+}
+
+/**
+ * Validate an authority host without accepting URL paths or userinfo.
+ * @return Nonzero for a syntactically usable host.
+ */
+static int host_valid(const char *host, size_t n, int ipv6) {
+    if (!n || n > 255) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)host[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+            (c >= 'a' && c <= 'z') || c == '.' || c == '-' ||
+            (ipv6 && c == ':')) continue;
+        return 0;
+    }
+    return 1;
+}
+
+/**
+ * Normalize an HTTPS authority and optional verification configuration.
+ * @return Public status.
+ */
+int redp2p_index_target_init(redp2p_index_target *out, const char *address,
+    const kc_redp2p_tls_options_t *tls, unsigned timeout) {
+    if (!out) return KC_REDP2P_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!address) return KC_REDP2P_EINVAL;
+    if (!strncmp(address, "https://", 8)) address += 8;
+    if (!*address || strlen(address) >= sizeof(out->authority))
+        return KC_REDP2P_EINVAL;
+    const char *host = address, *end, *port = NULL;
+    int ipv6 = *host == '[';
+    if (ipv6) {
+        ++host;
+        end = strchr(host, ']');
+        if (!end || (end[1] && end[1] != ':')) return KC_REDP2P_EINVAL;
+        if (end[1]) port = end + 2;
+    } else {
+        end = strchr(host, ':');
+        if (end) port = end + 1;
+        else end = host + strlen(host);
+    }
+    size_t n = (size_t)(end - host);
+    if (!host_valid(host, n, ipv6)) return KC_REDP2P_EINVAL;
+    out->port = 443;
+    if (port && !port_number(port, &out->port)) return KC_REDP2P_EINVAL;
+    memcpy(out->host, host, n);
+    strcpy(out->authority, address);
+    strcpy(out->verify_host, out->host);
+    out->timeout = timeout ? timeout : 15000;
+    if (tls) {
+        if (!!tls->ca != !!tls->ca_size || tls->certificate ||
+            tls->certificate_size || tls->private_key || tls->private_key_size)
+            return KC_REDP2P_EINVAL;
+        if (tls->host) {
+            n = strlen(tls->host);
+            if (!host_valid(tls->host, n, strchr(tls->host, ':') != NULL))
+                return KC_REDP2P_EINVAL;
+            strcpy(out->verify_host, tls->host);
+        }
+        out->ca = tls->ca;
+        out->ca_size = tls->ca_size;
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Map a transport status to the REDP2P contract.
+ * @return Public status.
+ */
+static int net_status(int status) {
+    if (status == KC_NETL_ENOMEM) return KC_REDP2P_ENOMEM;
+    if (status == KC_NETL_ETIMEDOUT) return KC_REDP2P_ETIMEOUT;
+    return KC_REDP2P_ENET;
+}
+
+/**
+ * Map a TLS failure without permitting a downgrade.
+ * @return Public status.
+ */
+static int tls_status(int status) {
+    if (status == KC_TLS_EVERIFY) return KC_REDP2P_EVERIFY;
+    if (status == KC_TLS_ENOMEM) return KC_REDP2P_ENOMEM;
+    return KC_REDP2P_ENET;
+}
+
+/**
+ * Publish the first terminal exchange result from the transport worker.
+ * @return void.
+ */
+static void finish(index_exchange *x, int status) {
+    if (atomic_load(&x->done)) return;
+    x->status = status;
+    atomic_store(&x->done, 1);
+}
+
+/**
+ * Accept only one correlated bounded binary HTTP response.
+ * @return void.
+ */
+static void response(const kc_http_response_t *r, void *context) {
+    index_exchange *x = context;
+    redp2p_message msg;
+    if (atomic_load(&x->done)) return;
+    if (r->status != 200 || r->body_size > REDP2P_MESSAGE_MAX ||
+        redp2p_protocol_decode(&msg, r->body, r->body_size) ||
+        msg.flags || !msg.status || msg.operation != x->operation ||
+        msg.sequence != x->correlation) {
+        finish(x, KC_REDP2P_EPROTO);
+        return;
+    }
+    x->reply->status = msg.status;
+    x->reply->size = msg.payload_size;
+    if (msg.payload_size) memcpy(x->reply->body, msg.payload, msg.payload_size);
+    finish(x, KC_REDP2P_OK);
+}
+
+/**
+ * Feed authenticated plaintext under a fixed aggregate input budget.
+ * @return void.
+ */
+static void plaintext(const void *data, size_t size, void *context) {
+    index_exchange *x = context;
+    if (atomic_load(&x->done)) return;
+    if (size > HTTP_LIMIT - x->received) {
+        finish(x, KC_REDP2P_ETOOBIG);
+        return;
+    }
+    x->received += size;
+    if (kc_http_parser_write(x->http, data, size))
+        finish(x, KC_REDP2P_EPROTO);
+}
+
+/**
+ * Queue TLS wire bytes on the currently admitted TCP peer.
+ * @return void.
+ */
+static void ciphertext(const void *data, size_t size, void *context) {
+    index_exchange *x = context;
+    if (!x->peer || atomic_load(&x->done)) return;
+    int rc = kc_netl_peer_send(x->peer, data, size);
+    if (rc) finish(x, net_status(rc));
+}
+
+/**
+ * Start TLS only after the outbound TCP peer is admitted.
+ * @return void.
+ */
+static void connected(kc_netl_peer_t *peer, void *context) {
+    index_exchange *x = context;
+    kc_tls_options_t tls = {0};
+    x->peer = peer;
+    if (kc_netl_peer_set_deadline(peer, x->target->timeout)) {
+        finish(x, KC_REDP2P_ENET);
+        return;
+    }
+    tls.role = KC_TLS_CLIENT;
+    tls.host = x->target->verify_host;
+    tls.ca = x->target->ca;
+    tls.ca_size = x->target->ca_size;
+    int rc = kc_tls_open(&x->tls, &tls, plaintext, ciphertext, x);
+    if (!rc && !atomic_load(&x->done))
+        rc = kc_tls_send(x->tls, x->request, x->request_size);
+    if (rc) finish(x, tls_status(rc));
+}
+
+/**
+ * Deliver bounded encrypted TCP input to the TLS session.
+ * @return void.
+ */
+static void receive(kc_netl_peer_t *peer, const void *data, size_t size,
+    void *context) {
+    index_exchange *x = context;
+    (void)peer;
+    if (atomic_load(&x->done)) return;
+    if (size > CIPHER_LIMIT - x->encrypted || !x->tls) {
+        finish(x, KC_REDP2P_EPROTO);
+        return;
+    }
+    x->encrypted += size;
+    int rc = kc_tls_receive(x->tls, data, size);
+    if (rc) finish(x, tls_status(rc));
+}
+
+/**
+ * End an incomplete exchange when its peer disappears.
+ * @return void.
+ */
+static void disconnected(kc_netl_peer_t *peer, int reason, void *context) {
+    index_exchange *x = context;
+    (void)peer;
+    x->peer = NULL;
+    finish(x, reason == KC_NETL_REASON_IDLE_TIMEOUT ||
+        reason == KC_NETL_REASON_DEADLINE ? KC_REDP2P_ETIMEOUT : KC_REDP2P_ENET);
+}
+
+/**
+ * Translate a terminal interface failure.
+ * @return void.
+ */
+static void network_error(int status, void *context) {
+    finish(context, net_status(status));
+}
+
+/**
+ * Yield to the socket worker while waiting for a terminal exchange.
+ * @return void.
+ */
+static void pause_worker(void) {
+#ifdef _WIN32
+    Sleep(5);
+#else
+    struct timespec delay = {0, 5000000};
+    nanosleep(&delay, NULL);
+#endif
+}
+
+/**
+ * Exchange a serialized request on one explicit outbound TCP interface.
+ * @return Transport or protocol status.
+ */
+static int exchange(index_exchange *x) {
+    kc_netl_t *net = NULL;
+    kc_netl_options_t options = {0};
+    atomic_init(&x->done, 0);
+    if (kc_http_parser_open(&x->http, NULL, response, NULL, x))
+        return KC_REDP2P_ENOMEM;
+    options.host = x->target->host;
+    options.port = x->target->port;
+    options.protocol = KC_NETL_TCP;
+    options.tcp_mode = KC_NETL_TCP_CONNECT;
+    options.max_active_connections = 1;
+    options.connect_timeout_ms = x->target->timeout;
+    options.idle_timeout_ms = x->target->timeout;
+    options.max_queued_bytes = CIPHER_LIMIT;
+    options.max_total_queued_bytes = CIPHER_LIMIT;
+    options.connect = connected;
+    options.disconnect_ex = disconnected;
+    int rc = kc_netl_open(&net, &options, receive, NULL, network_error, x);
+    if (!rc) {
+        while (!atomic_load(&x->done)) pause_worker();
+    }
+    kc_netl_close(net);
+    x->peer = NULL;
+    kc_tls_close(x->tls);
+    kc_http_parser_close(x->http);
+    return rc ? net_status(rc) : x->status;
+}
+
+/**
+ * Encode one request and validate its HTTPS response.
+ * @return Transport or protocol status.
+ */
+int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
+    uint8_t flags, uint32_t correlation, const redp2p_field *fields,
+    size_t count, redp2p_index_reply *reply) {
+    static const char *const routes[] = {NULL, "/v1/challenge", "/v1/register",
+        "/v1/lookup", "/v1/list", "/v1/heartbeat", "/v1/punch_req",
+        "/v1/punch_poll", "/v1/signaling", "/v1/deregister"};
+    if (!reply) return KC_REDP2P_EINVAL;
+    reply->size = 0;
+    reply->status = 0;
+    if (!target || !target->port || !target->host[0] || !target->timeout ||
+        !redp2p_protocol_operation_valid(operation)) return KC_REDP2P_EINVAL;
+    uint8_t *wire = malloc(REDP2P_MESSAGE_MAX);
+    uint8_t *payload = malloc(REDP2P_PAYLOAD_MAX);
+    if (!wire || !payload) {
+        free(wire);
+        free(payload);
+        return KC_REDP2P_ENOMEM;
+    }
+    redp2p_message msg = {REDP2P_PROTOCOL_VERSION, operation, flags, 0,
+        correlation, payload, 0};
+    size_t size;
+    int rc = redp2p_payload_encode(payload, REDP2P_PAYLOAD_MAX, fields, count,
+        &msg.payload_size);
+    if (!rc) rc = redp2p_protocol_encode(wire, REDP2P_MESSAGE_MAX, &msg, &size);
+    free(payload);
+    void *request = NULL;
+    size_t request_size = 0;
+    if (!rc) {
+        kc_http_field_t headers[] = {{"Host", target->authority},
+            {"Connection", "close"}, {"Content-Type", "application/octet-stream"}};
+        kc_http_request_build_t http = {0};
+        http.method = "POST";
+        http.target = routes[operation];
+        http.headers = headers;
+        http.header_count = sizeof(headers) / sizeof(headers[0]);
+        http.body = wire;
+        http.body_size = size;
+        if (kc_http_request(&http, &request, &request_size))
+            rc = KC_REDP2P_ENOMEM;
+    }
+    free(wire);
+    if (!rc) {
+        index_exchange x = {0};
+        x.target = target;
+        x.operation = operation;
+        x.correlation = correlation;
+        x.request = request;
+        x.request_size = request_size;
+        x.reply = reply;
+        rc = exchange(&x);
+    }
+    kc_http_free(request);
+    if (rc) {
+        reply->status = 0;
+        reply->size = 0;
+    }
+    return rc;
+}
+
+/**
+ * Construct a borrowed binary field.
+ * @return Field descriptor.
+ */
+static redp2p_field bytes(uint8_t id, const void *data, size_t size) {
+    redp2p_field f = {id, REDP2P_FIELD_BYTES, data, size};
+    return f;
+}
+
+/**
+ * Send a request and optionally retry exact fields after a transport loss.
+ * @return Transport or protocol status.
+ */
+static int request_retry(const redp2p_index_target *target, uint8_t operation,
+    uint8_t flags, uint32_t sequence, const redp2p_field *f, size_t n,
+    int retry, redp2p_index_reply *reply) {
+    int rc = redp2p_index_request(target, operation, flags, sequence, f, n, reply);
+    if (retry && (rc == KC_REDP2P_ENET || rc == KC_REDP2P_ETIMEOUT))
+        rc = redp2p_index_request(target, operation, flags, sequence, f, n, reply);
+    return rc;
+}
+
+/**
+ * Decode a successful or unsuccessful unauthenticated envelope status.
+ * @return Public status.
+ */
+static int reply_status(const redp2p_index_reply *reply) {
+    int status;
+    if (redp2p_protocol_status_to_public(reply->status, &status))
+        return KC_REDP2P_EPROTO;
+    return status;
+}
+
+/**
+ * Request and solve the index's HashWX registration challenge.
+ * @return Public status.
+ */
+static int register_request(const redp2p_index_target *target,
+    const redp2p_registration *reg, const char *password,
+    redp2p_index_reply *reply) {
+    uint8_t op = REDP2P_OP_REGISTER, wire[REDP2P_INTENT_MAX];
+    size_t size, count, proof_size = 0;
+    void *proof = NULL;
+    redp2p_field challenge = {0};
+    int rc = redp2p_registration_encode(reg, wire, sizeof(wire), &size);
+    if (rc) return rc;
+    redp2p_field fields[] = {bytes(1, &op, 1), bytes(2, wire, size)};
+    rc = redp2p_index_request(target, REDP2P_OP_CHALLENGE, 0, 1,
+        fields, 2, reply);
+    if (!rc) rc = reply_status(reply);
+    if (rc) return rc;
+    if (reply->size) {
+        kc_pow_backend_t backend;
+        if (redp2p_payload_decode(&challenge, 1, reply->body, reply->size,
+            &count) || count != 1 || challenge.id != 1 ||
+            challenge.type != REDP2P_FIELD_BYTES ||
+            kc_pow_get_backend(challenge.value, challenge.size, &backend) ||
+            backend != KC_POW_BACKEND_HASHWX)
+            return KC_REDP2P_EAUTH;
+        if (kc_pow_solve(challenge.value, challenge.size, &proof, &proof_size))
+            return KC_REDP2P_EAUTH;
+    }
+    if (!password) password = "";
+    redp2p_field intent[] = {bytes(1, wire, size),
+        bytes(2, password, strlen(password)),
+        bytes(3, challenge.value, challenge.size), bytes(4, proof, proof_size)};
+    rc = redp2p_index_request(target, op, 0, 2, intent, 4, reply);
+    kc_pow_free(proof);
+    return rc ? rc : reply_status(reply);
+}
+
+/**
+ * Obtain the independent consumer invitation scoped to one publication.
+ * @return Public status.
+ */
+static int punch_request(const redp2p_index_target *target, const char *id,
+    const char *connection, redp2p_index_reply *reply) {
+    redp2p_field f[] = {bytes(1, id, strlen(id)),
+        bytes(2, connection, strlen(connection))};
+    int rc = redp2p_index_request(target, REDP2P_OP_PUNCH_REQ, 0, 2, f, 2, reply);
+    return rc ? rc : reply_status(reply);
+}
+
+/**
+ * Obtain fresh control nonce bytes from operating-system entropy.
+ * @return Public status.
+ */
+static int nonce(uint64_t *out) {
+#ifdef _WIN32
+    if (BCryptGenRandom(NULL, (PUCHAR)out, sizeof(*out),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return KC_REDP2P_ENET;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return KC_REDP2P_ENET;
+    size_t n = fread(out, 1, sizeof(*out), f);
+    fclose(f);
+    if (n != sizeof(*out)) return KC_REDP2P_ENET;
+#endif
+    return *out ? KC_REDP2P_OK : KC_REDP2P_ENET;
+}
+
+/**
+ * Confirm one invitation using the exact bound sealed record.
+ * @return Public status.
+ */
+static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
+    uint8_t op, redp2p_index_reply *reply) {
+    redp2p_field fields[2];
+    size_t n;
+    if (redp2p_payload_decode(fields, 2, reply->body, reply->size, &n) || n != 2 ||
+        fields[0].id != 1 || fields[1].id != 2 ||
+        fields[0].type != REDP2P_FIELD_BYTES ||
+        fields[1].type != REDP2P_FIELD_BYTES ||
+        fields[0].size != KC_PACT_UID_SIZE ||
+        memchr(fields[0].value, 0, fields[0].size) ||
+        !fields[1].size || fields[1].size > 1024 ||
+        memchr(fields[1].value, 0, fields[1].size)) return KC_REDP2P_EPROTO;
+    char code[1025] = {0}, *confirmation = NULL;
+    memcpy(grant->local, fields[0].value, KC_PACT_UID_SIZE);
+    memcpy(code, fields[1].value, fields[1].size);
+    if (kc_pact_join(grant->trust, code, &grant->remote, &confirmation))
+        return KC_REDP2P_EAUTH;
+    redp2p_control bind = {grant->local, grant->remote, grant->publication,
+        grant->connection, 1, 0, 3, op, 0};
+    void *sealed = NULL;
+    int rc = nonce(&bind.nonce);
+    if (!rc) rc = redp2p_control_seal(grant->trust, &bind, "bind", 4, &sealed, &n);
+    if (!rc) {
+        redp2p_field f[] = {bytes(5, grant->local, KC_PACT_UID_SIZE),
+            bytes(6, grant->remote, KC_PACT_UID_SIZE),
+            bytes(7, confirmation, strlen(confirmation)), bytes(8, sealed, n)};
+        rc = request_retry(target, op, 0, 3, f, 4, 1, reply);
+        if (!rc) rc = reply_status(reply);
+        if (!rc && reply->size) rc = KC_REDP2P_EPROTO;
+    }
+    kc_pact_free(sealed);
+    kc_pact_free(confirmation);
+    return rc;
+}
+
+/**
+ * Establish one index relationship without activating its remote grant.
+ * @return Public status.
+ */
+int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
+    const redp2p_registration *registration, const char *connection,
+    const char *password, redp2p_index_grant *grant) {
+    if (!target || !trust || !registration || !grant || grant->remote ||
+        !identifier(registration->id, 1) ||
+        (connection && *connection && !identifier(connection, 32)))
+        return KC_REDP2P_EINVAL;
+    memset(grant, 0, sizeof(*grant));
+    grant->trust = trust;
+    strcpy(grant->publication, registration->id);
+    if (connection) strcpy(grant->connection, connection);
+    redp2p_index_reply *reply = malloc(sizeof(*reply));
+    if (!reply) return KC_REDP2P_ENOMEM;
+    int consumer = grant->connection[0] != 0;
+    int rc = consumer ? punch_request(target, grant->publication,
+        grant->connection, reply) : register_request(target, registration,
+        password, reply);
+    if (!rc) rc = confirm(target, grant,
+        consumer ? REDP2P_OP_PUNCH_REQ : REDP2P_OP_REGISTER, reply);
+    free(reply);
+    if (rc) {
+        int cleanup = redp2p_index_grant_close(grant);
+        if (cleanup) return cleanup;
+    }
+    return rc;
+}
+
+/**
+ * Authenticate an index response against the exact request context.
+ * @return Verified status or authentication failure.
+ */
+static int command_reply(redp2p_index_grant *grant, redp2p_control *record,
+    const redp2p_index_reply *reply, void **body, size_t *length) {
+    redp2p_field field;
+    size_t count;
+    if (redp2p_payload_decode(&field, 1, reply->body, reply->size, &count) ||
+        count != 1 || field.id != 1 || field.type != REDP2P_FIELD_BYTES)
+        return KC_REDP2P_EAUTH;
+    record->sender = grant->remote;
+    record->recipient = grant->local;
+    record->status = reply->status;
+    int rc = redp2p_control_read(grant->trust, record, field.value, field.size,
+        body, length);
+    return rc ? rc : reply_status(reply);
+}
+
+/**
+ * Seal one monotonic command and verify the correlated sealed response.
+ * @return Public status.
+ */
+int redp2p_index_command(const redp2p_index_target *target,
+    redp2p_index_grant *grant, uint8_t operation, const char *connection,
+    const void *data, size_t size, void **body, size_t *length) {
+    if (!body || !length) return KC_REDP2P_EINVAL;
+    *body = NULL;
+    *length = 0;
+    if (!target || !grant || !grant->trust || !grant->remote ||
+        !connection || (*connection && !identifier(connection, 32)) ||
+        grant->sequence == UINT32_MAX || (!data && size) ||
+        operation < REDP2P_OP_HEARTBEAT || operation > REDP2P_OP_DEREGISTER)
+        return KC_REDP2P_EINVAL;
+    uint32_t sequence = ++grant->sequence;
+    redp2p_control record = {grant->local, grant->remote, grant->publication,
+        connection, sequence, 0, sequence, operation, 0};
+    void *sealed = NULL;
+    size_t n;
+    int rc = nonce(&record.nonce);
+    if (!rc) rc = redp2p_control_seal(grant->trust, &record, data, size, &sealed, &n);
+    if (rc) return rc;
+    redp2p_index_reply *reply = malloc(sizeof(*reply));
+    if (!reply) {
+        kc_pact_free(sealed);
+        return KC_REDP2P_ENOMEM;
+    }
+    redp2p_field f[] = {bytes(1, grant->local, KC_PACT_UID_SIZE),
+        bytes(2, grant->remote, KC_PACT_UID_SIZE),
+        bytes(3, connection, strlen(connection)), bytes(4, sealed, n)};
+    rc = request_retry(target, operation, REDP2P_FLAG_CONTROL, sequence,
+        f, 4, 1, reply);
+    if (!rc) rc = command_reply(grant, &record, reply, body, length);
+    kc_pact_free(sealed);
+    free(reply);
+    return rc;
+}
+
+/**
+ * Release the local Pact relationship after its owner stops using it.
+ * @return Public status.
+ */
+int redp2p_index_grant_close(redp2p_index_grant *grant) {
+    if (!grant) return KC_REDP2P_EINVAL;
+    if (grant->remote && kc_pact_revoke(grant->trust, grant->remote))
+        return KC_REDP2P_EAUTH;
+    kc_pact_free(grant->remote);
+    memset(grant, 0, sizeof(*grant));
+    return KC_REDP2P_OK;
+}

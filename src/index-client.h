@@ -1,0 +1,81 @@
+/**
+ * index-client.h - Private HTTPS index client.
+ * Summary: Bounded exchanges and authenticated index relationships.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_INDEX_CLIENT_H
+#define REDP2P_INDEX_CLIENT_H
+
+#include "control.h"
+#include "registration.h"
+
+typedef struct {
+    char host[256];
+    char authority[264];
+    char verify_host[256];
+    uint16_t port;
+    unsigned timeout;
+    const void *ca;
+    size_t ca_size;
+} redp2p_index_target;
+
+typedef struct {
+    uint8_t status;
+    size_t size;
+    uint8_t body[REDP2P_PAYLOAD_MAX];
+} redp2p_index_reply;
+
+typedef struct {
+    kc_pact_t *trust;
+    char *remote;
+    char local[KC_PACT_UID_SIZE + 1];
+    char publication[KC_REDP2P_ID_MAX + 1];
+    char connection[KC_REDP2P_ID_MAX + 1];
+    uint32_t sequence;
+} redp2p_index_grant;
+
+/**
+ * Parse a verified HTTPS authority, borrowing the optional CA bytes.
+ * @return Public status.
+ */
+int redp2p_index_target_init(redp2p_index_target *out, const char *address,
+    const kc_redp2p_tls_options_t *tls, unsigned timeout);
+
+/**
+ * Send one request over HTTPS and return its correlated response envelope.
+ * @return Transport or protocol status; wire status is separate.
+ */
+int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
+    uint8_t flags, uint32_t correlation, const redp2p_field *fields,
+    size_t count, redp2p_index_reply *reply);
+
+/**
+ * Register and confirm a publisher or create and confirm a consumer slot.
+ * The caller owns trust and provides a zero-initialized grant. Activation
+ * requires a subsequent authenticated heartbeat or punch request.
+ * @return Public status.
+ */
+int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
+    const redp2p_registration *registration, const char *connection,
+    const char *password, redp2p_index_grant *grant);
+
+/**
+ * Send one sealed command, retrying the identical request on transport loss.
+ * The caller serializes access to the grant. Free body with kc_pact_free.
+ * @return Verified public status or local transport/authentication failure.
+ */
+int redp2p_index_command(const redp2p_index_target *target,
+    redp2p_index_grant *grant, uint8_t operation, const char *connection,
+    const void *data, size_t size, void **body, size_t *length);
+
+/**
+ * Revoke local relationship state without issuing a network request.
+ * @return Public status; a failed revocation leaves the grant for retry.
+ */
+int redp2p_index_grant_close(redp2p_index_grant *grant);
+
+#endif
