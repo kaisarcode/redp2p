@@ -59,30 +59,31 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## Index
 
-- [ ] Compose TCP and incremental HTTP per connection with optional TLS.
-- [ ] Support independent listener configuration and public HTTP/HTTPS URLs.
-- [ ] Require certificates and keys only for native TLS; verify HTTPS clients.
-- [ ] Support external TLS termination over an HTTP backend.
-- [ ] Define trusted proxy handling for source limits and observed candidates.
-- [ ] Reject credential-bearing operations on unprotected HTTP; document
+- [x] Compose TCP and incremental HTTP per connection with optional TLS.
+- [x] Support independent listener configuration and public HTTP/HTTPS URLs.
+- [x] Require certificates and keys only for native TLS; verify HTTPS clients.
+- [x] Support external TLS termination over an HTTP backend.
+- [x] Define trusted proxy handling for source limits and observed candidates.
+- [x] Reject credential-bearing operations on unprotected HTTP; document
     confidentiality and trust boundaries for native and terminated TLS.
-- [ ] Bound connection count, request size, parser resources and timeouts.
-- [ ] Implement expiring server-issued libpow challenges using public APIs.
-- [ ] Enforce backend/effort policy, operation binding and single consumption.
-- [ ] Bound challenge issuance and replay state; prune expired entries.
-- [ ] Implement registration, global password and VIP admission.
-- [ ] Enforce total and reserved seats and active-ID replacement protection.
-- [ ] Implement private control credentials and monotonic sequences.
-- [ ] Implement authenticated heartbeat, candidate updates and deregistration.
-- [ ] Implement public lookup and listing of live publishers.
-- [ ] Implement per-source and per-publisher connection rate limiting.
-- [ ] Enforce per-publisher/global pending limits and signaling byte bounds.
-- [ ] Implement scoped pending request retrieval and enrollment signaling.
-- [ ] Implement expiry, atomic mutations and cleanup of associated state.
-- [ ] Test direct HTTP, native HTTPS, external TLS termination, invalid
+- [x] Bound connection count, request size, parser resources and timeouts.
+- [x] Implement expiring server-issued libpow challenges using public APIs.
+- [x] Enforce backend/effort policy, operation binding and single consumption.
+- [x] Bound challenge issuance and replay state; prune expired entries.
+- [x] Implement registration, global password and VIP admission.
+- [x] Enforce total and reserved seats and active-ID replacement protection.
+- [x] Implement private control credentials and monotonic sequences.
+- [x] Implement authenticated heartbeat, candidate updates and deregistration.
+- [x] Implement public lookup and listing of live publishers.
+- [x] Implement per-source and per-publisher connection rate limiting.
+- [x] Enforce per-publisher/global pending limits and signaling byte bounds.
+- [x] Implement scoped pending request retrieval and enrollment signaling.
+- [x] Implement expiry, atomic mutations and cleanup of associated state.
+- [x] Test direct HTTP, native HTTPS, external TLS termination, invalid
     certificates, no insecure downgrade and spoofed forwarding headers.
-- [ ] Test malformed requests, admission, capacity, authorization, replay,
-    cross-publisher access, rate limits and expiry in both transport modes.
+- [x] Test malformed requests, admission, capacity, authorization, replay,
+    cross-publisher access, rate limits and expiry; native TLS, HTTP and
+    externally terminated HTTPS are exercised by the named cases below.
 
 ## Publication and connection lifecycle
 
@@ -131,14 +132,15 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## CLI
 
-- [ ] Implement idx command with HTTP/HTTPS listener and index policy options;
+- [x] Implement idx command with HTTP/HTTPS listener and index policy options;
     require TLS identity only for native HTTPS.
 - [ ] Implement pub and con commands using the public library only.
 - [ ] Implement local TCP/UDP endpoint composition and independent concurrent
     connections using libnetl's directional TCP API.
-- [ ] Implement help, version, argument validation and meaningful exit status.
-- [ ] Test separate idx/pub/con processes, multiple consumers and actual
-    TCP/UDP service traffic through local endpoints.
+- [x] Implement help, version, argument validation and meaningful exit status.
+- [x] Test a separate idx process and HTTP request against its bound port.
+- [ ] Test separate pub/con processes, multiple consumers and actual TCP/UDP
+    service traffic through local endpoints.
 
 ## Integration and delivery
 
@@ -146,11 +148,12 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
 - [ ] Run local native end-to-end tests over HTTP, native HTTPS and externally
     terminated HTTPS, with isolated STUN and Pact state.
-- [ ] Verify self-contained static archive, shared library and CLI dependencies.
-- [ ] Run KCS and resolve introduced violations.
-- [ ] Build and test applicable platform targets; record actual results.
-- [ ] Update README, protocol and build docs to describe implemented behavior.
-- [ ] Review the trust model and confirm no unsupported guarantees are claimed.
+- [x] Verify self-contained static archive, shared library and CLI dependencies.
+- [x] Run KCS and resolve introduced violations.
+- [x] Build and test applicable platform targets; record actual results.
+- [x] Update README, protocol and build docs to describe implemented behavior.
+- [x] Review the trust model and confirm no unsupported guarantees are claimed
+    for the implemented index.
 - [ ] Remove obsolete rewrite-status documentation only after acceptance.
 - [ ] Record unresolved limitations and complete the implementation review.
 
@@ -329,3 +332,28 @@ No listener, signaling operation or peer connection was added.
 Tests: 7 run, 0 failed in both native and Wine runs. All 21 Kaiman-style
 packages were regenerated and inspected for one `redp2p/` root and the
 expected artifacts.
+
+### Index checkpoint
+
+Implemented `src/listener.c`, `src/control.c` and `src/index.c` on top of the
+existing bounded codec. The index supports one-request HTTP/HTTPS connections,
+optional native TLS, explicit trusted termination, Pact invitation and bind
+proof, Pact-sealed control records with authenticated status and nonce,
+single-use proof of work, admission policy with VIP seats, atomic capacity
+checks, expiring leases, lookup/list, heartbeat, punch, scoped signaling,
+deregistration and bounded replay/idempotency state. The standalone `idx`
+command uses only the public API and exposes all index policy options.
+
+Named artifact tests now cover the exact codec, registration validation,
+framing, spoofed forwarding headers, certificate verification and failure,
+native HTTPS, terminated HTTPS, admission and replay, activation,
+rendezvous isolation and cancellation, bounded challenge issuance, malformed
+control input, lease expiry, atomic concurrent registration, the independent
+CLI process and Pact store cleanup. Publisher/consumer runtimes, STUN mapping,
+peer transports and `pub`/`con` commands remain explicitly open; no result
+below claims them.
+
+`kcs .`, `make all`, `make test` and `make test wine` passed with 16 named
+cases, 0 failed in both native and Wine runs. `make test wasm` is not
+applicable because this project publishes no WASM target. `make dist all`
+regenerated 21 Kaiman-style ZIPs for inspection.

@@ -179,7 +179,6 @@ int redp2p_protocol_encode(uint8_t *out, size_t capacity,
 int redp2p_protocol_decode(redp2p_message *out, const uint8_t *wire,
     size_t size) {
     uint32_t declared;
-    size_t total;
     if (!out || !wire) return KC_REDP2P_EINVAL;
     memset(out, 0, sizeof(*out));
     if (size < REDP2P_HEADER_SIZE) return KC_REDP2P_EPROTO;
@@ -189,10 +188,7 @@ int redp2p_protocol_decode(redp2p_message *out, const uint8_t *wire,
         !valid_flags(wire[2], wire[3])) return KC_REDP2P_EPROTO;
     declared = read_u32(wire + 8);
     if (declared > REDP2P_PAYLOAD_MAX) return KC_REDP2P_EPROTO;
-    if ((size_t)declared > SIZE_MAX - REDP2P_HEADER_SIZE)
-        return KC_REDP2P_EPROTO;
-    total = REDP2P_HEADER_SIZE + (size_t)declared;
-    if (size != total) return KC_REDP2P_EPROTO;
+    if (declared != size - REDP2P_HEADER_SIZE) return KC_REDP2P_EPROTO;
     out->version = wire[0];
     out->operation = wire[1];
     out->flags = wire[2];
@@ -264,6 +260,9 @@ int redp2p_payload_encode(uint8_t *out, size_t capacity,
     if (count > REDP2P_FIELD_MAX_COUNT) return KC_REDP2P_EFULL;
     for (size_t i = 0; i < count; ++i) {
         size_t used;
+        size_t remaining = REDP2P_PAYLOAD_MAX - pos;
+        if (remaining < 4u || fields[i].size > remaining - 4u)
+            return KC_REDP2P_ETOOBIG;
         int status = redp2p_field_encode(out + pos, capacity - pos, &fields[i],
             &used);
         if (status) return status;
@@ -285,6 +284,7 @@ int redp2p_payload_decode(redp2p_field *out, size_t capacity,
     if (!count) return KC_REDP2P_EINVAL;
     *count = 0;
     if (!out || (size && !payload)) return KC_REDP2P_EINVAL;
+    if (size > REDP2P_PAYLOAD_MAX) return KC_REDP2P_EPROTO;
     limit = capacity < REDP2P_FIELD_MAX_COUNT ? capacity :
         REDP2P_FIELD_MAX_COUNT;
     while (pos < size) {

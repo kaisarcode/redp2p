@@ -7,9 +7,192 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "libredp2p.h"
+#include <limits.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
+static volatile sig_atomic_t stopped;
+static atomic_int listener_error;
+
+/**
+ * Report a terminal listener or credential store error to the main loop.
+ * @return void.
+ */
+static void runtime_error(int status, void *unused) {
+    (void)unused;
+    atomic_store(&listener_error, status);
+}
+
+/**
+ * Request orderly shutdown from an operating-system signal.
+ * @return void.
+ */
+static void stop(int sig) {
+    (void)sig;
+    stopped = 1;
+}
+
+/**
+ * Parse unsigned decimal without accepting signs, suffixes or overflow.
+ * @return Nonzero for a valid value within the supplied maximum.
+ */
+static int numeric(const char *s, size_t maximum, size_t *out) {
+    size_t n = 0;
+    if (!*s) return 0;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9') return 0;
+        unsigned digit = (unsigned)(*s - '0');
+        if (digit > maximum || n > (maximum - digit) / 10) return 0;
+        n = 10 * n + digit;
+    }
+    *out = n;
+    return 1;
+}
+
+/**
+ * Read a bounded TLS identity file with a trailing PEM terminator.
+ * @return Owned bytes or NULL.
+ */
+static void *identity_file(const char *path, size_t *size) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    long length = -1;
+    if (!fseek(fp, 0, SEEK_END)) length = ftell(fp);
+    void *data = NULL;
+    if (length > 0 && length <= 1024 * 1024 && !fseek(fp, 0, SEEK_SET)) {
+        data = calloc((size_t)length + 1, 1);
+        if (data && fread(data, 1, (size_t)length, fp) != (size_t)length) {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(fp);
+    if (data) *size = (size_t)length;
+    return data;
+}
+
+/**
+ * Print the standalone index command's supported arguments.
+ * @return void.
+ */
+static void idx_help(void) {
+    puts("Usage: redp2p idx [options]");
+    puts("  --listen-host HOST  --listen-port PORT  --public-url URL");
+    puts("  --cert FILE  --key FILE  --trusted-proxy IP (repeatable)");
+    puts("  --password PASS  --vip ID:PASS (repeatable)  --reserved-seats N");
+    puts("  --max-publications N  --max-pending N  --max-request-bytes N");
+    puts("  --lease-ms N  --pow-effort N  --pow-backend auto|sha256|hashwx");
+}
+
+/**
+ * Run the standalone index using only its public library operations.
+ * @return Zero for orderly shutdown, one for runtime and two for usage errors.
+ */
+static int run_index(int argc, char **argv) {
+    kc_redp2p_index_options_t options = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    const char *cert = NULL, *key = NULL;
+    kc_redp2p_vip_t *vips = calloc((size_t)argc, sizeof(*vips));
+    const char **proxies = calloc((size_t)argc, sizeof(*proxies));
+    int result = 2;
+    uint16_t port = 0;
+    if (!vips || !proxies) {
+        result = 1;
+        goto done;
+    }
+    options.vips = vips;
+    options.trusted_proxies = proxies;
+    options.error = runtime_error;
+    for (int i = 2; i < argc; ++i) {
+        const char *name = argv[i];
+        if (!strcmp(name, "--help") || !strcmp(name, "-h")) {
+            idx_help();
+            result = 0;
+            goto done;
+        }
+        if (++i >= argc) goto done;
+        char *value = argv[i];
+        size_t n;
+        if (!strcmp(name, "--listen-host")) options.listen_host = value;
+        else if (!strcmp(name, "--public-url")) options.public_url = value;
+        else if (!strcmp(name, "--password")) options.password = value;
+        else if (!strcmp(name, "--pow-backend")) options.pow_backend = value;
+        else if (!strcmp(name, "--cert")) cert = value;
+        else if (!strcmp(name, "--key")) key = value;
+        else if (!strcmp(name, "--trusted-proxy"))
+            proxies[options.trusted_proxy_count++] = value;
+        else if (!strcmp(name, "--vip")) {
+            char *separator = strchr(value, ':');
+            if (!separator || separator == value || !separator[1]) goto done;
+            *separator = 0;
+            vips[options.vip_count++] = (kc_redp2p_vip_t){value, separator + 1};
+        } else if (!numeric(value, UINT_MAX, &n)) goto done;
+        else if (!strcmp(name, "--listen-port") && n <= UINT16_MAX)
+            options.listen_port = (uint16_t)n;
+        else if (!strcmp(name, "--reserved-seats")) options.reserved_seats = n;
+        else if (!strcmp(name, "--max-publications")) options.max_publications = n;
+        else if (!strcmp(name, "--max-pending")) options.max_pending = n;
+        else if (!strcmp(name, "--max-request-bytes")) options.max_request_bytes = n;
+        else if (!strcmp(name, "--lease-ms")) options.lease_ms = (unsigned)n;
+        else if (!strcmp(name, "--pow-effort")) options.pow_effort = (unsigned)n;
+        else goto done;
+    }
+    if (!!cert != !!key) goto done;
+    result = 1;
+    if (cert) {
+        tls.certificate = identity_file(cert, &tls.certificate_size);
+        tls.private_key = identity_file(key, &tls.private_key_size);
+        if (!tls.certificate || !tls.private_key) {
+            fputs("redp2p idx: cannot read TLS identity\n", stderr);
+            goto done;
+        }
+        options.tls = &tls;
+    }
+    signal(SIGINT, stop);
+    signal(SIGTERM, stop);
+    int rc = kc_redp2p_index_open(&idx, &options);
+    if (!rc) rc = kc_redp2p_index_port(idx, &port);
+    if (rc) {
+        fprintf(stderr, "redp2p idx: %s\n", kc_redp2p_strerror(rc));
+        goto done;
+    }
+    printf("port=%u\n", (unsigned)port);
+    fflush(stdout);
+    while (!stopped && !atomic_load(&listener_error)) {
+#ifdef _WIN32
+        Sleep(100);
+#else
+        struct timespec delay = {0, 100000000};
+        nanosleep(&delay, NULL);
+#endif
+    }
+    rc = atomic_load(&listener_error);
+    if (rc) fprintf(stderr, "redp2p idx: %s\n", kc_redp2p_strerror(rc));
+    result = rc != 0;
+done:
+    if (result == 2) fputs("redp2p idx: invalid options; see idx --help\n", stderr);
+    kc_redp2p_index_close(idx);
+    free((void *)tls.certificate);
+    volatile unsigned char *p = (volatile unsigned char *)tls.private_key;
+    for (size_t i = 0; i < tls.private_key_size; ++i) p[i] = 0;
+    free((void *)tls.private_key);
+    free(proxies);
+    free(vips);
+    return result;
+}
 
 /**
  * Print CLI metadata or diagnose an unavailable operation.
@@ -21,10 +204,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
-        puts("Usage: redp2p --help | --version");
-        puts("Index, publisher and consumer commands are under development.");
+        puts("Usage: redp2p idx [options] | --help | --version");
         return 0;
     }
+    if (argc >= 2 && !strcmp(argv[1], "idx")) return run_index(argc, argv);
     fputs("redp2p: unsupported command; see --help\n", stderr);
     return 2;
 }

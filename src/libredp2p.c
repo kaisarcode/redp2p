@@ -8,6 +8,15 @@
  */
 
 #include "libredp2p.h"
+#include <stdlib.h>
+
+/**
+ * Release caller-owned index listings.
+ * @return void.
+ */
+void kc_redp2p_free(void *ptr) {
+    free(ptr);
+}
 
 /**
  * Read the build version.

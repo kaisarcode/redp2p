@@ -7,9 +7,33 @@ A publisher remains available to multiple independent consumers.
 
 ## Development status
 
-The reconstruction builds a library and CLI. The CLI currently provides
-help and version reporting. Network roles are under development.
-See [implementation progress](TASKS.md) for tested behavior.
+The index is implemented in the public library and the standalone
+`redp2p idx` command. It supports HTTP public discovery, native HTTPS,
+externally terminated HTTPS through explicitly trusted proxies, admission
+policy, proof of work, Pact-authenticated control, rendezvous, leases and
+cleanup. Publisher and consumer runtimes and direct peer transports are not
+implemented yet. See [implementation progress](TASKS.md) for tested behavior.
+
+## Index command
+
+```
+redp2p idx [options]
+```
+
+Options are `--listen-host HOST`, `--listen-port PORT`, `--public-url URL`,
+`--cert FILE`, `--key FILE`, `--trusted-proxy IP` (repeatable), `--password PASS`,
+`--vip ID:PASS` (repeatable), `--reserved-seats N`, `--max-publications N`,
+`--max-pending N`, `--max-request-bytes N`, `--lease-ms N`, `--pow-effort N`
+and `--pow-backend auto|sha256|hashwx`. A certificate and key enable native
+HTTPS; without them the listener is HTTP. The command prints `port=N` when
+ready, waits for `SIGINT` or `SIGTERM`, and exits nonzero on an asynchronous
+listener or credential-store failure.
+
+Plain HTTP serves only challenge, lookup and list. Credential-bearing
+operations require verified native TLS or an explicitly trusted HTTPS
+terminator that forwards `X-Forwarded-Proto: https`. The proxy-to-index hop
+must be protected by the deployment; forwarded client addresses are accepted
+only from configured trusted proxies.
 
 ## Documentation
 

@@ -264,6 +264,7 @@ typedef struct {
  * A NULL password disables the global admission password. Zero sizes, counts
  * and durations select library defaults; zero pow_effort disables challenges.
  * Only listed trusted proxies may supply forwarded client addresses.
+ * pow_backend selects auto, sha256 (default) or hashwx when available.
  */
 typedef struct {
     const char *listen_host;
@@ -283,6 +284,7 @@ typedef struct {
     const kc_redp2p_tls_options_t *tls;
     kc_redp2p_error_fn error;
     void *userdata;
+    const char *pow_backend;
 } kc_redp2p_index_options_t;
 
 /**
@@ -397,7 +399,7 @@ KC_REDP2P_API int kc_redp2p_index_list(
 
 /**
  * Stop one index and release its resources. NULL is a safe no-op. After the
- * call returns the handle is invalid; calls that began earlier may complete.
+ * call returns the handle is invalid. Synchronize close with public calls.
  * @param index Index handle, or NULL.
  * @return void.
  */

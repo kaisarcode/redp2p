@@ -5,8 +5,9 @@ and records which parts are implemented. Use the native behavior and security
 contracts of the
 [previous implementation](https://github.com/kaisarcode/libredp2p-bkp) as the
 behavioral reference. The public API is defined in `src/libredp2p.h`. The
-private binary envelope and bounded field codec in `src/protocol.c` are
-implemented; index operations, signaling and peer connections are not.
+private binary envelope, bounded field codec, HTTP/TLS transport, index
+operations and authenticated rendezvous are implemented. Publisher and
+consumer runtimes and direct peer connections remain future work.
 
 ## Topology
 
@@ -245,6 +246,52 @@ defined by the public libpow API, not a difficulty-bit count; zero disables
 challenges and no conversion is performed. HTTP status carries the
 transport-level outcome; the body status field carries the public REDP2P
 status.
+
+### Implemented index behavior
+
+The index listener accepts one bounded HTTP/1.1 request per TCP connection,
+rejects conflicting, chunked, oversized and truncated framing, and closes the
+connection after the response. Native TLS is inserted between libnetl and
+libhttp only when a certificate and private key are configured. A listener with
+an `https://` public URL and no native TLS terminates externally forwarded
+HTTPS: `X-Forwarded-Proto: https` is required for protected operations and
+`X-Forwarded-For` is used only when the socket peer is a configured trusted
+proxy. A native TLS peer remains protected even when its address is also a
+configured proxy and it sends no forwarded headers. Everything else uses the
+socket peer address for source accounting and is unprotected unless it is a
+verified native TLS session.
+
+The implemented request fields are:
+
+| Operation | Request fields | Reply |
+| --- | --- | --- |
+| challenge | 1 operation ID, 2 registration intent | One opaque challenge entity. |
+| register | 1 intent, 2 password, 3 challenge entity, 4 proof | Remote Pact UID and one-use invitation. |
+| register confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
+| punch_req | 1 publication ID, 2 connection ID | Remote Pact UID and one-use invitation. |
+| punch_req confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
+| lookup | 1 publication ID | One live registration intent. |
+| list | none | Length-prefixed live publication IDs. |
+| control (heartbeat, punch_poll, signaling, deregister) | 1 sender UID, 2 recipient UID, 3 publication/connection ID, 4 sealed control record | One sealed control record. |
+
+The bind proof is an authenticated control record with field id `8`, payload
+`bind`, request sequence and operation context. It is consumed before a grant
+becomes locally bound. A control record carries the request sequence, a fresh
+random nonce, both UIDs, publication and connection identifiers, operation,
+direction and payload length. Exact retries return the cached sealed response;
+a stale sequence, repeated nonce or altered context is rejected.
+
+Signaling uses a one-byte record prefix followed by the opaque message: type
+`1` posts into the target's mailbox, type `2` takes one message, and type `3`
+closes the scoped connection. Each participant has one bounded mailbox per
+connection, so neither side can read or replace the other's pending record.
+
+Native defaults are a 120-second lease, 30-second pending and replay lifetime,
+60-second challenge lifetime, at most eight outstanding challenges per source
+and 256 globally, four pending results per poll, 32 consumers per publisher,
+4096 pending requests globally, and a 64-entry, 65536-byte replay cache with
+4096 bytes per response. Plain HTTP rejects credential-bearing operations with
+`KC_REDP2P_EAUTH` before modifying state.
 
 ### Admission, credentials and replay protection
 

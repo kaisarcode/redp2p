@@ -11,6 +11,7 @@ DIST_DIR := dist
 WINE ?= wine
 WINE_X86_64_CC ?= x86_64-w64-mingw32-gcc
 WINE_BIN_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64" 2>/dev/null)
+WINE_CLI_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64/redp2p.exe" 2>/dev/null)
 WINE_GCC_LIB_PATH ?= $(shell winepath -w "$(dir $(shell $(WINE_X86_64_CC) -print-file-name=libgcc_s_seh-1.dll))" 2>/dev/null)
 KC_VERSION := $(shell sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' manifest.json)
 ifeq ($(strip $(KC_VERSION)),)
@@ -62,8 +63,8 @@ ANDROID_TARGETS := android/aarch64 android/armv7
 SUPPORTED_TARGETS := $(LINUX_TARGETS) $(WINDOWS_TARGETS) \
     $(MACOS_TARGETS) $(IOS_TARGETS) $(ANDROID_TARGETS)
 DARWIN_SYSTEM_LIBS := -Wl,-framework,Security -Wl,-framework,CoreFoundation -lm
-DIST_ENTRY = $(if $(filter windows/%,$(1)),redp2p.exe,\
-    $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p))
+DIST_ENTRY = $(strip $(if $(filter windows/%,$(1)),redp2p.exe,\
+    $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p)))
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
 .PHONY: all test wine test-wine clean dist build-target check-deps kclibs \
@@ -339,7 +340,8 @@ test: $(BUILD_DIR)/test/redp2p-test
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
 		$(MAKE) -s --no-print-directory test-wine; \
 	else \
-		"$(BUILD_DIR)/test/redp2p-test"; \
+		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
+			"$(BUILD_DIR)/test/redp2p-test"; \
 	fi
 
 wine:
@@ -360,7 +362,8 @@ test-wine:
 		test -f "$$file" || \
 			{ echo "Missing Windows artifact: $$file; run make $(WINE_TARGET) first" >&2; exit 1; }; \
 	done; \
-	if [ -z '$(WINE_BIN_PATH)' ] || [ -z '$(WINE_GCC_LIB_PATH)' ]; then \
+	if [ -z '$(WINE_BIN_PATH)' ] || [ -z '$(WINE_CLI_PATH)' ] || \
+		[ -z '$(WINE_GCC_LIB_PATH)' ]; then \
 		echo "Missing winepath or MinGW runtime for $(WINE)" >&2; exit 1; \
 	fi; \
 	mkdir -p "$(BUILD_DIR)/test-wine"; \
@@ -372,7 +375,7 @@ test-wine:
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -lm; \
 	mv -f "$$tmp" "$$out"; \
 	WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all \
-		"$(WINE)" "$$out"
+		REDP2P_CLI='$(WINE_CLI_PATH)' "$(WINE)" "$$out"
 
 clean:
 	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"

@@ -91,7 +91,7 @@ the handle on return.
 
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
-effort, trusted proxies and optional TLS. `kc_redp2p_index_port` exposes the
+effort and backend, trusted proxies and optional TLS. `kc_redp2p_index_port` exposes the
 effective listener port when zero requests an ephemeral port. Publisher and
 consumer options cover the index URL, publication ID, transport, admission
 password, STUN endpoint, local bind address, queue limits, connect timeout,

@@ -1,0 +1,1013 @@
+/**
+ * index.c - Index admission, leases and rendezvous.
+ * Summary: Own bounded grants and serialize authorization with state changes.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "listener.h"
+#include "control.h"
+#include "registration.h"
+#include "libpow.h"
+#include <stdlib.h>
+#include <stdatomic.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#endif
+
+#define CACHE_LIMIT 65536u
+#define RESPONSE_LIMIT 4096u
+#define SIGNAL_LIMIT 2048u
+#define PENDING_MS 30000u
+#define CHALLENGE_MS 60000u
+#define PASSWORD_LIMIT 255u
+
+typedef struct {
+    char id[KC_REDP2P_ID_MAX + 1];
+    char pass[PASSWORD_LIMIT + 1];
+} reservation;
+
+typedef struct {
+    unsigned credit;
+    uint64_t updated;
+} bucket;
+
+typedef struct {
+    char host[48];
+    bucket rate;
+} source_rate;
+
+typedef struct {
+    void *bytes;
+    size_t size;
+} buffer;
+
+typedef struct grant {
+    struct grant *next;
+    struct grant *owner;
+    redp2p_registration registration;
+    char connection[KC_REDP2P_ID_MAX + 1];
+    char remote[KC_PACT_UID_SIZE + 1];
+    char local[KC_PACT_UID_SIZE + 1];
+    uint64_t deadline;
+    uint64_t sequence;
+    int active;
+    int delivered;
+    int vip;
+    bucket rate;
+    buffer mail[2];
+} grant;
+
+typedef struct {
+    char host[48];
+    uint8_t context[REDP2P_INTENT_MAX];
+    size_t length;
+    buffer entity;
+    uint64_t deadline;
+} challenge;
+
+typedef struct {
+    char remote[KC_PACT_UID_SIZE + 1];
+    uint64_t expires;
+    uint64_t nonce;
+    uint32_t correlation;
+    uint8_t operation;
+    uint8_t status;
+    buffer request;
+    buffer response;
+} cached;
+
+struct kc_redp2p_index {
+    redp2p_listener *listener;
+    uint16_t port;
+    kc_pact_t *trust;
+    grant *grants;
+    challenge challenges[256];
+    source_rate sources[4096];
+    cached cache[64];
+    size_t cache_next;
+    size_t cache_bytes;
+    size_t publications;
+    size_t pending;
+    size_t max_publications;
+    size_t max_pending;
+    size_t reserved;
+    unsigned lease;
+    unsigned effort;
+    kc_pow_backend_t backend;
+    char password[PASSWORD_LIMIT + 1];
+    reservation *vips;
+    size_t vip_count;
+    atomic_int stopping;
+    atomic_int error_status;
+    kc_redp2p_error_fn error;
+    void *userdata;
+    int self_close;
+#ifdef _WIN32
+    CRITICAL_SECTION mutex;
+    HANDLE worker;
+    DWORD worker_id;
+#else
+    pthread_mutex_t mutex;
+    pthread_t worker;
+#endif
+};
+
+/**
+ * Read monotonic time for expiring grants and refill budgets.
+ * @return Milliseconds on the monotonic clock.
+ */
+static uint64_t now_ms(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (unsigned long)ts.tv_nsec / 1000000;
+#endif
+}
+
+/**
+ * Serialize a registry snapshot or state transition.
+ * @return void.
+ */
+static void lock(kc_redp2p_index_t *index) {
+#ifdef _WIN32
+    EnterCriticalSection(&index->mutex);
+#else
+    pthread_mutex_lock(&index->mutex);
+#endif
+}
+
+/**
+ * Release the registry before transport I/O or an application callback.
+ * @return void.
+ */
+static void unlock(kc_redp2p_index_t *index) {
+#ifdef _WIN32
+    LeaveCriticalSection(&index->mutex);
+#else
+    pthread_mutex_unlock(&index->mutex);
+#endif
+}
+
+/**
+ * Wipe copied admission credentials before release.
+ * @return void.
+ */
+static void erase(void *ptr, size_t size) {
+    volatile unsigned char *p = ptr;
+    while (size--) *p++ = 0;
+}
+
+/**
+ * Compare bounded fields without a secret-dependent early exit.
+ * @return Nonzero for equal bytes.
+ */
+static int password_matches(const char *password, const redp2p_field *f) {
+    size_t length = strlen(password);
+    unsigned diff = (unsigned)(length ^ f->size);
+    if (f->size > PASSWORD_LIMIT) return 0;
+    for (size_t i = 0; i < f->size; ++i)
+        diff |= (uint8_t)password[i] ^ f->value[i];
+    return diff == 0;
+}
+
+/**
+ * Validate an alphanumeric identifier from a bounded field.
+ * @return Nonzero for a valid ID.
+ */
+static int identifier(const uint8_t *p, size_t n) {
+    if (!n || n > KC_REDP2P_ID_MAX) return 0;
+    for (size_t i = 0; i < n; ++i)
+        if (!(p[i] >= '0' && p[i] <= '9') && !(p[i] >= 'A' && p[i] <= 'Z') &&
+            !(p[i] >= 'a' && p[i] <= 'z')) return 0;
+    return 1;
+}
+
+/**
+ * Compare one nonterminated field with a stored string.
+ * @return Nonzero for an exact match.
+ */
+static int matches(const redp2p_field *f, const char *s) {
+    return f->size == strlen(s) && (!f->size || !memcmp(s, f->value, f->size));
+}
+
+/**
+ * Require sequential opaque field IDs starting at first.
+ * @return Nonzero for a canonical field sequence.
+ */
+static int layout(const redp2p_field *fields, size_t n, unsigned first) {
+    for (size_t i = 0; i < n; ++i) {
+        if (fields[i].id != first + i || fields[i].type != REDP2P_FIELD_BYTES)
+            return 0;
+    }
+    return 1;
+}
+
+/**
+ * Dispose of one cached request and response.
+ * @return void.
+ */
+static void evict(kc_redp2p_index_t *idx, cached *item) {
+    idx->cache_bytes -= item->request.size + item->response.size;
+    free(item->request.bytes);
+    free(item->response.bytes);
+    memset(item, 0, sizeof(*item));
+}
+
+/**
+ * Remove a grant and its cached responses, retaining revocation failures.
+ * @return Nonzero when the record was removed.
+ */
+static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
+    grant *g = *link;
+    g->active = 0;
+    g->deadline = 0;
+    if (g->remote[0] && kc_pact_revoke(idx->trust, g->remote)) {
+        atomic_store(&idx->error_status, KC_REDP2P_EAUTH);
+        return 0;
+    }
+    for (size_t i = 0; i < 64; ++i)
+        if (!strcmp(g->remote, idx->cache[i].remote)) evict(idx, &idx->cache[i]);
+    if (g->connection[0]) --idx->pending;
+    else --idx->publications;
+    *link = g->next;
+    free(g->mail[0].bytes);
+    free(g->mail[1].bytes);
+    free(g);
+    return 1;
+}
+
+/**
+ * Retire expired publications together with all grants for their sessions.
+ * @return void.
+ */
+static void prune(kc_redp2p_index_t *idx, uint64_t now) {
+    for (grant *g = idx->grants; g; g = g->next)
+        if (g->owner && g->owner->deadline <= now) {
+            g->deadline = 0;
+            g->owner = NULL;
+        }
+    grant **link = &idx->grants;
+    while (*link) {
+        if ((*link)->deadline <= now && remove_grant(idx, link)) continue;
+        link = &(*link)->next;
+    }
+    for (size_t i = 0; i < 256; ++i) {
+        challenge *c = &idx->challenges[i];
+        if (c->entity.bytes && c->deadline <= now) {
+            kc_pow_free(c->entity.bytes);
+            memset(c, 0, sizeof(*c));
+        }
+    }
+    for (size_t i = 0; i < 64; ++i)
+        if (idx->cache[i].expires && idx->cache[i].expires <= now)
+            evict(idx, &idx->cache[i]);
+}
+
+/**
+ * Find an active or enrolling publisher/consumer by its bounded identity.
+ * @return Matching grant or NULL.
+ */
+static grant *find_grant(kc_redp2p_index_t *idx, const char *id,
+    const char *conn) {
+    for (grant *g = idx->grants; g; g = g->next) {
+        if (!strcmp(g->registration.id, id) && !strcmp(g->connection, conn))
+            return g;
+    }
+    return NULL;
+}
+
+/**
+ * Issue one source-limited challenge bound to register and its exact intent.
+ * @return Public status.
+ */
+static int issue(kc_redp2p_index_t *idx, const char *source,
+    const redp2p_field *f, size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    redp2p_registration r;
+    challenge *available = NULL;
+    size_t issued = 0;
+    if (n != 2 || !layout(f, n, 1) || f[0].size != 1 ||
+        f[0].value[0] != REDP2P_OP_REGISTER ||
+        redp2p_registration_decode(&r, f[1].value, f[1].size)) return KC_REDP2P_EPROTO;
+    if (!idx->effort) return KC_REDP2P_OK;
+    for (size_t i = 0; i < 256; ++i) {
+        challenge *c = &idx->challenges[i];
+        if (!c->entity.bytes) available = c;
+        else if (!strcmp(c->host, source)) ++issued;
+    }
+    if (!available || issued >= 8) return KC_REDP2P_EFULL;
+    buffer entity = {0};
+    if (kc_pow_challenge_with_backend(idx->backend, idx->effort,
+        &entity.bytes, &entity.size)) return KC_REDP2P_ENET;
+    redp2p_field field = {1, REDP2P_FIELD_BYTES, entity.bytes, entity.size};
+    int rc = redp2p_payload_encode(reply, cap, &field, 1, size);
+    if (rc) {
+        kc_pow_free(entity.bytes);
+        return rc;
+    }
+    available->entity = entity;
+    available->deadline = now_ms() + CHALLENGE_MS;
+    strcpy(available->host, source);
+    memcpy(available->context, f[1].value, f[1].size);
+    available->length = f[1].size;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Verify the solution against the issued challenge and consume exactly once.
+ * @return Public status.
+ */
+static int consume(kc_redp2p_index_t *idx, const char *source,
+    const redp2p_field *intent, const redp2p_field *proof) {
+    if (!idx->effort) return (proof[0].size || proof[1].size) ?
+        KC_REDP2P_EAUTH : KC_REDP2P_OK;
+    size_t expected;
+    if (kc_pow_size(proof[1].value, proof[1].size, &expected) ||
+        expected != proof[1].size) return KC_REDP2P_EAUTH;
+    for (size_t i = 0; i < 256; ++i) {
+        challenge *c = &idx->challenges[i];
+        if (!c->entity.bytes || strcmp(c->host, source) ||
+            c->entity.size != proof[0].size || c->length != intent->size ||
+            memcmp(c->context, intent->value, c->length) ||
+            memcmp(c->entity.bytes, proof[0].value, c->entity.size)) continue;
+        if (kc_pow_verify(c->entity.bytes, c->entity.size, proof[1].value,
+            proof[1].size)) break;
+        kc_pow_free(c->entity.bytes);
+        memset(c, 0, sizeof(*c));
+        return KC_REDP2P_OK;
+    }
+    return KC_REDP2P_EAUTH;
+}
+
+/**
+ * Compute available rate credit using monotonic time.
+ * @return Credit in thousandths of a token.
+ */
+static unsigned credit(bucket b, uint64_t now, unsigned max, unsigned rate) {
+    if (!b.updated || now - b.updated >= (max - b.credit + rate - 1) / rate)
+        return max;
+    return b.credit + (unsigned)(now - b.updated) * rate;
+}
+
+/**
+ * Debit source and publication buckets together.
+ * @return Public status.
+ */
+static int admit_source(kc_redp2p_index_t *idx, const char *host, grant *pub) {
+    uint64_t now = now_ms();
+    source_rate *source = NULL;
+    for (size_t i = 0; i < 4096; ++i) {
+        source_rate *s = &idx->sources[i];
+        if (!strcmp(s->host, host)) {
+            source = s;
+            break;
+        }
+        if (!source && (!s->host[0] || now - s->rate.updated >= 120000))
+            source = s;
+    }
+    if (!source) return KC_REDP2P_EFULL;
+    unsigned a = credit(source->rate, now, 20000, 5);
+    unsigned b = credit(pub->rate, now, 40000, 10);
+    if (a < 1000 || b < 1000) return KC_REDP2P_EBUSY;
+    strcpy(source->host, host);
+    source->rate = (bucket){a - 1000, now};
+    pub->rate = (bucket){b - 1000, now};
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Allocate an expiring grant and deliver its invitation on a protected path.
+ * @return Public status.
+ */
+static int invite(kc_redp2p_index_t *idx, grant *g, uint8_t *reply,
+    size_t cap, size_t *size) {
+    char *remote = NULL, *code = NULL;
+    if (kc_pact_invite(idx->trust, &remote, &code)) {
+        free(g);
+        return KC_REDP2P_EAUTH;
+    }
+    memcpy(g->remote, remote, sizeof(g->remote));
+    redp2p_field fields[] = {
+        {1, REDP2P_FIELD_BYTES, (uint8_t *)remote, strlen(remote)},
+        {2, REDP2P_FIELD_BYTES, (uint8_t *)code, strlen(code)}
+    };
+    int rc = redp2p_payload_encode(reply, cap, fields, 2, size);
+    g->deadline = now_ms() + PENDING_MS;
+    g->next = idx->grants;
+    idx->grants = g;
+    if (g->connection[0]) ++idx->pending;
+    else ++idx->publications;
+    if (rc) remove_grant(idx, &idx->grants);
+    kc_pact_free(remote);
+    kc_pact_free(code);
+    return rc;
+}
+
+/**
+ * Reserve one publisher seat after verifying credential, challenge and ID.
+ * @return Public status.
+ */
+static int register_intent(kc_redp2p_index_t *idx, const char *source,
+    const redp2p_field *f, size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    redp2p_registration intent;
+    const char *password = idx->password;
+    int vip = 0;
+    size_t ordinary = 0;
+    if (n != 4 || !layout(f, n, 1) ||
+        redp2p_registration_decode(&intent, f[0].value, f[0].size))
+        return KC_REDP2P_EPROTO;
+    for (size_t i = 0; i < idx->vip_count; ++i) {
+        if (!strcmp(idx->vips[i].id, intent.id)) {
+            password = idx->vips[i].pass;
+            vip = 1;
+            break;
+        }
+    }
+    if (!password_matches(password, &f[1])) return KC_REDP2P_EAUTH;
+    int rc = consume(idx, source, f, f + 2);
+    if (rc) return rc;
+    if (find_grant(idx, intent.id, "")) return KC_REDP2P_EEXIST;
+    for (grant *g = idx->grants; g; g = g->next)
+        if (!g->connection[0] && !g->vip) ++ordinary;
+    if (idx->publications >= idx->max_publications || (!vip &&
+        ordinary >= idx->max_publications - idx->reserved)) return KC_REDP2P_EFULL;
+    grant *g = calloc(1, sizeof(*g));
+    if (!g) return KC_REDP2P_ENOMEM;
+    g->vip = vip;
+    g->registration = intent;
+    return invite(idx, g, reply, cap, size);
+}
+
+/**
+ * Reserve an independent consumer slot and issue its private credential.
+ * @return Public status.
+ */
+static int punch(kc_redp2p_index_t *idx, const char *source,
+    const redp2p_field *f, size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    char id[KC_REDP2P_ID_MAX + 1] = {0}, conn[KC_REDP2P_ID_MAX + 1] = {0};
+    if (n != 2 || !layout(f, n, 1) || !identifier(f[0].value, f[0].size) ||
+        !identifier(f[1].value, f[1].size) || f[1].size < 32)
+        return KC_REDP2P_EPROTO;
+    memcpy(id, f[0].value, f[0].size);
+    memcpy(conn, f[1].value, f[1].size);
+    grant *pub = find_grant(idx, id, "");
+    if (!pub || !pub->active) return KC_REDP2P_NOT_FOUND;
+    int rc = admit_source(idx, source, pub);
+    if (rc) return rc;
+    if (find_grant(idx, id, conn)) return KC_REDP2P_EEXIST;
+    size_t count = 0;
+    for (grant *g = idx->grants; g; g = g->next)
+        if (g->connection[0] && !strcmp(g->registration.id, id)) ++count;
+    if (count >= 32 || idx->pending >= idx->max_pending) return KC_REDP2P_EFULL;
+    grant *g = calloc(1, sizeof(*g));
+    if (!g) return KC_REDP2P_ENOMEM;
+    strcpy(g->registration.id, id);
+    strcpy(g->connection, conn);
+    g->owner = pub;
+    return invite(idx, g, reply, cap, size);
+}
+
+/**
+ * Match the UID proved by Pact before accepting a confirmation.
+ * @return Public status.
+ */
+static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
+    const redp2p_field *f, size_t n) {
+    if (n != 4 || !layout(f, n, 5) || f[0].size != KC_PACT_UID_SIZE ||
+        f[1].size != KC_PACT_UID_SIZE || memchr(f[1].value, 0, f[1].size) ||
+        !f[2].size || f[2].size > 1024 || memchr(f[2].value, 0, f[2].size))
+        return KC_REDP2P_EPROTO;
+    grant *g = NULL;
+    for (grant *p = idx->grants; p; p = p->next) {
+        if (matches(&f[1], p->local)) return KC_REDP2P_EAUTH;
+        if (matches(f, p->remote)) g = p;
+    }
+    if (!g || !g->deadline || g->local[0] ||
+        (g->connection[0] != 0) != (request->operation == REDP2P_OP_PUNCH_REQ))
+        return KC_REDP2P_EAUTH;
+    char confirmation[1025], *remote = NULL;
+    memcpy(confirmation, f[2].value, f[2].size);
+    confirmation[f[2].size] = 0;
+    int rc = kc_pact_confirm(idx->trust, confirmation, &remote);
+    erase(confirmation, sizeof(confirmation));
+    if (rc || !remote || strcmp(remote, g->remote)) rc = KC_REDP2P_EAUTH;
+    else {
+        char local[KC_PACT_UID_SIZE + 1] = {0};
+        memcpy(local, f[1].value, KC_PACT_UID_SIZE);
+        redp2p_control expected = {g->remote, local, g->registration.id,
+            g->connection, 0, 0, request->sequence, request->operation, 0};
+        void *proof;
+        size_t length;
+        rc = redp2p_control_read(idx->trust, &expected, f[3].value, f[3].size,
+            &proof, &length);
+        if (!rc && (length != 4 || memcmp(proof, "bind", 4))) rc = KC_REDP2P_EAUTH;
+        kc_pact_free(proof);
+        if (!rc) memcpy(g->local, local, sizeof(local));
+        else g->deadline = 0;
+    }
+    kc_pact_free(remote);
+    return rc;
+}
+
+typedef struct {
+    grant *actor;
+    grant *target;
+    grant *polled[4];
+    size_t poll_count;
+    redp2p_registration update;
+    buffer post;
+    unsigned mailbox;
+    int take;
+    int close;
+    int activate;
+} mutation;
+
+/**
+ * Plan a control operation without changing state before sealing its reply.
+ * @return Operation status for the authenticated response.
+ */
+static int prepare(kc_redp2p_index_t *idx, mutation *m,
+    const redp2p_control *r, const uint8_t *body, size_t length,
+    uint8_t *reply, size_t *size) {
+    grant *g = m->actor;
+    int consumer = !!g->connection[0];
+    if (consumer && strcmp(g->connection, r->connection)) return KC_REDP2P_EAUTH;
+    switch (r->operation) {
+        case REDP2P_OP_HEARTBEAT:
+            if (consumer || r->connection[0]) return KC_REDP2P_EAUTH;
+            m->update = g->registration;
+            if (length && (redp2p_registration_decode(&m->update, body, length) ||
+                strcmp(m->update.id, g->registration.id) ||
+                m->update.mode != g->registration.mode)) return KC_REDP2P_EPROTO;
+            m->activate = 1;
+            return KC_REDP2P_OK;
+        case REDP2P_OP_PUNCH_REQ:
+            if (!consumer || length) return KC_REDP2P_EPROTO;
+            m->activate = 1;
+            return KC_REDP2P_OK;
+        case REDP2P_OP_PUNCH_POLL: {
+            if (!g->active || consumer || r->connection[0] || length)
+                return KC_REDP2P_EAUTH;
+            redp2p_field fields[4];
+            for (grant *p = idx->grants; p && m->poll_count < 4; p = p->next) {
+                if (!p->active || !p->connection[0] || p->delivered ||
+                    strcmp(p->registration.id, r->publication)) continue;
+                size_t i = m->poll_count++;
+                fields[i] = (redp2p_field){(uint8_t)(i + 1), REDP2P_FIELD_BYTES,
+                    (const uint8_t *)p->connection, strlen(p->connection)};
+                m->polled[i] = p;
+            }
+            return redp2p_payload_encode(reply, SIGNAL_LIMIT, fields,
+                m->poll_count, size);
+        }
+        case REDP2P_OP_SIGNALING: {
+            if (!g->active || !r->connection[0] || !length) return KC_REDP2P_EAUTH;
+            grant *p = find_grant(idx, r->publication, r->connection);
+            if (!p || !p->active) return KC_REDP2P_NOT_FOUND;
+            m->target = p;
+            if (body[0] == 3 && length == 1) {
+                m->close = 1;
+                return KC_REDP2P_OK;
+            }
+            if (body[0] == 1 && length > 1) {
+                if (length - 1 > SIGNAL_LIMIT) return KC_REDP2P_ETOOBIG;
+                m->mailbox = !consumer;
+                if (p->mail[m->mailbox].bytes) return KC_REDP2P_EBUSY;
+                m->post.size = length - 1;
+                m->post.bytes = malloc(m->post.size);
+                if (!m->post.bytes) return KC_REDP2P_ENOMEM;
+                memcpy(m->post.bytes, body + 1, m->post.size);
+                return KC_REDP2P_OK;
+            }
+            if (body[0] != 2 || length != 1) return KC_REDP2P_EPROTO;
+            m->mailbox = consumer;
+            if (!p->mail[m->mailbox].bytes) return KC_REDP2P_NOT_FOUND;
+            *size = p->mail[m->mailbox].size;
+            memcpy(reply, p->mail[m->mailbox].bytes, *size);
+            m->take = 1;
+            return KC_REDP2P_OK;
+        }
+        case REDP2P_OP_DEREGISTER:
+            if (consumer || r->connection[0] || length) return KC_REDP2P_EAUTH;
+            m->target = g;
+            m->close = 1;
+            return KC_REDP2P_OK;
+        default: return KC_REDP2P_EPROTO;
+    }
+}
+
+/**
+ * Publish an authorized change only after the retry result fits in memory.
+ * @return void.
+ */
+static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
+    if (m->activate) {
+        if (!m->actor->connection[0]) {
+            m->actor->registration = m->update;
+            m->actor->deadline = now + idx->lease;
+        }
+        m->actor->active = 1;
+    }
+    for (size_t i = 0; i < m->poll_count; ++i) m->polled[i]->delivered = 1;
+    if (m->take) {
+        free(m->target->mail[m->mailbox].bytes);
+        m->target->mail[m->mailbox] = (buffer){0};
+    }
+    if (m->post.bytes) {
+        m->target->mail[m->mailbox] = m->post;
+        m->post.bytes = NULL;
+    }
+    if (m->close) {
+        m->target->deadline = 0;
+        prune(idx, now);
+    }
+}
+
+/**
+ * Return an exact cached retry or authenticate, plan and commit a new request.
+ * @return Public status; only a sealed reply conveys an operation result.
+ */
+static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
+    const redp2p_field *f, size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    if (n != 4 || !layout(f, n, 1) || f[0].size != KC_PACT_UID_SIZE ||
+        f[1].size != KC_PACT_UID_SIZE || (f[2].size &&
+        !identifier(f[2].value, f[2].size))) return KC_REDP2P_EPROTO;
+    for (size_t i = 0; i < 64; ++i) {
+        cached *c = &idx->cache[i];
+        if (!c->request.bytes || c->operation != req->operation ||
+            c->correlation != req->sequence || c->request.size != req->payload_size ||
+            memcmp(c->request.bytes, req->payload, c->request.size)) continue;
+        if (c->response.size > cap) return KC_REDP2P_EFULL;
+        memcpy(reply, c->response.bytes, c->response.size);
+        *size = c->response.size;
+        int status;
+        redp2p_protocol_status_to_public(c->status, &status);
+        return status;
+    }
+    grant *g = idx->grants;
+    while (g && (!g->deadline || !matches(f, g->remote) ||
+        !matches(f + 1, g->local))) g = g->next;
+    if (!g) return KC_REDP2P_EAUTH;
+    char conn[KC_REDP2P_ID_MAX + 1] = {0};
+    if (f[2].size) memcpy(conn, f[2].value, f[2].size);
+    redp2p_control record = {g->remote, g->local, g->registration.id, conn,
+        0, 0, req->sequence, req->operation, 0};
+    void *body;
+    size_t length;
+    int rc = redp2p_control_read(idx->trust, &record, f[3].value, f[3].size,
+        &body, &length);
+    if (rc) return rc;
+    int fresh = record.sequence > g->sequence;
+    for (size_t i = 0; fresh && i < 64; ++i) {
+        cached *c = &idx->cache[i];
+        if (!strcmp(g->remote, c->remote) && record.nonce == c->nonce) fresh = 0;
+    }
+    uint8_t result[SIGNAL_LIMIT];
+    size_t result_size = 0;
+    mutation m = {0};
+    m.actor = g;
+    int status = fresh ? prepare(idx, &m, &record, body, length, result,
+        &result_size) : KC_REDP2P_EAUTH;
+    kc_pact_free(body);
+    redp2p_protocol_status_from_public(status, &record.status);
+    record.sender = g->local;
+    record.recipient = g->remote;
+    buffer sealed = {0};
+    rc = redp2p_control_seal(idx->trust, &record, result, result_size,
+        &sealed.bytes, &sealed.size);
+    if (!rc) {
+        redp2p_field field = {1, REDP2P_FIELD_BYTES, sealed.bytes, sealed.size};
+        size_t limit = cap < RESPONSE_LIMIT ? cap : RESPONSE_LIMIT;
+        rc = redp2p_payload_encode(reply, limit, &field, 1, size);
+    }
+    kc_pact_free(sealed.bytes);
+    if (rc || !fresh) {
+        free(m.post.bytes);
+        return rc ? rc : status;
+    }
+    cached item = {0};
+    size_t charge = req->payload_size + *size;
+    if (charge > CACHE_LIMIT) rc = KC_REDP2P_ETOOBIG;
+    else {
+        item.request.bytes = malloc(req->payload_size);
+        item.response.bytes = malloc(*size);
+        if (!item.request.bytes || !item.response.bytes) rc = KC_REDP2P_ENOMEM;
+    }
+    if (rc) {
+        *size = 0;
+        free(item.request.bytes);
+        free(item.response.bytes);
+        free(m.post.bytes);
+        return rc;
+    }
+    memcpy(item.request.bytes, req->payload, req->payload_size);
+    memcpy(item.response.bytes, reply, *size);
+    item.request.size = req->payload_size;
+    item.response.size = *size;
+    strcpy(item.remote, g->remote);
+    item.operation = req->operation;
+    item.correlation = req->sequence;
+    item.nonce = record.nonce;
+    item.status = record.status;
+    uint64_t now = now_ms();
+    item.expires = now + PENDING_MS;
+    g->sequence = record.sequence;
+    if (!status) apply(idx, &m, now);
+    free(m.post.bytes);
+    do {
+        evict(idx, &idx->cache[idx->cache_next]);
+        if (idx->cache_bytes <= CACHE_LIMIT - charge) break;
+        idx->cache_next = (idx->cache_next + 1) % 64;
+    } while (1);
+    idx->cache[idx->cache_next] = item;
+    idx->cache_next = (idx->cache_next + 1) % 64;
+    idx->cache_bytes += charge;
+    return status;
+}
+
+/**
+ * Write public discovery data without copying any grant credential.
+ * @return Public status.
+ */
+static int discover(kc_redp2p_index_t *idx, uint8_t op, const redp2p_field *f,
+    size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    if (op == REDP2P_OP_LOOKUP) {
+        if (n != 1 || !layout(f, n, 1) || !identifier(f->value, f->size))
+            return KC_REDP2P_EPROTO;
+        char id[KC_REDP2P_ID_MAX + 1] = {0};
+        memcpy(id, f->value, f->size);
+        grant *g = find_grant(idx, id, "");
+        if (!g || !g->active) return KC_REDP2P_NOT_FOUND;
+        uint8_t wire[REDP2P_INTENT_MAX];
+        size_t length;
+        int rc = redp2p_registration_encode(&g->registration, wire, sizeof(wire),
+            &length);
+        redp2p_field field = {1, REDP2P_FIELD_BYTES, wire, length};
+        return rc ? rc : redp2p_payload_encode(reply, cap, &field, 1, size);
+    }
+    if (n) return KC_REDP2P_EPROTO;
+    size_t pos = 4;
+    for (grant *g = idx->grants; g; g = g->next) {
+        if (!g->active || g->connection[0]) continue;
+        size_t length = strlen(g->registration.id);
+        if (pos + 1 + length > cap) return KC_REDP2P_EFULL;
+        reply[pos++] = (uint8_t)length;
+        memcpy(reply + pos, g->registration.id, length);
+        pos += length;
+    }
+    if (pos == 4) return KC_REDP2P_OK;
+    reply[0] = 1;
+    reply[1] = REDP2P_FIELD_BYTES;
+    reply[2] = (uint8_t)((pos - 4) >> 8);
+    reply[3] = (uint8_t)(pos - 4);
+    *size = pos;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Authorize and execute one index request on a bounded transport.
+ * @return Public status.
+ */
+static int dispatch(void *context, const char *source, int protected_path,
+    const redp2p_message *req, uint8_t *reply, size_t cap, size_t *size) {
+    kc_redp2p_index_t *idx = context;
+    redp2p_field fields[8];
+    size_t n;
+    int rc = redp2p_payload_decode(fields, 8, req->payload, req->payload_size, &n);
+    if (rc) return KC_REDP2P_EPROTO;
+    lock(idx);
+    prune(idx, now_ms());
+    if (req->flags == REDP2P_FLAG_CONTROL)
+        rc = control(idx, req, fields, n, reply, cap, size);
+    else if (req->operation == REDP2P_OP_CHALLENGE)
+        rc = issue(idx, source, fields, n, reply, cap, size);
+    else if (req->operation == REDP2P_OP_LOOKUP || req->operation == REDP2P_OP_LIST)
+        rc = discover(idx, req->operation, fields, n, reply, cap, size);
+    else if (!protected_path) rc = KC_REDP2P_EAUTH;
+    else if (req->operation == REDP2P_OP_REGISTER || req->operation == REDP2P_OP_PUNCH_REQ) {
+        if (n && fields[0].id == 5) rc = confirm(idx, req, fields, n);
+        else if (req->operation == REDP2P_OP_REGISTER)
+            rc = register_intent(idx, source, fields, n, reply, cap, size);
+        else rc = punch(idx, source, fields, n, reply, cap, size);
+    } else rc = KC_REDP2P_EAUTH;
+    unlock(idx);
+    return rc;
+}
+
+/**
+ * Retain the asynchronous error for delivery outside the transport worker.
+ * @return void.
+ */
+static void on_error(int status, void *context) {
+    kc_redp2p_index_t *idx = context;
+    atomic_store(&idx->error_status, status);
+}
+
+/**
+ * Stop the listener before freeing any callback or registry state.
+ * @return void.
+ */
+static void destroy(kc_redp2p_index_t *idx) {
+    redp2p_listener_close(idx->listener);
+    while (idx->grants) {
+        if (!remove_grant(idx, &idx->grants)) {
+            grant *g = idx->grants;
+            idx->grants = g->next;
+            free(g->mail[0].bytes);
+            free(g->mail[1].bytes);
+            free(g);
+        }
+    }
+    for (size_t i = 0; i < 64; ++i) evict(idx, &idx->cache[i]);
+    for (size_t i = 0; i < 256; ++i) kc_pow_free(idx->challenges[i].entity.bytes);
+    kc_pact_close(idx->trust);
+    erase(idx->password, sizeof(idx->password));
+    if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(reservation));
+    free(idx->vips);
+#ifdef _WIN32
+    DeleteCriticalSection(&idx->mutex);
+#else
+    pthread_mutex_destroy(&idx->mutex);
+#endif
+    free(idx);
+}
+
+#ifdef _WIN32
+#define WORKER_RESULT DWORD WINAPI
+#else
+#define WORKER_RESULT void *
+#endif
+
+/**
+ * Expire idle state even when no requests arrive.
+ * @return Zero at shutdown.
+ */
+static WORKER_RESULT maintain(void *context) {
+    kc_redp2p_index_t *idx = context;
+    while (!atomic_load(&idx->stopping)) {
+        lock(idx);
+        prune(idx, now_ms());
+        unlock(idx);
+        int error = atomic_exchange(&idx->error_status, 0);
+        if (error && idx->error) idx->error(error, idx->userdata);
+        if (atomic_load(&idx->stopping)) break;
+#ifdef _WIN32
+        Sleep(100);
+#else
+        struct timespec pause = {0, 100000000};
+        nanosleep(&pause, NULL);
+#endif
+    }
+    if (idx->self_close) destroy(idx);
+    return 0;
+}
+
+/**
+ * Copy and bound the admission configuration before listening.
+ * @return Public status.
+ */
+static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o) {
+    idx->max_publications = o->max_publications ? o->max_publications : 512;
+    idx->max_pending = o->max_pending ? o->max_pending : 4096;
+    idx->reserved = o->reserved_seats ? o->reserved_seats : o->vip_count;
+    idx->effort = o->pow_effort;
+    idx->backend = o->pow_backend ? kc_pow_backend_from_name(o->pow_backend) :
+        KC_POW_BACKEND_SHA256;
+    if (!kc_pow_backend_available(idx->backend)) return KC_REDP2P_EINVAL;
+    idx->lease = o->lease_ms ? o->lease_ms : 120000;
+    idx->error = o->error;
+    idx->userdata = o->userdata;
+    if (idx->max_pending > 65536 || idx->max_publications > 65536 ||
+        idx->reserved > idx->max_publications || o->vip_count > idx->max_publications ||
+        (o->vip_count && !o->vips) ||
+        (o->password && strlen(o->password) > PASSWORD_LIMIT)) return KC_REDP2P_EINVAL;
+    if (o->password) strcpy(idx->password, o->password);
+    idx->vip_count = o->vip_count;
+    if (!idx->vip_count) return KC_REDP2P_OK;
+    idx->vips = calloc(idx->vip_count, sizeof(reservation));
+    if (!idx->vips) return KC_REDP2P_ENOMEM;
+    for (size_t i = 0; i < idx->vip_count; ++i) {
+        const kc_redp2p_vip_t *v = &o->vips[i];
+        if (!v->id || !identifier((const uint8_t *)v->id, strlen(v->id)) ||
+            !v->pass || !*v->pass || strlen(v->pass) > PASSWORD_LIMIT)
+            return KC_REDP2P_EINVAL;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(idx->vips[j].id, v->id)) return KC_REDP2P_EINVAL;
+        strcpy(idx->vips[i].id, v->id);
+        strcpy(idx->vips[i].pass, v->pass);
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Start the index and its idle-state cleanup worker.
+ * @return Public status.
+ */
+int kc_redp2p_index_open(kc_redp2p_index_t **out,
+    const kc_redp2p_index_options_t *options) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (!options) return KC_REDP2P_EINVAL;
+    kc_redp2p_index_t *idx = calloc(1, sizeof(*idx));
+    if (!idx) return KC_REDP2P_ENOMEM;
+    atomic_init(&idx->stopping, 0);
+    atomic_init(&idx->error_status, 0);
+#ifdef _WIN32
+    InitializeCriticalSection(&idx->mutex);
+#else
+    if (pthread_mutex_init(&idx->mutex, NULL)) {
+        free(idx);
+        return KC_REDP2P_ENOMEM;
+    }
+#endif
+    int rc = configure(idx, options);
+    kc_redp2p_index_options_t transport = *options;
+    transport.error = on_error;
+    transport.userdata = idx;
+    if (!rc && kc_pact_init(&idx->trust)) rc = KC_REDP2P_EAUTH;
+    if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
+        dispatch, idx);
+    if (!rc) {
+#ifdef _WIN32
+        idx->worker = CreateThread(NULL, 0, maintain, idx, 0, &idx->worker_id);
+        if (!idx->worker) rc = KC_REDP2P_ENOMEM;
+#else
+        if (pthread_create(&idx->worker, NULL, maintain, idx)) rc = KC_REDP2P_ENOMEM;
+#endif
+    }
+    if (rc) destroy(idx);
+    else *out = idx;
+    return rc;
+}
+
+/**
+ * Return the verified TCP listener port.
+ * @return Public status.
+ */
+int kc_redp2p_index_port(kc_redp2p_index_t *idx, uint16_t *port) {
+    if (!idx || !port) return KC_REDP2P_EINVAL;
+    *port = idx->port;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Copy a consistent snapshot of live publisher IDs.
+ * @return Public status.
+ */
+int kc_redp2p_index_list(kc_redp2p_index_t *idx, kc_redp2p_index_entry_t **out,
+    size_t *count) {
+    if (!idx || !out || !count) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    *count = 0;
+    lock(idx);
+    prune(idx, now_ms());
+    size_t n = 0;
+    for (grant *g = idx->grants; g; g = g->next)
+        if (g->active && !g->connection[0]) ++n;
+    kc_redp2p_index_entry_t *ids = n ? calloc(n, sizeof(*ids)) : NULL;
+    if (ids) {
+        for (grant *g = idx->grants; g; g = g->next)
+            if (g->active && !g->connection[0])
+                strcpy(ids[(*count)++].id, g->registration.id);
+        *out = ids;
+    }
+    unlock(idx);
+    return n && !ids ? KC_REDP2P_ENOMEM : KC_REDP2P_OK;
+}
+
+/**
+ * Stop an index or defer its release to the current callback epilogue.
+ * @return void.
+ */
+void kc_redp2p_index_close(kc_redp2p_index_t *idx) {
+    if (!idx) return;
+    atomic_store(&idx->stopping, 1);
+#ifdef _WIN32
+    if (GetCurrentThreadId() == idx->worker_id) {
+        idx->self_close = 1;
+        CloseHandle(idx->worker);
+        return;
+    }
+    WaitForSingleObject(idx->worker, INFINITE);
+    CloseHandle(idx->worker);
+#else
+    if (pthread_equal(pthread_self(), idx->worker)) {
+        idx->self_close = 1;
+        pthread_detach(idx->worker);
+        return;
+    }
+    pthread_join(idx->worker, NULL);
+#endif
+    destroy(idx);
+}
