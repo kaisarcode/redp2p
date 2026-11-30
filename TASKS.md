@@ -21,9 +21,9 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Define options, errors, callback lifetimes, ownership and concurrency.
 - [x] Define bound index port query, publisher registration success and
     backpressure versus oversized-send statuses.
-- [ ] Define publication, connection and directional stream state machines.
-- [ ] Specify wire operations, bounded encoding and security invariants.
-- [ ] Specify retry, restart, timeout, cancellation and cleanup behavior.
+- [x] Define publication, pending connection and channel state machines.
+- [x] Specify wire operations, bounded encoding and security invariants.
+- [x] Specify retry, restart, timeout, cancellation and cleanup behavior.
 - [x] Verify public contracts against the native backup and agreed exclusions.
 
 ## Build foundation
@@ -246,3 +246,35 @@ test binary. No index networking, signaling or role implementation was added.
 `kcs .`, `make all`, `make test`, `make test wine` and `make dist all` passed.
 Tests: 3 run, 0 failed in both native and Wine runs. All 21 Kaiman-style
 packages were regenerated.
+
+### Protocol and lifecycle design checkpoint
+
+Reviewed `PLAN.md`, `TASKS.md`, `doc/protocol.md` and the native backup. Added
+a `Design decisions` section to `doc/protocol.md` before any implementation:
+
+- Zero `listen_port` or `bind_port` no longer implies passing zero to
+    `kc_netl_open`, which rejects it with `KC_NETL_EINVAL`. The design selects
+    dynamic candidates with OS entropy and at most 16 public-API binding
+    attempts; the selected port is recorded and exposed by
+    `kc_redp2p_index_port` or the registration intent.
+- External handle synchronization, concurrent close, callback-driven
+    termination and borrowed client lifetimes are defined in the public header
+    and design section.
+- Publication, pending connection and connection/channel state machines are
+    explicit, including recovery without ID takeover.
+- Nine bounded HTTP operations use a ten-octet envelope, strict request bounds
+    and the unchanged registration intent codec.
+- Control credentials use one-use Pact invitation, join and confirm, then
+    Pact-sealed control frames with publication ID, monotonic sequence, fresh
+    nonce and a bounded 64-entry idempotent replay cache. No new cryptographic
+    primitive or HMAC compatibility is claimed; HTTPS and independent Pact peer
+    encryption remain separate.
+- Lease renewal, bounded retries, idempotent signaling, cancellation, restart,
+    expiry and resource cleanup are specified. Default limits preserve the
+    backup's scale (120-second lease, 15-second heartbeat, 30-second pending
+    TTL, 500-millisecond poll, four results, 32 per publisher and 4096 global).
+
+No network role, signaling or state machine was implemented. `kcs .`,
+`make all`, `make test`, `make test wine` and `make dist all` passed again.
+Tests: 3 run, 0 failed in both native and Wine runs. All 21 packages were
+regenerated with one `redp2p/` root and the expected artifacts.

@@ -111,6 +111,11 @@ and active connection limits, queue bounds and timeouts for these listeners;
 `kc_netl_disconnect_ex_fn` reports the peer termination reason. Keep the same
 index protocol, state and authorization rules in both modes.
 
+libnetl rejects port zero, so zero in public options means bounded selection
+of a dynamic candidate with `kc_netl_open` attempts, as specified in
+`doc/protocol.md`. The selected port is recorded before the handle is published
+and is fixed for its lifetime.
+
 Support direct HTTP, native HTTPS and external TLS termination (for example,
 NGINX or Cloudflare Tunnel forwarding to an HTTP listener). Configure the
 listener independently of the public index URL. Clients select HTTP or HTTPS
@@ -130,8 +135,9 @@ pending connections and source/target rate accounting. Use libkv for suitable
 keyed collections. Serialize compound checks and updates. Never hold state
 locks across network I/O or application callbacks.
 
-Implement the following logical operations; choose and document the precise
-wire encoding before implementation.
+Implement the following logical operations. Their bounded wire encoding,
+control credential establishment, replay policy, state machines and timeout
+rules are specified in [Design decisions](doc/protocol.md#design-decisions).
 
 | Operation | Required behavior |
 | --- | --- |
@@ -189,7 +195,9 @@ A publisher owns the registration, control credential, heartbeat and
 signaling runtime, UDP transport and independent client sessions. Its ID
 must remain available while existing consumers are connected. Renew before
 expiry, recover registration when possible without taking over another
-owner's ID, update mappings and deregister on orderly close.
+owner's ID, update mappings and deregister on orderly close. The publication,
+pending connection and channel state machines are specified in
+[Design decisions](doc/protocol.md#design-decisions).
 
 A consumer resolves the publisher ID, requests a connection, exchanges
 validated candidates and completes establishment within a bounded timeout.

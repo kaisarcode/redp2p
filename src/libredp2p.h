@@ -81,10 +81,13 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  * concurrently. Calls on the same handle are serialized and need no external
  * locking. Public functions may be called from any thread, including a
  * callback. A call holds a reference for its duration. Close prevents new
- * callbacks and defers release until current calls and callbacks return; calls
- * that began before close may complete. After close returns, the handle must
- * not be used. A close from a callback leaves the handle valid only until that
- * callback returns. No callback may observe a released handle.
+ * callbacks immediately and defers release until current calls and callbacks
+ * return; calls that began before close may complete. Concurrent close calls
+ * are serialized and only the first releases resources. Terminal transport
+ * events, timeouts and fatal errors deliver the final callback before release.
+ * After close returns, the handle must not be used. A close from a callback
+ * leaves the handle valid only until that callback returns. No callback may
+ * observe a released handle.
  *
  * The publisher connect callback is the application admission point. Receive
  * callbacks for that client begin only after connect returns; closing the
@@ -404,10 +407,11 @@ KC_REDP2P_API void kc_redp2p_index_close(kc_redp2p_index_t *index);
 /**
  * Register one publisher and prepare it to accept independent clients.
  *
- * Successful registration completes before this returns and the publisher is
- * ready to accept consumers. This call does not establish a consumer channel.
- * Publisher callbacks may begin before the return. The connect callback is
- * the application admission point for each client.
+ * Registration, control credential enrollment and the first authenticated
+ * heartbeat complete before this returns; the publisher is ready to accept
+ * consumers. This call does not establish a consumer channel. Publisher
+ * callbacks may begin before the return. The connect callback is the
+ * application admission point for each client.
  *
  * @param out Destination publisher handle.
  * @param options Identity, index, transport, TLS and callback configuration.
