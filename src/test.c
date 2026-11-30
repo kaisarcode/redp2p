@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "control.h"
+#include "index-client.h"
 #include "registration.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -1099,6 +1100,210 @@ done:
 }
 
 /**
+ * Exercise the shared client against a native or proxied HTTPS index.
+ * @return Nonzero on success.
+ */
+static int index_client_case(int proxied) {
+    const char *trusted[] = {"127.0.0.1"};
+    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    endpoint backend = {0};
+    uint16_t port;
+    char address[64];
+    const char *connection = "0123456789abcdef0123456789abcdef";
+    redp2p_index_target target;
+    redp2p_index_grant pub = {0}, con = {0};
+    redp2p_index_reply *reply = malloc(sizeof(*reply));
+    kc_pact_t *trust = NULL;
+    redp2p_registration reg = {"Client", KC_REDP2P_TCP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_registration found;
+    redp2p_field id = bytes(1, reg.id, strlen(reg.id)), field;
+    void *body = NULL;
+    size_t length, count;
+    const uint8_t post[] = {1, 17, 18, 19};
+    const uint8_t take = 2, cancel = 3;
+    int ok = 0;
+    opt.password = "client-pass";
+    opt.pow_effort = 2;
+    if (proxied) {
+        opt.public_url = "https://localhost";
+        opt.trusted_proxies = trusted;
+        opt.trusted_proxy_count = 1;
+        proxy.tls = &identity;
+    } else opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!reply || !use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &backend.port)) goto done;
+    port = backend.port;
+    if (proxied && redp2p_listener_open(&terminator, &port, &proxy,
+        forward_request, &backend)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_index_enroll(&target, trust, &reg, "", "wrong", &pub)
+            != KC_REDP2P_EAUTH ||
+        redp2p_index_enroll(&target, trust, &reg, "", "client-pass", &pub) ||
+        redp2p_index_request(&target, REDP2P_OP_LIST, 0, 10, NULL, 0, reply) ||
+        reply->status != REDP2P_WIRE_OK || reply->size ||
+        redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT, "",
+            NULL, 0, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 11, &id, 1, reply) ||
+        reply->status != REDP2P_WIRE_OK ||
+        redp2p_payload_decode(&field, 1, reply->body, reply->size, &count) ||
+        count != 1 || field.id != 1 ||
+        redp2p_registration_decode(&found, field.value, field.size) ||
+        strcmp(found.id, reg.id) || found.mode != reg.mode ||
+        redp2p_index_enroll(&target, trust, &reg, connection, NULL, &con) ||
+        redp2p_index_command(&target, &con, REDP2P_OP_PUNCH_REQ, connection,
+            NULL, 0, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_PUNCH_POLL, "",
+        NULL, 0, &body, &length) ||
+        redp2p_payload_decode(&field, 1, body, length, &count) ||
+        count != 1 || field.size != strlen(connection) ||
+        memcmp(field.value, connection, field.size)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, connection,
+        post, sizeof(post), &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, connection,
+        &take, 1, &body, &length) || length != sizeof(post) - 1 ||
+        memcmp(body, post + 1, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, connection,
+        &take, 1, &body, &length) != KC_REDP2P_NOT_FOUND || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, connection,
+        &cancel, 1, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_DEREGISTER, "",
+        NULL, 0, &body, &length) || length ||
+        redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 12, &id, 1, reply) ||
+        reply->status != REDP2P_WIRE_NOT_FOUND) goto done;
+    tls.host = "wrong.example";
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        redp2p_index_request(&target, REDP2P_OP_LIST, 0, 13, NULL, 0, reply)
+            != KC_REDP2P_EVERIFY) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    if (redp2p_index_grant_close(&pub)) ok = 0;
+    if (redp2p_index_grant_close(&con)) ok = 0;
+    kc_pact_close(trust);
+    free(reply);
+    redp2p_listener_close(terminator);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Exercise native verified HTTPS through the production client.
+ * @return Nonzero on success.
+ */
+static int native_client_case(void) {
+    return index_client_case(0);
+}
+
+/**
+ * Exercise an HTTP backend through a verified HTTPS terminator.
+ * @return Nonzero on success.
+ */
+static int proxy_client_case(void) {
+    return index_client_case(1);
+}
+
+/**
+ * Reject invalid authorities and require implicit HTTPS defaults.
+ * @return Nonzero on success.
+ */
+static int client_target_case(void) {
+    redp2p_index_target target;
+    const char *invalid[] = {"", "http://example.com", "ftp://example.com",
+        "example.com:0", "example.com:65536", "example.com/path",
+        "user@example.com", "example.com?x", "example.com#x", "example.com:",
+        "example.com:443/path", "[::1", "::1:443", "[]:443"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+        if (redp2p_index_target_init(&target, invalid[i], NULL, 0)
+            != KC_REDP2P_EINVAL) return 0;
+    if (redp2p_index_target_init(&target, "example.com", NULL, 0) ||
+        target.port != 443 || strcmp(target.verify_host, "example.com") ||
+        strcmp(target.authority, "example.com")) return 0;
+    if (redp2p_index_target_init(&target, "https://example.com:8443", NULL, 0) ||
+        target.port != 8443 || strcmp(target.host, "example.com") ||
+        strcmp(target.authority, "example.com:8443")) return 0;
+    return !redp2p_index_target_init(&target, "[::1]:443", NULL, 0) &&
+        !strcmp(target.host, "::1") && target.port == 443;
+}
+
+/**
+ * Return a SHA-256 challenge to a client that must reject it.
+ * @return Public status.
+ */
+static int weak_challenge(void *ctx, const char *source, int verified,
+    const redp2p_message *msg, uint8_t *reply, size_t cap, size_t *size) {
+    (void)ctx;
+    (void)source;
+    if (!verified || msg->operation != REDP2P_OP_CHALLENGE)
+        return KC_REDP2P_EPROTO;
+    void *challenge = NULL;
+    size_t length;
+    if (kc_pow_challenge_with_backend(KC_POW_BACKEND_SHA256, 1,
+        &challenge, &length)) return KC_REDP2P_ENET;
+    redp2p_field field = bytes(1, challenge, length);
+    int rc = redp2p_payload_encode(reply, cap, &field, 1, size);
+    kc_pow_free(challenge);
+    return rc;
+}
+
+/**
+ * Reject a valid but disallowed PoW backend before sending admission.
+ * @return Nonzero on success.
+ */
+static int client_pow_case(void) {
+    redp2p_listener *listener = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    redp2p_index_target target;
+    redp2p_index_grant grant = {0};
+    kc_pact_t *trust = NULL;
+    redp2p_registration reg = {"Client", KC_REDP2P_TCP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    uint16_t port;
+    char address[64];
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("client") || kc_pact_init(&trust) ||
+        redp2p_listener_open(&listener, &port, &opt, weak_challenge, NULL))
+        goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        redp2p_index_enroll(&target, trust, &reg, "", "secret", &grant)
+            != KC_REDP2P_EAUTH || grant.remote) goto done;
+    ok = 1;
+done:
+    if (redp2p_index_grant_close(&grant)) ok = 0;
+    kc_pact_close(trust);
+    redp2p_listener_close(listener);
+    return ok;
+}
+
+/**
  * Check pending isolation, destructive reads, cancellation and limits.
  * @return Nonzero on success.
  */
@@ -1425,6 +1630,10 @@ int main(void) {
         {"index: lease expiry and credential revocation", expiry_case},
         {"index: atomic concurrent registration", concurrent_case},
         {"CLI: independent idx process and argument validation", cli_case},
+        {"client: implicit HTTPS authority and port", client_target_case},
+        {"client: verified native HTTPS and Pact control", native_client_case},
+        {"client: verified HTTPS through an HTTP proxy", proxy_client_case},
+        {"client: reject non-HashWX challenges", client_pow_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

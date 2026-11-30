@@ -85,6 +85,15 @@ corresponding milestone. Unexecuted validation remains open.
     cross-publisher access, rate limits and expiry; native TLS, HTTP and
     externally terminated HTTPS are exercised by the named cases below.
 
+## Shared index client
+
+- [x] Implement private HTTPS authority parsing and bounded HTTP/TLS exchanges.
+- [x] Implement HashWX challenge handling and Pact grant enrollment.
+- [x] Implement monotonic authenticated commands and exact transport retries.
+- [ ] Validate native HTTPS and external TLS termination, invalid authorities,
+    hostname verification and rejection of non-HashWX challenges locally.
+- [ ] Verify loss of responses and retry behavior through the production client.
+
 ## Publication and connection lifecycle
 
 - [ ] Implement publisher registration and lease maintenance.
