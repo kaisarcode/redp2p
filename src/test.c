@@ -18,6 +18,7 @@
 #include "candidate.h"
 #include "session.h"
 #include "libstun.h"
+#include "libnetl.h"
 #include "registration.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -26,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -2247,7 +2249,6 @@ static int session_dispatch_case(void) {
         redp2p_sessions_route(sessions, first, 103, &route) ||
         strcmp(route.host, advertised.host) || route.port != advertised.port ||
         redp2p_sessions_paths(sessions, first, 103, &paths) ||
-
         paths.observed_count != 2 || paths.advertised.count != 1 ||
         redp2p_sessions_update(sessions, first, &remote, 104) ||
         redp2p_sessions_route(sessions, first, 104, &route) ||
@@ -2334,46 +2335,47 @@ done:
 }
 
 typedef struct {
-    redp2p_direct *server;
-    kc_stun_endpoint_t mapped;
-    unsigned requests;
-    unsigned indications;
-    int silent;
-    int failure;
+    atomic_uint port;
+    atomic_uint requests;
+    atomic_uint indications;
+    atomic_int failure;
 } mapping_fixture;
 
 /**
  * Respond on a local UDP socket with a controllable STUN mapping.
  * @return void.
  */
-static void mapping_response(const redp2p_udp_endpoint *source,
+static void mapping_response(kc_netl_peer_t *peer,
     const void *data, size_t size, void *context) {
     mapping_fixture *fixture = context;
     kc_stun_message_t request = {0};
     if (kc_stun_decode(data, size, &request)) {
-        fixture->failure = 1;
+        atomic_store(&fixture->failure, 1);
         return;
     }
-    if (request.type == KC_STUN_INDICATION) ++fixture->indications;
+    if (request.type == KC_STUN_INDICATION)
+        atomic_fetch_add(&fixture->indications, 1);
     if (request.type == KC_STUN_REQUEST) {
-        ++fixture->requests;
-        if (!fixture->silent) {
+        atomic_fetch_add(&fixture->requests, 1);
+        unsigned port = atomic_load(&fixture->port);
+        if (port) {
+            kc_stun_endpoint_t mapped = {"198.51.100.1", (uint16_t)port};
             uint8_t address[20], wire[128];
             size_t length = sizeof(address), count = sizeof(wire);
             kc_stun_message_t response = {0};
             response.type = KC_STUN_SUCCESS_RESPONSE;
             memcpy(response.transaction_id, request.transaction_id, 12);
-            if (kc_stun_encode_mapped(&fixture->mapped,
+            if (kc_stun_encode_mapped(&mapped,
                 response.transaction_id, address, &length)) {
-                fixture->failure = 1;
+                atomic_store(&fixture->failure, 1);
             } else {
                 kc_stun_attribute_t attribute = {
                     KC_STUN_XOR_MAPPED_ADDRESS, address, length};
                 response.attributes = &attribute;
                 response.attribute_count = 1;
                 if (kc_stun_encode(&response, NULL, wire, &count) ||
-                    redp2p_direct_send(fixture->server, source, wire, count))
-                    fixture->failure = 1;
+                    kc_netl_peer_send(peer, wire, count))
+                    atomic_store(&fixture->failure, 1);
             }
         }
     }
@@ -2390,8 +2392,7 @@ static int mapping_wait(redp2p_direct *direct, mapping_fixture *fixture,
     for (unsigned i = 0; i < 200; ++i) {
         int changed;
         if (redp2p_direct_service(direct, NULL, NULL) ||
-            redp2p_direct_service(fixture->server, mapping_response,
-                fixture) || fixture->failure ||
+            atomic_load(&fixture->failure) ||
             redp2p_candidates_maintain(direct, state, registration, now,
                 &changed)) return 0;
         if (state->mapping_status == expected &&
@@ -2409,8 +2410,11 @@ static int mapping_wait(redp2p_direct *direct, mapping_fixture *fixture,
  * @return Nonzero on success.
  */
 static int mapping_maintenance_case(void) {
-    redp2p_direct *direct = NULL, *server = NULL, *plain = NULL;
-    redp2p_udp_endpoint target, local, after;
+    redp2p_direct *direct = NULL, *plain = NULL;
+    kc_netl_t *server = NULL;
+    kc_netl_endpoint_t target = {0};
+    kc_netl_options_t options = {0};
+    redp2p_udp_endpoint local, after;
     redp2p_candidate_state state = {0}, disabled = {0};
     redp2p_registration registration = {"Mapping", KC_REDP2P_UDP, 1, 0,
         {{0}}};
@@ -2418,18 +2422,23 @@ static int mapping_maintenance_case(void) {
     mapping_fixture fixture = {0};
     char authority[REDP2P_UDP_HOST + 6];
     int changed, ok = 0;
-    if (redp2p_direct_open(&server, "127.0.0.1", 0, NULL, 0) ||
-        redp2p_direct_local(server, &target) ||
+    options.host = "127.0.0.1";
+    options.protocol = KC_NETL_UDP;
+    options.udp_mode = KC_NETL_UDP_BIND;
+    options.max_total_queued_bytes = 65536;
+    atomic_init(&fixture.port, 40001);
+    atomic_init(&fixture.requests, 0);
+    atomic_init(&fixture.indications, 0);
+    atomic_init(&fixture.failure, 0);
+    if (kc_netl_open(&server, &options, mapping_response, NULL, NULL,
+        &fixture) || kc_netl_local(server, &target) ||
         redp2p_direct_open(&plain, "127.0.0.1", 0, NULL, 0) ||
         redp2p_candidates_maintain(plain, &disabled, &host, 0, &changed) ||
         !changed || host.count ||
         disabled.mapping_status != KC_REDP2P_NOT_FOUND ||
         redp2p_candidates_maintain(plain, &disabled, &host, 1, &changed) ||
         changed) goto done;
-    fixture.server = server;
-    fixture.mapped.host = "198.51.100.1";
-    fixture.mapped.port = 40001;
-    snprintf(authority, sizeof(authority), "%s:%u", target.host,
+    snprintf(authority, sizeof(authority), "%s:%u", options.host,
         (unsigned)target.port);
     if (redp2p_direct_open(&direct, "127.0.0.1", 0, authority, 500) ||
         redp2p_direct_local(direct, &local) ||
@@ -2437,24 +2446,21 @@ static int mapping_maintenance_case(void) {
             KC_REDP2P_OK, 40001) ||
         redp2p_candidates_maintain(direct, &state, &registration, 15000,
             &changed) || changed) goto done;
-    for (unsigned i = 0; i < 100 && !fixture.indications; ++i) {
-        if (redp2p_direct_service(server, mapping_response, &fixture))
-            goto done;
+    for (unsigned i = 0; i < 100 && !atomic_load(&fixture.indications); ++i)
         pause_ms(10);
-    }
-    if (!fixture.indications || fixture.failure) goto done;
-    fixture.mapped.port = 40002;
+    if (!atomic_load(&fixture.indications) || atomic_load(&fixture.failure))
+        goto done;
+    atomic_store(&fixture.port, 40002);
     if (redp2p_candidates_maintain(direct, &state, &registration, 60000,
         &changed) || changed || registration.candidates[0].port != 40001 ||
         !mapping_wait(direct, &fixture, &state, &registration, 60000,
             KC_REDP2P_OK, 40002)) goto done;
-    fixture.silent = 1;
+    atomic_store(&fixture.port, 0);
     if (redp2p_candidates_maintain(direct, &state, &registration, 120000,
         &changed) || changed ||
         !mapping_wait(direct, &fixture, &state, &registration, 120000,
             KC_REDP2P_ETIMEOUT, 0)) goto done;
-    fixture.silent = 0;
-    fixture.mapped.port = 40003;
+    atomic_store(&fixture.port, 40003);
     if (redp2p_candidates_maintain(direct, &state, &registration, 125000,
         &changed) || changed ||
         !mapping_wait(direct, &fixture, &state, &registration, 125000,
@@ -2462,11 +2468,12 @@ static int mapping_maintenance_case(void) {
         redp2p_direct_local(direct, &after) ||
         local.port != after.port || strcmp(local.host, after.host))
         goto done;
-    ok = fixture.requests >= 4 && !fixture.failure;
+    ok = atomic_load(&fixture.requests) >= 4 &&
+        !atomic_load(&fixture.failure);
 done:
     redp2p_direct_close(plain);
     redp2p_direct_close(direct);
-    redp2p_direct_close(server);
+    kc_netl_close(server);
     return ok;
 }
 

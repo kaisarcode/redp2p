@@ -303,7 +303,7 @@ int redp2p_candidates_maintain(redp2p_direct *direct,
     int same = mapped.port == state->mapped.port &&
         !strcmp(mapped.host, state->mapped.host);
     if (state->ready && same && now < state->collect_at)
-        return KC_REDP2P_OK;
+        return state->collection_status;
     redp2p_registration next = *registration;
     int status = collect(direct, &next,
         state->mapping_status ? NULL : &mapped);
@@ -316,6 +316,7 @@ int redp2p_candidates_maintain(redp2p_direct *direct,
     *changed = !redp2p_candidates_equal(registration, &next);
     *registration = next;
     state->mapped = mapped;
+    state->collection_status = status;
     state->ready = 1;
     state->collect_at = UINT64_MAX - now < 5000u ? UINT64_MAX : now + 5000u;
     return status;

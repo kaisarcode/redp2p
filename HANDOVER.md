@@ -286,7 +286,8 @@ declares 33 named cases.
     command output or per-target results were supplied for this checkpoint.
 - `67561c5`: user confirmed all requested validation passed for the
     32-case suite. No separate command output was supplied.
-- Mapping maintenance increment: 33 cases, pending local validation.
+- Mapping maintenance increment (`687a9fe` and its fixture fix): 33 cases,
+    pending local validation.
 
 Run after synchronizing each new source increment:
 

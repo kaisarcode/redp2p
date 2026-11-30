@@ -42,6 +42,7 @@ typedef struct {
     redp2p_udp_endpoint mapped;
     uint64_t collect_at;
     int mapping_status;
+    int collection_status;
     int ready;
 } redp2p_candidate_state;
 
