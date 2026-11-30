@@ -78,16 +78,15 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  *
  * Callbacks run on library threads. Callbacks for one consumer or one
  * publisher client do not overlap; callbacks for different clients may run
- * concurrently. Calls on the same handle are serialized and need no external
- * locking. Public functions may be called from any thread, including a
- * callback. A call holds a reference for its duration. Close prevents new
- * callbacks immediately and defers release until current calls and callbacks
- * return; calls that began before close may complete. Concurrent close calls
- * are serialized and only the first releases resources. Terminal transport
- * events, timeouts and fatal errors deliver the final callback before release.
- * After close returns, the handle must not be used. A close from a callback
- * leaves the handle valid only until that callback returns. No callback may
- * observe a released handle.
+ * concurrently. The application must serialize calls on one handle and
+ * synchronize close with those calls; concurrent calls or a concurrent close
+ * are not supported. An owned handle remains valid until its matching close,
+ * including after terminal transport events, timeouts and fatal errors.
+ * Those events deliver a final callback while the handle is still valid but
+ * do not release it. Close is the only operation that invalidates an owned
+ * handle; after it returns, the handle must not be used. A close from a
+ * callback leaves the borrowed handle valid only until that callback returns.
+ * No callback may observe a released handle.
  *
  * The publisher connect callback is the application admission point. Receive
  * callbacks for that client begin only after connect returns; closing the

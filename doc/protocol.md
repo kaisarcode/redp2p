@@ -1,11 +1,12 @@
 # REDP2P protocol and security requirements
 
-This document defines the requirements and the agreed design for the rewrite.
-It does not describe an implemented wire protocol. Use the native behavior and
-security contracts of the
+This document defines the requirements and the agreed design for the rewrite,
+and records which parts are implemented. Use the native behavior and security
+contracts of the
 [previous implementation](https://github.com/kaisarcode/libredp2p-bkp) as the
-behavioral reference. The public API is defined in `src/libredp2p.h`; the wire
-encoding below is specified but not yet implemented.
+behavioral reference. The public API is defined in `src/libredp2p.h`. The
+private binary envelope and bounded field codec in `src/protocol.c` are
+implemented; index operations, signaling and peer connections are not.
 
 ## Topology
 
@@ -28,13 +29,14 @@ forward HTTP to the index. Clients select the transport through the URL
 scheme. Configure TLS credentials only when using native TLS. Do not
 silently downgrade HTTPS to HTTP.
 
-Apply the same index authorization and resource policies in both modes.
-Preserve control credential protection independently of TLS. Plain HTTP
-does not provide transport confidentiality or server authentication.
-External TLS protects only the path up to the termination point; deployment
-configuration defines the protection of the remaining hop. Only explicitly
-trusted proxies may supply client address information for source-based
-policies; never trust arbitrary forwarded headers.
+Apply the same admission and resource policies in both modes. Credential-bearing
+operations require protected signaling independently of which mode carries
+them. Plain HTTP does not provide transport confidentiality or server
+authentication, so it carries only public reads and challenges. External TLS
+protects only the path up to the termination point; deployment configuration
+defines the protection of the remaining hop. Only explicitly trusted proxies
+may supply client address information for source-based policies; never trust
+arbitrary forwarded headers.
 
 ## Index security
 
@@ -70,47 +72,52 @@ sequencing, replay handling and cleanup; each dependency supplies only its
 public, stated mechanism. The native JSON/HMAC and control-secret encryption
 format is not reproduced and no compatibility with it is claimed.
 
-### Bounded port selection
+### Bounded port selection and verified UDP endpoints
 
 libnetl 1.1.0 rejects `options.port == 0` with `KC_NETL_EINVAL` before it
-binds, and exposes no public accessor for an interface's bound port. REDP2P
-therefore never passes zero to `kc_netl_open`:
+binds, exposes no public accessor for an interface's bound port, and may bind
+an ephemeral local UDP port when the configured address is not locally
+bindable. REDP2P therefore treats a requested port as unverified until a
+public API confirms it.
 
-1. An explicit listen or bind port is used in exactly one open attempt.
-2. For zero, REDP2P draws a candidate from the IANA dynamic range
-    49152-65535 using OS cryptographic randomness and opens with that value.
-3. A bind failure (`KC_NETL_ENET`) selects a fresh candidate. At most 16
-    attempts are made. `KC_NETL_EINVAL`, `KC_NETL_ENOMEM` and unexpected
-    statuses abort immediately.
-4. The selected value is stored on the handle before it is published, stays
-    fixed for the handle lifetime and is reported by `kc_redp2p_index_port`
-    or carried in the registration intent. Application callbacks are gated
-    until the open completes.
-5. Exhausting the attempts fails the open with `KC_REDP2P_ENET` and no handle.
+For the TCP index listener:
 
-No `socket`, `bind`, `getsockname` or private libnetl state is used. The same
-procedure selects the local UDP port of publishers and consumers; a selected
-port is not by itself proof of public reachability.
+1. An explicit port is used in exactly one `kc_netl_open` attempt.
+2. Zero selects a candidate from 49152-65535 using OS cryptographic randomness.
+3. A bind failure (`KC_NETL_ENET`) selects a fresh candidate, at most 16 times.
+    `KC_NETL_EINVAL`, `KC_NETL_ENOMEM` and unexpected statuses abort.
+4. The successful candidate is stored before the handle is published, is fixed
+    for its lifetime and is returned by `kc_redp2p_index_port`.
+5. Exhaustion fails the open with `KC_REDP2P_ENET` and no handle.
+
+For publisher and consumer UDP roles, libnetl is not the source of an
+advertised local port. The UDP mapping is owned by libstun through its public
+client, send, read and close contracts. After a successful Binding transaction,
+`kc_stun_client_local()` supplies the actual local endpoint and
+`kc_stun_client_mapped()` supplies the public candidate. A nonzero
+`bind_port` is only a bind request: it is never advertised until the libstun
+client reports the bound local port. If no STUN transaction succeeds, or the
+local endpoint is unavailable, no UDP candidate is advertised and UDP
+registration fails closed. `kc_netl_peer_port()` reports a remote port and is
+never reused as a local port. No direct `socket`, `bind` or `getsockname` call
+and no private libnetl state is used.
 
 ### Handle lifetime and termination
 
-Each public handle carries a mutex, a state flag, an external reference count
-and counters for in-flight calls and callbacks. Entry into a public function
-validates the state and takes a reference; exit releases it. Callbacks run
-under a library-held reference, one at a time per handle or client, and never
-while the handle mutex is held. Calls on one handle are serialized by the
-library.
+An owned handle returned by `*_open` remains valid until the application calls
+its matching `close`. Terminal transport events, timeouts, fatal errors and
+callbacks never free or invalidate an owned handle. Callback handles are
+borrowed: a publisher client remains valid until it is explicitly closed or
+its publisher closes it, and the final disconnect callback receives it while
+still valid.
 
-`close` marks the handle closing under the mutex, stops its sources and waits
-outside the mutex for in-flight calls and callbacks to finish before freeing.
-A second or concurrent close returns immediately and never frees twice. A
-close made from a callback marks the handle and defers the final release to
-the callback epilogue; the application must not use the handle after the close
-call returns. Terminal transport events, timeouts and fatal errors mark the
-handle terminal, deliver the final disconnect or error callback with a
-borrowed handle, then release it. No callback starts after close begins and
-no callback observes freed state. Client handles borrow their publisher's
-lifetime; `publisher_close` closes every client.
+The application must serialize calls on one handle and synchronize `close`
+with those calls; the library does not make concurrent calls or a concurrent
+close safe. The library guarantees only that callbacks for one channel do not
+overlap. `close` is the sole operation that invalidates an owned handle, and
+the handle must not be used after it returns. Closing from a callback is
+allowed; the borrowed handle remains valid until that callback returns. No
+callback observes freed state.
 
 ### State machines
 
@@ -122,7 +129,7 @@ lifetime; `publisher_close` closes every client.
 | RENEWING | Heartbeat in flight; externally still ACTIVE. Returns to ACTIVE or moves to RECOVERING. |
 | RECOVERING | Lease response lost or expired; re-registers only when the index confirms the ID is free. Moves to ACTIVE with a fresh credential, or FAILED on conflict. |
 | DEREGISTERING | Orderly delete attempted best effort. Moves to CLOSED. |
-| FAILED / CLOSED | No further callbacks; resources released. |
+| FAILED / CLOSED | No further callbacks; an owned handle stays valid until close. |
 
 | Pending connection | Meaning and next states |
 | --- | --- |
@@ -148,6 +155,16 @@ lifetime; `publisher_close` closes every client.
 changes the publication or another client. UDP channels have OPEN and CLOSED
 only; `shutdown_write` is rejected.
 
+Signaling authorization is per participant. A consumer presents the live
+lookup result, its unguessable connection ID and its own Pact enrollment
+record for that connection, and may read or write only its own slot. The
+publisher presents an authenticated control credential for the target
+publication and may access only pending slots owned by that publication.
+Neither a public publication ID nor a connection ID alone authorizes
+signaling, and one consumer cannot drain, replace or confirm another
+consumer's session. Candidate records carried by signaling are data, not proof
+of UDP reachability.
+
 ### Index operations and bounded encoding
 
 All operations use HTTP/1.1 POST requests to `/v1/<operation>`, with bodies
@@ -155,14 +172,56 @@ built by `kc_http_request` and responses by `kc_http_response`. One incremental
 `kc_http_parser_t` and, for native HTTPS, one `kc_tls_t` session serve each TCP
 connection.
 
-Every body starts with a ten-octet envelope: version (1), operation (1..9),
-flags (1), reserved (0), sequence (4, big-endian) and payload length (4,
-big-endian). All other integers are big-endian and strings are length-prefixed.
-A payload larger than `max_request_bytes` minus the envelope is rejected before
-allocation; chunked requests and unknown operations are rejected. Responses
-repeat the operation and sequence, carry a public status and a payload under
-the same bound. `kc_pow_size` and `kc_pact_size` determine complete opaque
-entities before verification or decryption.
+The envelope is exactly 12 octets before the payload. It is implemented by
+`src/protocol.c` and `src/protocol.h`:
+
+| Offset | Size | Field | Exact rule |
+| --- | --- | --- | --- |
+| 0 | 1 | version | Must be 1. |
+| 1 | 1 | operation | One of the identifiers below. |
+| 2 | 1 | flags | Request: bit 0 is `CONTROL`, bits 1-7 zero. Response: zero. |
+| 3 | 1 | status | Request: 0 (`NONE`). Response: one of the status identifiers below. |
+| 4 | 4 | sequence | Unsigned 32-bit big-endian; echoed in the response. |
+| 8 | 4 | payload length | Unsigned 32-bit big-endian. |
+| 12 | n | payload | Exactly the declared number of octets. |
+
+The complete message is at most 65536 octets, so the payload is at most 65524
+octets. The decoder rejects a short header, an unknown version, an unknown
+operation, an undefined status, invalid flags, a declared length above the
+payload bound, an arithmetic overflow, any truncation and any trailing octet.
+
+| Operation | Identifier |
+| --- | --- |
+| challenge | 1 |
+| register | 2 |
+| lookup | 3 |
+| list | 4 |
+| heartbeat | 5 |
+| punch_req | 6 |
+| punch_poll | 7 |
+| signaling | 8 |
+| deregister | 9 |
+
+| Wire status | Public status | Wire status | Public status |
+| --- | --- | --- | --- |
+| 1 | OK | 9 | EPROTO |
+| 2 | NOT_FOUND | 10 | EBUSY |
+| 3 | EINVAL | 11 | ECLOSED |
+| 4 | ENOMEM | 12 | EEXIST |
+| 5 | EAUTH | 13 | ECANCELED |
+| 6 | EFULL | 14 | EVERIFY |
+| 7 | ETIMEOUT | 15 | ETOOBIG |
+| 8 | ENET | | |
+
+A payload is zero or more fields, at most 64. Each field has a nonzero one-octet
+identifier, a one-octet type, a two-octet big-endian value length and exactly
+that many value octets. Types 1-4 are unsigned integers of 1, 2, 4 and 8
+octets in big-endian order with matching declared lengths; type 5 is an opaque
+byte string of 0-65535 octets. Unknown types, zero identifiers, fixed-length
+mismatches, truncation and extra octets are rejected. Operation handlers will
+validate field order and semantics; the codec only enforces these structural
+bounds. `kc_pow_size` and `kc_pact_size` determine complete opaque entities
+before verification or decryption.
 
 | Operation | Payload and effect |
 | --- | --- |
@@ -179,52 +238,86 @@ entities before verification or decryption.
 Payload fields are validated before allocation: IDs follow the 1..63
 alphanumeric grammar, candidates use the registration codec, connection IDs
 are at most 63 characters and opaque blobs are capped by the request bound.
-Default limits preserve the native scale: 65536-byte request body, 8
-candidates, 4096 pending requests globally, 32 per publisher, 4 items per poll
-and 32 as the maximum PoW effort. HTTP status carries the transport-level
-outcome; the body carries the public REDP2P status.
+Default limits preserve the native scale: a 65536-octet request including the
+envelope, 8 candidates, 4096 pending requests globally, 32 per publisher and 4
+items per poll. `pow_effort` is the `uint64_t` expected nonce-attempt count
+defined by the public libpow API, not a difficulty-bit count; zero disables
+challenges and no conversion is performed. HTTP status carries the
+transport-level outcome; the body status field carries the public REDP2P
+status.
 
-### Control credentials and replay protection
+### Admission, credentials and replay protection
 
-Admission and control authority are separate. The global password and VIP
-passes are admission policy; a public ID is never a credential. Reusable
-admission secrets require a protected signaling path (native HTTPS or HTTPS
-terminated by an explicitly trusted proxy). On plain HTTP, registrations use
-PoW and ID policy only; VIP passwords are not admitted on that path.
+Admission and control authority are separate. The global password, VIP
+reservations and reserved seats are enforced identically for native HTTPS,
+externally terminated HTTPS with a trusted proxy, and any registration; the
+transport never bypasses or relaxes that policy. A public publication or
+connection ID is discovery information, not a credential.
 
-Challenges are issued with `kc_pow_challenge_with_backend`, expire after 60
-seconds and are bound in index state to the operation and registration data
-before `kc_pow_verify`. A valid solution is consumed once; issuance is bounded
-per source and globally, and expired entries are pruned. An unavailable
-explicit backend fails instead of falling back.
+Reusable credentials require protected signaling. The protected forms are a
+verified native TLS session through `kc_tls_open`, or HTTPS terminated by an
+explicitly trusted proxy whose backend hop is also protected and whose client
+address information is trusted only for source policy. Credential-bearing
+operations are register, heartbeat, punch_poll, signaling writes and
+deregister. Plain HTTP supports only challenge, lookup and list; it rejects
+credential-bearing operations instead of sending reusable secrets in
+cleartext. This is a documented limitation, not a policy weakening: none of
+the available public kclib contracts provides password-authenticated
+encryption over unprotected HTTP.
 
-On an accepted registration the index calls `kc_pact_invite` and returns the
-one-use invitation code in the register response. The publisher calls
-`kc_pact_join`, delivers the confirmation through a control operation and the
-index calls `kc_pact_confirm`. Until confirmation succeeds there is no control
-authority. `publisher_open` returns only after registration, enrollment and
-the first authenticated heartbeat succeed.
+Challenges are issued with `kc_pow_challenge_with_backend`. `effort` is the
+public libpow expected nonce-attempt count and is passed without bit
+conversion. A challenge expires after 60 seconds, is bound in index state to
+the requested operation and registration context, and is consumed once by
+`kc_pow_verify`. Issuance is bounded per source and globally, expired entries
+are pruned, and an unavailable explicit backend fails without fallback.
 
-Every control frame (heartbeat, poll, signaling writes and deregister) is
-protected with `kc_pact_seal` for the UID bound to that registration. The
-receiver uses `kc_pact_size` and `kc_pact_unseal` with the UID bound to the
-target registration; plaintext control fields are never accepted. The sealed
-plaintext contains the publication ID, a monotonically increasing 64-bit
-sequence, a fresh random 64-bit nonce and the operation payload. The envelope
-sequence only correlates a response; the sealed sequence is authoritative for
-replay. The index rejects UID or ID mismatch, stale sequences and repeated
-nonces. A bounded
-cache of the latest 64 sequence/nonce pairs and their responses makes retries
-idempotent: an exact repeat returns the stored response without a second
-mutation; a stale or altered repeat fails. No HMAC format is claimed and no
-cryptographic primitive is implemented locally.
+Credential establishment uses Pact only inside protected signaling:
 
-The invitation code is a bearer secret with no built-in expiry. The index
-bounds outstanding invitations by registration count and lease and revokes
-them with `kc_pact_revoke` on expiry, failure or deregistration. On plain HTTP
-the one-time delivery is not confidential; deployments that require that
-guarantee must protect the signaling hop. After enrollment, control frames
-are authenticated and encrypted by Pact on every transport.
+1. After admission succeeds, the index calls `kc_pact_invite` and sends the
+    invitation through protected signaling. The invitation is a bearer secret;
+    sending it in plaintext is not protected delivery and is forbidden.
+2. The publisher calls `kc_pact_join` and returns the confirmation through the
+    same protected signaling context. The index calls `kc_pact_confirm`.
+    Until confirmation succeeds there is no control authority.
+3. The index calls `kc_pact_seal` for responses and the publisher calls it for
+    requests. Receivers use `kc_pact_size` and `kc_pact_unseal`; plaintext
+    control records are never accepted. `publisher_open` returns only after
+    registration, enrollment and the first authenticated heartbeat.
+
+UID direction is explicit. The index is the inviter: the UID returned by
+`kc_pact_invite` is the remote publisher UID at the index and the local UID at
+the publisher. The UID returned by the publisher's `kc_pact_join` is the
+remote index UID at the publisher and the local UID at the index. The index
+seals to the remote publisher UID and unseals from it; the publisher seals to
+the remote index UID and unseals from it. Peer connections use the same
+inviter/invitee distinction with a fresh UID pair per connection. A public ID
+is never used as a Pact UID.
+
+Each sealed control record binds context explicitly. Its canonical plaintext
+is the literal `REDP2P-CTRL-v1`, operation identifier, direction (1 request, 2
+response), 64-bit big-endian sequence, length-prefixed publication ID,
+length-prefixed session or connection ID, both fixed 36-octet Pact UIDs
+(sender then receiver), a 32-bit big-endian payload length, and the payload.
+The index authenticates every control response with the same context and the
+request sequence; the publisher rejects an unsealed, stale, altered or
+cross-context response before caching or applying its result. The envelope
+sequence only correlates transport messages; the sealed sequence is
+authoritative for replay. A fresh random 64-bit nonce accompanies each
+mutating request.
+
+The index rejects UID, operation, direction, publication, session, sequence or
+nonce mismatches. A cache of at most 64 entries and 65536 total bytes, with at
+most 4096 bytes per stored sealed response, makes exact retries idempotent.
+The oldest entry is evicted when either bound would be exceeded; an
+oversized response is rejected rather than stored. A stale or altered repeat
+fails. No HMAC format is claimed and no cryptographic primitive is implemented
+locally.
+
+The invitation code has no built-in expiry. The index bounds outstanding
+invitations by registration count and lease and calls `kc_pact_revoke` on
+expiry, failure or deregistration. If protected signaling ends, the
+registration is expired and its credential is revoked.
 
 ### Lease, timeout, retry, cancellation and cleanup
 
@@ -259,6 +352,32 @@ External TLS termination uses an HTTP listener with an explicit trusted-proxy
 policy. Pact seals peer records independently for each connection and
 direction; session binding, bounded framing and replay checks remain REDP2P
 policy. TLS never replaces peer encryption on the direct path.
+
+### Dependency limitations
+
+These limits are explicit; none is silently weakened or fixed by modifying a
+dependency:
+
+- libnetl 1.1.0 rejects port zero, has no public bound-port accessor, reports
+    only remote peer ports and may silently use an ephemeral UDP local port.
+    REDP2P verifies UDP endpoints through libstun instead.
+- libpow 1.0.0 supplies opaque proof of work only. It does not authenticate a
+    client, establish freshness or bind a challenge to an operation; REDP2P
+    does that in bounded index state. Its `effort` is expected nonce attempts.
+- libpact 1.0.1 provides enrollment and sealed messages, but invitations are
+    unexpiring bearer secrets and Pact has no replay, ordering, transport or
+    protected invitation-delivery policy. REDP2P supplies those policies and
+    requires protected signaling for enrollment. Pact records do not provide
+    forward secrecy against later compromise of a recipient static key.
+- libtls 1.0.0 moves ciphertext and has no sockets or application protocol. It
+    protects signaling only to its termination point; external TLS has an
+    explicit proxy trust boundary.
+- libhttp 1.0.0 parses one byte stream and borrows parsed values; it does not
+    listen, own sockets or bound input by itself.
+- libkv 1.0.0 has no public capacity or value-size options. REDP2P enforces
+    all collection bounds.
+- librstrm 1.0.0 supplies framing and reliable ordering, not authentication,
+    encryption or replay protection.
 
 The registration intent codec in `src/registration.c` is unchanged and remains
 the payload of registration and candidate-update operations. Its exact

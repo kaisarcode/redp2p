@@ -26,6 +26,18 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Specify retry, restart, timeout, cancellation and cleanup behavior.
 - [x] Verify public contracts against the native backup and agreed exclusions.
 
+## Protocol codec
+
+- [x] Define the exact 12-octet envelope, operation identifiers and status
+    identifiers before implementation.
+- [x] Define bounded payload field types and a 64-field cap.
+- [x] Implement envelope and field encode/decode with big-endian integers,
+    exact message length checks and overflow rejection.
+- [x] Implement operation, status, flag, version and payload validation.
+- [x] Cover exact bytes, round trips, malformed input, truncation, trailing
+    octets, oversized bodies, oversized fields and capacity failures.
+- [x] Preserve the existing registration intent codec and its tests unchanged.
+
 ## Build foundation
 
 - [x] Introduce the new public header, library implementation and test entry.
@@ -52,8 +64,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Require certificates and keys only for native TLS; verify HTTPS clients.
 - [ ] Support external TLS termination over an HTTP backend.
 - [ ] Define trusted proxy handling for source limits and observed candidates.
-- [ ] Preserve control-secret protection and authorization in HTTP mode;
-    document confidentiality and trust boundaries.
+- [ ] Reject credential-bearing operations on unprotected HTTP; document
+    confidentiality and trust boundaries for native and terminated TLS.
 - [ ] Bound connection count, request size, parser resources and timeouts.
 - [ ] Implement expiring server-issued libpow challenges using public APIs.
 - [ ] Enforce backend/effort policy, operation binding and single consumption.
@@ -257,13 +269,14 @@ a `Design decisions` section to `doc/protocol.md` before any implementation:
     dynamic candidates with OS entropy and at most 16 public-API binding
     attempts; the selected port is recorded and exposed by
     `kc_redp2p_index_port` or the registration intent.
-- External handle synchronization, concurrent close, callback-driven
-    termination and borrowed client lifetimes are defined in the public header
-    and design section.
+- Handle lifetime, close behavior, callback-driven termination and borrowed
+    client lifetimes were defined here; the later codec checkpoint changed the
+    contract to require application synchronization of calls and close.
 - Publication, pending connection and connection/channel state machines are
     explicit, including recovery without ID takeover.
-- Nine bounded HTTP operations use a ten-octet envelope, strict request bounds
-    and the unchanged registration intent codec.
+- Nine bounded HTTP operations were given a strict request bound and the
+    unchanged registration intent codec. The stated ten-octet envelope was a
+    counting error corrected to 12 octets in the codec checkpoint.
 - Control credentials use one-use Pact invitation, join and confirm, then
     Pact-sealed control frames with publication ID, monotonic sequence, fresh
     nonce and a bounded 64-entry idempotent replay cache. No new cryptographic
@@ -278,3 +291,41 @@ No network role, signaling or state machine was implemented. `kcs .`,
 `make all`, `make test`, `make test wine` and `make dist all` passed again.
 Tests: 3 run, 0 failed in both native and Wine runs. All 21 packages were
 regenerated with one `redp2p/` root and the expected artifacts.
+
+### Protocol codec checkpoint
+
+Resolved the design review findings in `PLAN.md`, `TASKS.md`,
+`doc/protocol.md` and `src/libredp2p.h`:
+
+- The envelope is 12 octets with exact offsets, nine operation identifiers and
+    fifteen response status identifiers. Requests use status zero; responses
+    use a nonzero status and no flags.
+- `pow_effort` is the public libpow expected nonce-attempt count, not a
+    difficulty-bit count; no conversion is performed.
+- Admission, password and VIP policies apply to every registration.
+    Credential-bearing operations require protected signaling; plain HTTP is
+    limited to public reads. Pact invitation delivery is never treated as
+    protected by itself.
+- Local and remote Pact UIDs are explicit for control and peer relationships.
+- Sealed control records bind operation, direction, publication, session, UIDs
+    and sequence; responses are authenticated with the same context.
+- The replay cache is bounded by 64 entries, 65536 total bytes and 4096 bytes
+    per response.
+- Both signaling participants are authorized; publication and connection IDs
+    are not credentials.
+- UDP local ports come from libstun's owned transport and
+    `kc_stun_client_local()`; libnetl's requested port is never advertised.
+- Handle lifetime requires application synchronization. Owned handles remain
+    valid until explicitly closed.
+- Dependency limitations are documented without modifying dependencies or
+    weakening the security contract.
+
+Implemented only `src/protocol.c` and `src/protocol.h`: envelope and field
+codecs, operation/status validation, bounded fields, exact length checks and
+integer overflow rejection. `src/registration.c` and its tests are unchanged.
+No listener, signaling operation or peer connection was added.
+
+`kcs .`, `make all`, `make test`, `make test wine` and `make dist all` passed.
+Tests: 7 run, 0 failed in both native and Wine runs. All 21 Kaiman-style
+packages were regenerated and inspected for one `redp2p/` root and the
+expected artifacts.

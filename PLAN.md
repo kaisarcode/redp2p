@@ -74,16 +74,20 @@ and close. Free, strerror and version are the only shared utilities.
 Opening is synchronous. `publisher_open` succeeds only after registration and
 readiness to accept consumers; it does not establish a consumer channel. The
 connect callback is the application admission point and precedes receive
-callbacks for that client. Opened handles are owned by the caller, callback
-handles are borrowed, and calls on one handle are serialized without external
-locking. Receive buffers are borrowed for the callback duration.
+callbacks for that client. Opened handles are owned by the caller and remain
+valid until their matching `close`; terminal events and callbacks never free
+or invalidate them. Callback handles are borrowed. The application must
+serialize calls on one handle and synchronize `close` with those calls;
+the library only guarantees that callbacks for one channel do not overlap.
+Receive buffers are borrowed for the callback duration.
 
 TCP send accepts bytes into a bounded queue and reports renewed capacity
 through drain. Temporary fullness returns `KC_REDP2P_EBUSY`; a payload that
 cannot fit an empty queue returns `KC_REDP2P_ETOOBIG`. UDP preserves one
 datagram per send and receive. Directional shutdown preserves queued output
-and reports peer EOF separately. Close prevents new callbacks, invalidates the
-handle on return and defers release until current calls and callbacks finish.
+and reports peer EOF separately. The application synchronizes close with
+calls on the same handle; the library prevents new callbacks and invalidates
+the handle on return.
 
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
@@ -127,8 +131,9 @@ to HTTP or embed a shared production private key.
 Plain HTTP supplies no transport confidentiality or server authentication.
 Do not assume that HTTP is confidential merely because a proxy is deployed.
 Document the trust boundary of the proxy-to-index hop and protect that hop
-as required by the deployment. Keep the index usable on HTTP without
-requiring a local certificate or private key.
+as required by the deployment. An HTTP listener needs no local certificate or
+private key and serves challenge, lookup and list; credential-bearing
+operations require protected signaling as described below.
 
 Maintain independent bounded state for registrations, admission challenges,
 pending connections and source/target rate accounting. Use libkv for suitable
@@ -153,28 +158,35 @@ rules are specified in [Design decisions](doc/protocol.md#design-decisions).
 
 Use public libpow challenge, solve and verify operations; keep challenge
 entities opaque. Explicitly select the configured backend, including HashWX
-where supported. Bind issuance to its intended operation and relevant
-registration data in index state, enforce configured effort and expiration,
-and atomically consume valid challenges once. Bound challenge issuance by
-source and globally; prune expired entries and reject capacity exhaustion.
-Preserve any stronger relevant backup admission guarantee without inventing
-private libpow formats.
+where supported. `pow_effort` is the public API's expected nonce-attempt
+count, not a difficulty-bit count; it is passed unchanged and zero disables
+challenges. Bind issuance to its intended operation and relevant registration
+data in index state, enforce configured effort and expiration, and atomically
+consume valid challenges once. Bound challenge issuance by source and
+globally; prune expired entries and reject capacity exhaustion. Preserve any
+stronger relevant backup admission guarantee without inventing private libpow
+formats.
 
-Retain global admission passwords, VIP ID reservations and reserved seats.
-Separate admission policy from control authority. A public ID never grants
-control privileges. Associate a securely generated private control credential
-and monotonic sequence with each registration. Authenticate control
-requests independently of HTTP or HTTPS, validate ownership and sequence
-before any mutation or destructive read, reject stale and cross-publication
-requests, and scope credentials to the index and registration. Preserve the
-backup's secret protection and proof-of-possession guarantees where required
-without assuming TLS is present. Do not transmit reusable control or
-admission secrets in cleartext as a substitute for those guarantees. Define
-credential establishment and request authentication using available vetted
-primitives before implementing the wire protocol. Define retry, restart and lost-response behavior
-so control sequences do not silently invalidate legitimate publishers or
-permit replay. Do not claim support for the old HMAC format unless it is
-actually implemented.
+Retain global admission passwords, VIP ID reservations and reserved seats and
+enforce them for every registration regardless of signaling transport. A
+public ID never grants control privileges. Credential-bearing operations
+require protected signaling: verified native TLS or an explicitly trusted
+HTTPS terminator with a protected backend hop. Plain HTTP is limited to
+challenge, lookup and list; it rejects credential-bearing operations rather
+than carrying reusable secrets in cleartext. This is a documented dependency
+limitation, not a policy relaxation.
+
+Establish control credentials with Pact invite, join and confirm inside that
+protected signaling path. A Pact invitation is a bearer secret, never itself
+protected delivery. Keep local and remote UIDs explicit: the index's returned
+invitation UID is the remote publisher UID, and the publisher's returned join
+UID is the remote index UID. Seal both requests and responses with Pact. Bind
+each sealed record to operation, direction, publication, session, both UIDs
+and sequence; authenticate responses before applying or caching them. Bound
+the replay cache by entry count, total bytes and stored response size. Define
+retry, restart and lost-response behavior so legitimate publishers are not
+silently invalidated and replay is rejected. Do not claim support for the old
+HMAC format.
 
 Bound registration count, pending requests per publisher and globally,
 signaling messages and bytes, source/target token buckets, HTTP input,
@@ -204,18 +216,26 @@ validated candidates and completes establishment within a bounded timeout.
 The consumer does not consume a publisher registration seat.
 
 Use a distinct unguessable connection identifier and bounded handshake
-state for every attempt. Scope signaling reads and writes to the intended
-publisher or connection participant; another consumer must not drain,
-replace or confirm its neighbor's pending session. Separate pending and
-established state. Failure or closure of one connection does not close
-other clients or stop the publication.
+state for every attempt. A consumer must prove it owns that connection with
+its Pact enrollment record; a publisher must present an authenticated control
+credential for the target publication. A public publication ID or connection
+ID alone is insufficient authorization. Scope signaling reads and writes to
+the intended participant; another consumer must not drain, replace or confirm
+its neighbor's pending session. Separate pending and established state.
+Failure or closure of one connection does not close other clients or stop the
+publication.
 
 ## UDP path and session dispatch
 
-Use libstun through its public mapping and datagram APIs. Maintain the
-mapping on the same UDP socket used for peer traffic. Support appropriate
-host, server-reflexive and index-observed candidates without TURN. Select
-viable direct routes using bounded, authenticated connection checks and
+Use libstun through its public mapping and datagram APIs. Own the UDP socket
+with the libstun client so `kc_stun_client_local()` reports the actual bound
+endpoint and `kc_stun_client_mapped()` reports the public mapping. libnetl
+has no public bound-port accessor, rejects port zero and may bind an ephemeral
+UDP port silently; its requested port and `kc_netl_peer_port()` are not
+advertised. Without a successful mapping transaction, no UDP candidate is
+advertised and UDP registration fails closed. Support appropriate host,
+server-reflexive and index-observed candidates without TURN. Select viable
+direct routes using bounded, authenticated connection checks and
 retry/timeouts. Do not treat an observed IP and declared port as proof of a
 public UDP mapping.
 
@@ -281,11 +301,12 @@ to libnetl.
 
 ## Source and build
 
-Keep src/libredp2p.h, src/libredp2p.c, src/redp2p.c and src/test.c.
-Use short responsibility-specific filenames such as index.c, publisher.c,
-consumer.c and session.c only when needed. Keep private helpers local;
-introduce private headers only for real shared contracts. No duplicate
-libredp2p prefixes in private filenames or generic framework.
+Keep src/libredp2p.h, src/libredp2p.c, src/registration.c/h,
+src/protocol.c/h, src/redp2p.c and src/test.c. Use short
+responsibility-specific filenames such as index.c, publisher.c, consumer.c
+and session.c only when needed. Keep private helpers local; introduce private
+headers only for real shared contracts. No duplicate libredp2p prefixes in
+private filenames or generic framework.
 
 Retain Make, CMake, Ninja, manifest version authority, platform/architecture
 targets and project-local dependency acquisition. Remove the rewrite guard
@@ -317,6 +338,7 @@ identity verification is outside the generic CLI protocol.
 ## Implementation sequence
 
 - Define public API, wire state machines and security invariants.
+- Implement and test the private bounded envelope and field codec.
 - Implement the HTTP index with optional TLS and verify authorization and
     resource policies in both modes.
 - Implement publisher registration, renewal, discovery and signaling.
