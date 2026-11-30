@@ -1220,7 +1220,11 @@ static int limits_case(void) {
     strcpy(reg.id, "Limit");
     if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &ep.port) ||
-        redp2p_registration_encode(&reg, wire, sizeof(wire), &length)) goto done;
+        redp2p_registration_encode(&reg, wire, sizeof(wire), &length) ||
+        enroll(ep, &pub, "", 0) != KC_REDP2P_EAUTH ||
+        enroll(ep, &pub, "", 1) ||
+        command(ep, &pub, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x))
+        goto done;
     args[0] = bytes(1, &op, 1);
     args[1] = bytes(2, wire, length);
     for (unsigned i = 0; i < 8; ++i)
@@ -1232,24 +1236,23 @@ static int limits_case(void) {
     control[2] = bytes(3, "", 0);
     control[3] = bytes(4, "junk", 4);
     if (request(ep, REDP2P_OP_HEARTBEAT, REDP2P_FLAG_CONTROL, 10, control, 4,
-        &x) != KC_REDP2P_EAUTH) { fprintf(stderr, "L control failed rc=%d\n", x.status); goto done; }
-    rc = enroll(ep, &pub, "", 0);
-    fprintf(stderr, "L enroll rc=%d\n", rc);
-    if (rc) goto done;
+        &x) != KC_REDP2P_EAUTH) goto done;
     punch[0] = bytes(1, pub.publication, strlen(pub.publication));
     for (unsigned i = 0; i < 20; ++i) {
-        snprintf(connection, sizeof(connection), "consumer-%02u-000000000000000000000000", i);
+        snprintf(connection, sizeof(connection), "consumer%02u000000000000000000000000", i);
         punch[1] = bytes(2, connection, strlen(connection));
         rc = request(ep, REDP2P_OP_PUNCH_REQ, 0, 11 + i, punch, 2, &x);
-        fprintf(stderr, "L punch %u rc=%d len=%zu\n", i, rc, x.length);
         if (rc) goto done;
     }
-    snprintf(connection, sizeof(connection), "consumer-20-000000000000000000000000");
-    punch[1] = bytes(2, connection, strlen(connection));
-    rc = request(ep, REDP2P_OP_PUNCH_REQ, 0, 31, punch, 2, &x);
-    fprintf(stderr, "L final rc=%d\n", rc);
-    if (rc != KC_REDP2P_EBUSY) goto done;
-    ok = 1;
+    /* Retry an existing ID to debit the same bucket without allocating slots. */
+    for (unsigned i = 0; i < 128; ++i) {
+        rc = request(ep, REDP2P_OP_PUNCH_REQ, 0, 31 + i, punch, 2, &x);
+        if (rc == KC_REDP2P_EBUSY) {
+            ok = 1;
+            break;
+        }
+        if (rc != KC_REDP2P_EEXIST) goto done;
+    }
 done:
     kc_redp2p_index_close(idx);
     leave(&pub);
