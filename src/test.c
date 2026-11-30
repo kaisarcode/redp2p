@@ -30,6 +30,7 @@ typedef SOCKET test_socket;
 #define remove_dir _rmdir
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -162,9 +163,20 @@ static int start_child(char *const args[], child_process *child) {
         if (n <= 0 || (size_t)n >= sizeof(command) - pos) return 0;
         pos += (size_t)n;
     }
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), NULL, TRUE};
+    HANDLE sink = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (sink == INVALID_HANDLE_VALUE) return 0;
     info.cb = sizeof(info);
-    if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW,
-        NULL, NULL, &info, &process)) return 0;
+    info.dwFlags = STARTF_USESTDHANDLES;
+    info.hStdInput = sink;
+    info.hStdOutput = sink;
+    info.hStdError = sink;
+    BOOL started = CreateProcessA(NULL, command, NULL, NULL, TRUE,
+        CREATE_NO_WINDOW, NULL, NULL, &info, &process);
+    CloseHandle(sink);
+    if (!started) return 0;
     *child = process.hProcess;
     CloseHandle(process.hThread);
     return 1;
@@ -172,6 +184,10 @@ static int start_child(char *const args[], child_process *child) {
     *child = fork();
     if (*child == (child_process)-1) return 0;
     if (!*child) {
+        int sink = open("/dev/null", O_RDWR);
+        if (sink < 0 || dup2(sink, STDOUT_FILENO) < 0 ||
+            dup2(sink, STDERR_FILENO) < 0) _exit(127);
+        if (sink > STDERR_FILENO) close(sink);
         execv(cli(), args);
         _exit(127);
     }
