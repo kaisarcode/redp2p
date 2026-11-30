@@ -2021,7 +2021,7 @@ done:
 static int direct_stun_timeout_case(void) {
     redp2p_direct *sink = NULL, *direct = NULL;
     redp2p_udp_endpoint target, local, mapped;
-    char authority[64];
+    char authority[REDP2P_UDP_HOST + 6];
     int ok = 0;
     if (redp2p_direct_open(&sink, "127.0.0.1", 0, NULL, 0) ||
         redp2p_direct_local(sink, &target)) goto done;
