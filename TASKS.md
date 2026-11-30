@@ -446,3 +446,17 @@ application delivery. Stage 6 integrates the public runtimes. Production
 client HTTPS and HashWX rejection are already tested; pub/con CLI
 integration is still pending. The existing index HTTP sealed-control policy
 and response-loss verification remain open review items.
+
+### Candidate collection checkpoint
+
+Added the private candidate module and shared registration validation.
+Candidates are numeric, deduplicated and limited to eight entries.
+Wildcard binds enumerate active interfaces of the socket family; explicit
+binds contribute only their actual eligible address. All host candidates
+use the actual bound port. A valid STUN result reserves capacity and uses
+its mapped port. Pending, failed or ineligible mappings are omitted.
+Android API 21-23 uses an IPv4 interface-query fallback; later versions
+use getifaddrs when available. IPv6 wildcard enumeration on the legacy
+fallback is unavailable. Windows uses GetAdaptersAddresses and iphlpapi.
+Two additional contract cases bring the suite to 29. Validation remains
+pending; candidate collection is not marked complete until it passes.

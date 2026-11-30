@@ -33,6 +33,12 @@ typedef struct {
 } redp2p_registration;
 
 /**
+ * Check one numeric candidate using the registration wire policy.
+ * @return Nonzero for an eligible unicast endpoint.
+ */
+int redp2p_candidate_valid(const redp2p_candidate *candidate);
+
+/**
  * Serialize a publisher's proposed endpoints in caller-selected probe order.
  * @return Status. Size is reset on failure.
  */

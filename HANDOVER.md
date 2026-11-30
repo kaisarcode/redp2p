@@ -341,3 +341,15 @@ tasks are now marked complete in TASKS.md.
 
 Next: collect validated host and reflexive candidates, then establish
 authenticated per-session routing and candidate checks with Pact.
+
+## Candidate collection checkpoint
+
+Added `candidate.c/.h` for bounded local candidate snapshots using
+`transport.c` and the shared registration validation policy. Host addresses
+come from the actual bind or active interfaces of its address family;
+a successful eligible STUN mapping reserves a candidate slot. All host
+ports are actual bound ports. Invalid, duplicate and wildcard destinations
+are not advertised. Android API 21-23 uses an IPv4 interface-query fallback;
+legacy IPv6 wildcard enumeration is unavailable. Windows adds the native
+iphlpapi system dependency. The suite now declares 29 cases; validation
+is pending. Next: scoped candidate exchange and provisional path state.

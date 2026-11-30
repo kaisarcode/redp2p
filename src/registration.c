@@ -28,8 +28,9 @@ static int valid_id(const char *id, size_t length) {
  * Check the address and port before allowing any peer to probe them.
  * @return Nonzero for an admissible numeric unicast destination.
  */
-static int valid_candidate(const redp2p_candidate *candidate) {
+int redp2p_candidate_valid(const redp2p_candidate *candidate) {
     static const uint8_t zero[16] = {0};
+    if (!candidate) return 0;
     const uint8_t *address = candidate->address;
     if (!candidate->port || (candidate->type != REDP2P_HOST &&
         candidate->type != REDP2P_REFLEXIVE)) return 0;
@@ -50,7 +51,7 @@ static int valid_candidate(const redp2p_candidate *candidate) {
 static int unique_candidate(const redp2p_registration *registration,
     size_t index) {
     const redp2p_candidate *current = &registration->candidates[index];
-    if (!valid_candidate(current)) return 0;
+    if (!redp2p_candidate_valid(current)) return 0;
     for (size_t i = 0; i < index; ++i) {
         const redp2p_candidate *other = &registration->candidates[i];
         if (other->family == current->family && other->port == current->port &&

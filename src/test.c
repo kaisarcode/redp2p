@@ -15,6 +15,7 @@
 #include "publication.h"
 #include "rendezvous.h"
 #include "transport.h"
+#include "candidate.h"
 #include "libstun.h"
 #include "registration.h"
 #include "libhttp.h"
@@ -2047,6 +2048,97 @@ done:
 }
 
 /**
+ * Verify numeric candidate validation, deduplication and capacity.
+ * @return Nonzero on success.
+ */
+static int candidate_add_case(void) {
+    redp2p_registration r = {0};
+    redp2p_udp_endpoint host = {"10.0.0.1", 1234};
+    redp2p_udp_endpoint mapped = {"198.51.100.1", 4567};
+    redp2p_udp_endpoint parsed = {0};
+    const char *invalid[] = {"0.0.0.0", "127.0.0.1", "224.0.0.1",
+        "::", "::1", "ff02::1", "fe80::1", "::ffff:10.0.0.1",
+        "localhost"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        redp2p_udp_endpoint endpoint = {0};
+        memcpy(endpoint.host, invalid[i], strlen(invalid[i]) + 1);
+        endpoint.port = host.port;
+        if (redp2p_candidate_add(&r, &endpoint, REDP2P_HOST)
+            != KC_REDP2P_EINVAL || r.count) return 0;
+    }
+    if (redp2p_candidate_add(&r, &host, REDP2P_HOST) ||
+        redp2p_candidate_add(&r, &host, REDP2P_REFLEXIVE) ||
+        r.count != 1 || r.candidates[0].type != REDP2P_HOST ||
+        redp2p_candidate_add(&r, &mapped, REDP2P_REFLEXIVE) ||
+        r.count != 2 ||
+        redp2p_candidate_endpoint(&r.candidates[1], &parsed) ||
+        strcmp(parsed.host, mapped.host) || parsed.port != mapped.port)
+        return 0;
+    redp2p_udp_endpoint ipv6 = {"2001:db8::1", 1234};
+    if (redp2p_candidate_add(&r, &ipv6, REDP2P_HOST) ||
+        redp2p_candidate_endpoint(&r.candidates[2], &parsed) ||
+        strcmp(parsed.host, ipv6.host) || parsed.port != ipv6.port)
+        return 0;
+    while (r.count < REDP2P_CANDIDATES) {
+        ++host.port;
+        if (redp2p_candidate_add(&r, &host, REDP2P_HOST)) return 0;
+    }
+    ++host.port;
+    return redp2p_candidate_add(&r, &host, REDP2P_HOST)
+        == KC_REDP2P_EFULL && r.count == REDP2P_CANDIDATES &&
+        !redp2p_candidate_add(&r, &mapped, REDP2P_REFLEXIVE);
+}
+
+/**
+ * Verify candidate snapshots use the actual socket and replace stale data.
+ * @return Nonzero on success.
+ */
+static int candidate_collect_case(void) {
+    redp2p_direct *direct = NULL;
+    redp2p_udp_endpoint local;
+    redp2p_registration r = {"candidate", KC_REDP2P_UDP, 1, 1,
+        {{REDP2P_HOST, 4, 1, {10, 0, 0, 1}}}};
+    uint8_t wire[REDP2P_INTENT_MAX];
+    size_t size = 0;
+    int ok = 0;
+    if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
+        redp2p_direct_local(direct, &local) ||
+        redp2p_candidates_collect(direct, &r) ||
+        strcmp(r.id, "candidate") || r.mode != KC_REDP2P_UDP ||
+        r.port != local.port ||
+        redp2p_registration_encode(&r, wire, sizeof(wire), &size))
+        goto done;
+    for (size_t i = 0; i < r.count; ++i) {
+        if (r.candidates[i].port != local.port ||
+            r.candidates[i].family != 4 ||
+            r.candidates[i].type != REDP2P_HOST) goto done;
+    }
+    if (r.count) {
+        redp2p_udp_endpoint endpoint;
+        if (redp2p_candidate_endpoint(&r.candidates[0], &endpoint))
+            goto done;
+        redp2p_direct_close(direct);
+        direct = NULL;
+        if (redp2p_direct_open(&direct, endpoint.host, 0, NULL, 0) ||
+            redp2p_direct_local(direct, &local) ||
+            redp2p_candidates_collect(direct, &r) || r.count != 1 ||
+            r.candidates[0].port != local.port ||
+            redp2p_candidate_endpoint(&r.candidates[0], &endpoint) ||
+            strcmp(endpoint.host, local.host)) goto done;
+    }
+    redp2p_direct_close(direct);
+    direct = NULL;
+    if (redp2p_direct_open(&direct, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(direct, &local) ||
+        redp2p_candidates_collect(direct, &r) ||
+        r.count || r.port != local.port) goto done;
+    ok = 1;
+done:
+    redp2p_direct_close(direct);
+    return ok;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -2081,6 +2173,8 @@ int main(void) {
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
+        {"candidates: numeric validation and capacity", candidate_add_case},
+        {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
