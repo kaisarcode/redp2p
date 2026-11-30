@@ -514,3 +514,26 @@ An authorized pending session can retain up to eight distinct eligible
 numeric source endpoints as provisional evidence. The collection neither
 authenticates a source nor authorizes a reply. Only authenticated checks
 with replay protection can select a usable established path.
+
+## Provisional UDP probes and session dispatch
+
+The initial UDP probe is exactly 36 octets: magic 0x80, domain 0x52,
+version 1, sender role (publisher 1 or consumer 2), and the 32 ASCII
+lowercase hexadecimal connection-ID octets. It contains no payload.
+The receiver requires an existing owner-created pending session, the
+opposite role, the exact wire length and an unexpired local deadline.
+Unknown, malformed and expired probes cannot allocate sessions.
+
+The owner drives a bounded pending table (at most 32 slots) on its
+borrowed UDP transport. Each session probes only validated advertised
+targets matching the bound address family, cycling through candidates
+with at least 250 ms between sweeps. A service call attempts at most
+16 sends and advances each eligible session at most once, round-robin.
+Queue pressure delays retry by 25 ms. The owner removes expired slots.
+A received probe never triggers a reply or adds a probe destination.
+
+Provisional selection prefers an observed source matching an advertised
+endpoint in probe order, then the first eligible observation. This is
+untrusted evidence only. Stage 5 must authenticate the route and reject
+replay before using it as a peer channel. No application bytes are
+delivered by the pending-session module.

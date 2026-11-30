@@ -487,3 +487,22 @@ Next: implement bounded UDP hole punching and per-session dispatch in
 stage 4. Allocate pending sessions only from authorized signaling, drop
 unknown IDs without allocating state, and keep observed source endpoints
 provisional until authenticated checks in stage 5.
+
+### Pending session and hole-punch checkpoint
+
+Added `session.c/.h` with owner-created bounded pending sessions, a fixed
+36-octet provisional probe, exact connection ID and direction checks,
+round-robin dispatch and a 16-send budget per service call. At most 32
+pending sessions share a transport; each uses at most eight advertised
+targets compatible with the bound family. Probes are sent only to
+advertised targets, with a 250 ms interval between sweeps and bounded
+pending deadlines. Incoming probes never allocate state or trigger replies.
+A provisional route prefers an observed advertised endpoint, otherwise
+the first eligible observation. None of these observations authorizes data
+or a trusted route before stage 5. The owner removes expired slots.
+
+Two cases exercise malformed/unknown/expired probes, capacity, provisional
+selection and concurrent real local UDP probing. The real socket test
+requires an eligible non-loopback local IPv4 address. The suite declares
+32 cases; the hole-punch and dispatch tasks remain unchecked until local
+validation. Mapping maintenance and authenticated route selection remain open.

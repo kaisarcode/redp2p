@@ -314,3 +314,15 @@ Review items that remain open:
     establishment and real multi-peer data transfer before release.
 
 No release readiness or end-to-end peer transport is claimed.
+
+## Pending session and hole-punch checkpoint
+
+Added `session.c/.h` as the bounded pending-session table over the
+borrowed UDP transport. Only the owner can add authorized signaling
+sessions; incoming fixed probes never create state or generate replies.
+The table bounds pending slots to 32 and each service call to 16 send
+attempts. Provisional selection prefers observed advertised targets,
+otherwise the first observation. No peer authentication or payload
+delivery is implemented. Two new cases bring the suite to 32; local
+validation is pending. Mapping scheduling remains the next stage 4
+increment after this gate.

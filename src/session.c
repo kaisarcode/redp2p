@@ -1,0 +1,296 @@
+/**
+ * session.c - Pending direct session dispatch.
+ * Summary: Schedule bounded UDP probes and isolate provisional routes.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#include "session.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define PROBE_MAGIC 0x80u
+#define PROBE_DOMAIN 0x52u
+#define PROBE_VERSION 1u
+#define PROBE_INTERVAL 250u
+#define PROBE_RETRY 25u
+#define PROBE_BUDGET 16u
+
+typedef struct {
+    char connection[33];
+    redp2p_candidate_paths paths;
+    redp2p_udp_endpoint targets[REDP2P_CANDIDATES];
+    size_t count;
+    size_t cursor;
+    uint64_t expires;
+    uint64_t next;
+} pending_session;
+
+struct redp2p_sessions {
+    redp2p_direct *direct;
+    uint8_t role;
+    uint8_t family;
+    size_t capacity;
+    size_t cursor;
+    pending_session items[];
+};
+
+typedef struct {
+    redp2p_sessions *sessions;
+    uint64_t now;
+} dispatch_context;
+
+/**
+ * Check the exact lowercase hexadecimal connection identifier.
+ * @return Nonzero for a valid connection ID.
+ */
+static int valid_id(const char *connection) {
+    if (!connection) return 0;
+    for (size_t i = 0; i < 32; ++i) {
+        char c = connection[i];
+        if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f'))
+            return 0;
+    }
+    return connection[32] == 0;
+}
+
+/**
+ * Add a bounded delay without overflowing the timestamp.
+ * @return Saturated deadline.
+ */
+static uint64_t deadline(uint64_t now, unsigned delay) {
+    return UINT64_MAX - now < delay ? UINT64_MAX : now + delay;
+}
+
+/**
+ * Find an existing slot without allocating or changing state.
+ * @return Slot index, or table capacity when absent.
+ */
+static size_t find(const redp2p_sessions *sessions, const char *connection) {
+    for (size_t i = 0; i < sessions->capacity; ++i) {
+        const pending_session *item = &sessions->items[i];
+        if (item->connection[0] &&
+            !strcmp(item->connection, connection)) return i;
+    }
+    return sessions->capacity;
+}
+
+/**
+ * Compare canonical numeric endpoints.
+ * @return Nonzero for the same endpoint.
+ */
+static int same_endpoint(const redp2p_udp_endpoint *a,
+    const redp2p_udp_endpoint *b) {
+    return a->port == b->port && !strcmp(a->host, b->host);
+}
+
+/**
+ * Allocate only the owner-selected bounded table.
+ * @return Status.
+ */
+int redp2p_sessions_open(redp2p_sessions **out, redp2p_direct *direct,
+    uint8_t role, size_t capacity) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (!direct || !capacity || capacity > REDP2P_SESSION_LIMIT ||
+        (role != REDP2P_SESSION_PUBLISHER &&
+        role != REDP2P_SESSION_CONSUMER)) return KC_REDP2P_EINVAL;
+    redp2p_udp_endpoint local;
+    int status = redp2p_direct_local(direct, &local);
+    if (status) return status;
+    redp2p_sessions *sessions = calloc(1, sizeof(*sessions) +
+        capacity * sizeof(pending_session));
+    if (!sessions) return KC_REDP2P_ENOMEM;
+    sessions->direct = direct;
+    sessions->role = role;
+    sessions->family = strchr(local.host, ':') ? 6 : 4;
+    sessions->capacity = capacity;
+    *out = sessions;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Install one authorized pending snapshot and its compatible targets.
+ * @return Status.
+ */
+int redp2p_sessions_add(redp2p_sessions *sessions, const char *connection,
+    const redp2p_registration *remote, uint64_t now, unsigned timeout) {
+    if (!sessions || !valid_id(connection) || !remote || !timeout ||
+        timeout > REDP2P_PENDING_MS) return KC_REDP2P_EINVAL;
+    if (find(sessions, connection) != sessions->capacity)
+        return KC_REDP2P_EEXIST;
+    size_t slot = sessions->capacity;
+    for (size_t i = 0; i < sessions->capacity; ++i) {
+        if (!sessions->items[i].connection[0]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == sessions->capacity) return KC_REDP2P_EFULL;
+    uint8_t wire[REDP2P_INTENT_MAX];
+    size_t size;
+    int status = redp2p_registration_encode(remote, wire, sizeof(wire),
+        &size);
+    if (status) return status;
+    pending_session next = {0};
+    memcpy(next.connection, connection, sizeof(next.connection));
+    next.paths.advertised = *remote;
+    next.expires = deadline(now, timeout);
+    next.next = now;
+    for (size_t i = 0; i < remote->count; ++i) {
+        const redp2p_candidate *candidate = &remote->candidates[i];
+        if (candidate->family != sessions->family) continue;
+        status = redp2p_candidate_endpoint(candidate,
+            &next.targets[next.count]);
+        if (status) return status;
+        ++next.count;
+    }
+    sessions->items[slot] = next;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Release one slot for reuse by authorized signaling.
+ * @return Status.
+ */
+int redp2p_sessions_remove(redp2p_sessions *sessions,
+    const char *connection) {
+    if (!sessions || !valid_id(connection)) return KC_REDP2P_EINVAL;
+    size_t slot = find(sessions, connection);
+    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
+    memset(&sessions->items[slot], 0, sizeof(sessions->items[slot]));
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Validate a fixed-size probe and retain only provisional source evidence.
+ * @return Status.
+ */
+int redp2p_sessions_input(redp2p_sessions *sessions,
+    const redp2p_udp_endpoint *source, const void *data, size_t size,
+    uint64_t now) {
+    if (!sessions || !source || !data) return KC_REDP2P_EINVAL;
+    const uint8_t *wire = data;
+    if (size != REDP2P_PROBE_SIZE || wire[0] != PROBE_MAGIC ||
+        wire[1] != PROBE_DOMAIN || wire[2] != PROBE_VERSION ||
+        wire[3] != (sessions->role == REDP2P_SESSION_PUBLISHER ?
+            REDP2P_SESSION_CONSUMER : REDP2P_SESSION_PUBLISHER))
+        return KC_REDP2P_EPROTO;
+    char connection[33];
+    memcpy(connection, wire + 4, 32);
+    connection[32] = 0;
+    if (!valid_id(connection)) return KC_REDP2P_EPROTO;
+    size_t slot = find(sessions, connection);
+    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
+    pending_session *item = &sessions->items[slot];
+    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
+    if (!memchr(source->host, 0, sizeof(source->host)) ||
+        (strchr(source->host, ':') ? 6 : 4) != sessions->family)
+        return KC_REDP2P_EINVAL;
+    return redp2p_candidates_observe(&item->paths, source);
+}
+
+/**
+ * Dispatch one raw datagram on the owning runtime.
+ * @return void.
+ */
+static void receive_probe(const redp2p_udp_endpoint *source,
+    const void *data, size_t size, void *context) {
+    dispatch_context *dispatch = context;
+    (void)redp2p_sessions_input(dispatch->sessions, source, data, size,
+        dispatch->now);
+}
+
+/**
+ * Send one probe to an advertised compatible target only.
+ * @return Status.
+ */
+static int send_probe(redp2p_sessions *sessions, pending_session *item) {
+    uint8_t wire[REDP2P_PROBE_SIZE] = {
+        PROBE_MAGIC, PROBE_DOMAIN, PROBE_VERSION, sessions->role};
+    memcpy(wire + 4, item->connection, 32);
+    return redp2p_direct_send(sessions->direct,
+        &item->targets[item->cursor], wire, sizeof(wire));
+}
+
+/**
+ * Advance each eligible session at most once within the send budget.
+ * @return Shared transport status.
+ */
+int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now) {
+    if (!sessions) return KC_REDP2P_EINVAL;
+    dispatch_context dispatch = {sessions, now};
+    int status = redp2p_direct_service(sessions->direct,
+        receive_probe, &dispatch);
+    if (status) return status;
+    size_t sent = 0;
+    for (size_t i = 0; i < sessions->capacity && sent < PROBE_BUDGET; ++i) {
+        pending_session *item = &sessions->items[sessions->cursor];
+        sessions->cursor = (sessions->cursor + 1) % sessions->capacity;
+        if (!item->connection[0] || !item->count || now >= item->expires ||
+            now < item->next) continue;
+        ++sent;
+        status = send_probe(sessions, item);
+        if (status == KC_REDP2P_ECLOSED) return status;
+        if (status == KC_REDP2P_EBUSY || status == KC_REDP2P_ENOMEM) {
+            item->next = deadline(now, PROBE_RETRY);
+            continue;
+        }
+        item->cursor = (item->cursor + 1) % item->count;
+        item->next = item->cursor ? now : deadline(now, PROBE_INTERVAL);
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Copy the current pending session evidence.
+ * @return Status.
+ */
+int redp2p_sessions_paths(const redp2p_sessions *sessions,
+    const char *connection, uint64_t now, redp2p_candidate_paths *out) {
+    if (!out) return KC_REDP2P_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!sessions || !valid_id(connection)) return KC_REDP2P_EINVAL;
+    size_t slot = find(sessions, connection);
+    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
+    const pending_session *item = &sessions->items[slot];
+    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
+    *out = item->paths;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Prefer an observed advertised target, otherwise the first observation.
+ * @return Status; the endpoint remains provisional.
+ */
+int redp2p_sessions_route(const redp2p_sessions *sessions,
+    const char *connection, uint64_t now, redp2p_udp_endpoint *out) {
+    if (!out) return KC_REDP2P_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!sessions || !valid_id(connection)) return KC_REDP2P_EINVAL;
+    size_t slot = find(sessions, connection);
+    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
+    const pending_session *item = &sessions->items[slot];
+    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
+    if (!item->paths.observed_count) return KC_REDP2P_NOT_FOUND;
+    for (size_t i = 0; i < item->count; ++i) {
+        for (size_t j = 0; j < item->paths.observed_count; ++j) {
+            if (same_endpoint(&item->targets[i], &item->paths.observed[j])) {
+                *out = item->paths.observed[j];
+                return KC_REDP2P_OK;
+            }
+        }
+    }
+    *out = item->paths.observed[0];
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Release all pending state without owning the UDP transport.
+ * @return void.
+ */
+void redp2p_sessions_close(redp2p_sessions *sessions) {
+    free(sessions);
+}

@@ -16,6 +16,7 @@
 #include "rendezvous.h"
 #include "transport.h"
 #include "candidate.h"
+#include "session.h"
 #include "libstun.h"
 #include "registration.h"
 #include "libhttp.h"
@@ -2200,6 +2201,125 @@ static int candidate_observe_case(void) {
 }
 
 /**
+ * Verify unknown probes cannot create sessions or authorize replies.
+ * @return Nonzero on success.
+ */
+static int session_dispatch_case(void) {
+    static const char first[] = "0123456789abcdef0123456789abcdef";
+    static const char second[] = "fedcba9876543210fedcba9876543210";
+    uint8_t wire[REDP2P_PROBE_SIZE] = {0x80, 0x52, 1, 2};
+    redp2p_direct *direct = NULL;
+    redp2p_sessions *sessions = NULL;
+    redp2p_registration remote = {"Session", KC_REDP2P_UDP, 1234, 1,
+        {{REDP2P_HOST, 4, 1234, {10, 1, 2, 3}}}};
+    redp2p_udp_endpoint source = {"10.1.2.4", 2345};
+    redp2p_udp_endpoint advertised = {"10.1.2.3", 1234};
+    redp2p_udp_endpoint route;
+    redp2p_candidate_paths paths;
+    int ok = 0;
+    memcpy(wire + 4, first, 32);
+    if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
+        redp2p_sessions_open(&sessions, direct,
+            REDP2P_SESSION_PUBLISHER, 1) ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 100)
+            != KC_REDP2P_NOT_FOUND ||
+        redp2p_sessions_add(sessions, first, &remote, 100, 500) ||
+        redp2p_sessions_add(sessions, first, &remote, 200, 500)
+            != KC_REDP2P_EEXIST ||
+        redp2p_sessions_add(sessions, second, &remote, 100, 500)
+            != KC_REDP2P_EFULL ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire) - 1, 100)
+            != KC_REDP2P_EPROTO ||
+        redp2p_sessions_route(sessions, first, 100, &route)
+            != KC_REDP2P_NOT_FOUND) goto done;
+    wire[3] = REDP2P_SESSION_PUBLISHER;
+    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101)
+        != KC_REDP2P_EPROTO) goto done;
+    wire[3] = REDP2P_SESSION_CONSUMER;
+    memcpy(wire + 4, second, 32);
+    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101)
+        != KC_REDP2P_NOT_FOUND) goto done;
+    memcpy(wire + 4, first, 32);
+    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 102) ||
+        redp2p_sessions_route(sessions, first, 102, &route) ||
+        route.port != source.port ||
+        redp2p_sessions_input(sessions, &advertised, wire, sizeof(wire), 103) ||
+        redp2p_sessions_route(sessions, first, 103, &route) ||
+        strcmp(route.host, advertised.host) || route.port != advertised.port ||
+        redp2p_sessions_paths(sessions, first, 103, &paths) ||
+        paths.observed_count != 2 || paths.advertised.count != 1 ||
+        redp2p_sessions_route(sessions, first, 600, &route)
+            != KC_REDP2P_ETIMEOUT ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 600)
+            != KC_REDP2P_ETIMEOUT ||
+        redp2p_sessions_remove(sessions, first) ||
+        redp2p_sessions_add(sessions, second, &remote, 600, 500) ||
+        redp2p_sessions_paths(sessions, second, 600, &paths) ||
+        paths.observed_count) goto done;
+    ok = 1;
+done:
+    redp2p_sessions_close(sessions);
+    redp2p_direct_close(direct);
+    return ok;
+}
+
+/**
+ * Exercise three real local sockets and two simultaneous pending routes.
+ * @return Nonzero on success.
+ */
+static int session_punch_case(void) {
+    static const char first[] = "0123456789abcdef0123456789abcdef";
+    static const char second[] = "fedcba9876543210fedcba9876543210";
+    redp2p_direct *pub = NULL, *a = NULL, *b = NULL;
+    redp2p_sessions *publisher = NULL, *one = NULL, *two = NULL;
+    redp2p_registration rp = {"Session", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration ra = rp, rb = rp;
+    redp2p_udp_endpoint host, pa, pb, ap, bp;
+    int ok = 0;
+    if (redp2p_direct_open(&pub, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(pub, &rp) || !rp.count ||
+        redp2p_candidate_endpoint(&rp.candidates[0], &host) ||
+        redp2p_direct_open(&a, host.host, 0, NULL, 0) ||
+        redp2p_direct_open(&b, host.host, 0, NULL, 0) ||
+        redp2p_candidates_collect(a, &ra) ||
+        redp2p_candidates_collect(b, &rb) ||
+        ra.count != 1 || rb.count != 1 ||
+        redp2p_sessions_open(&publisher, pub, REDP2P_SESSION_PUBLISHER, 2) ||
+        redp2p_sessions_open(&one, a, REDP2P_SESSION_CONSUMER, 1) ||
+        redp2p_sessions_open(&two, b, REDP2P_SESSION_CONSUMER, 1) ||
+        redp2p_sessions_add(publisher, first, &ra, 0, 5000) ||
+        redp2p_sessions_add(publisher, second, &rb, 0, 5000) ||
+        redp2p_sessions_add(one, first, &rp, 0, 5000) ||
+        redp2p_sessions_add(two, second, &rp, 0, 5000)) goto done;
+    for (unsigned i = 0; i < 300; ++i) {
+        uint64_t now = (uint64_t)i * 10;
+        if (redp2p_sessions_service(publisher, now) ||
+            redp2p_sessions_service(one, now) ||
+            redp2p_sessions_service(two, now)) goto done;
+        if (!redp2p_sessions_route(publisher, first, now, &pa) &&
+            !redp2p_sessions_route(publisher, second, now, &pb) &&
+            !redp2p_sessions_route(one, first, now, &ap) &&
+            !redp2p_sessions_route(two, second, now, &bp)) {
+            ok = pa.port == ra.port && pb.port == rb.port &&
+                ap.port == rp.port && bp.port == rp.port &&
+                ra.port != rb.port &&
+                redp2p_sessions_route(one, second, now, &pa)
+                    == KC_REDP2P_NOT_FOUND;
+            break;
+        }
+        pause_ms(10);
+    }
+done:
+    redp2p_sessions_close(publisher);
+    redp2p_sessions_close(one);
+    redp2p_sessions_close(two);
+    redp2p_direct_close(pub);
+    redp2p_direct_close(a);
+    redp2p_direct_close(b);
+    return ok;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -2237,6 +2357,8 @@ int main(void) {
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},
+        {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},
+        {"sessions: concurrent UDP probes on one publisher socket", session_punch_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
