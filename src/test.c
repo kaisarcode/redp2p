@@ -1180,9 +1180,12 @@ static int cli_case(void) {
     char *subhelp[] = {(char *)cli(), (char *)"idx", (char *)"--help", NULL};
     char *invalid[] = {(char *)cli(), (char *)"idx", (char *)"--unknown",
         (char *)"1", NULL};
-    char portarg[16];
-    char *server[] = {(char *)cli(), (char *)"idx", (char *)"--listen-host",
-        (char *)"127.0.0.1", (char *)"--listen-port", portarg, NULL};
+    char *bad_endpoint[] = {(char *)cli(), (char *)"idx", NULL, NULL};
+    const char *invalid_endpoints[] = {"127.0.0.1", "127.0.0.1:",
+        "127.0.0.1:65536", ":9876", "::1:9876", "[::1]9876",
+        "[::1]:-1", "[]:9876"};
+    char portarg[32];
+    char *server[] = {(char *)cli(), (char *)"idx", portarg, NULL};
     child_process child = CHILD_NONE;
     endpoint ep = {0};
     exchange x;
@@ -1191,7 +1194,12 @@ static int cli_case(void) {
     if (!run_cli(help, 0) || !run_cli(version, 0) ||
         !run_cli(subhelp, 0) || !run_cli(invalid, 2) || !free_port(&ep.port))
         goto done;
-    snprintf(portarg, sizeof(portarg), "%u", (unsigned)ep.port);
+    for (size_t i = 0; i < sizeof(invalid_endpoints) / sizeof(invalid_endpoints[0]);
+        ++i) {
+        bad_endpoint[2] = (char *)invalid_endpoints[i];
+        if (!run_cli(bad_endpoint, 2)) goto done;
+    }
+    snprintf(portarg, sizeof(portarg), "127.0.0.1:%u", (unsigned)ep.port);
     if (!start_child(server, &child)) goto done;
     for (unsigned i = 0; i < 50; ++i) {
         probe = dial(ep.port);

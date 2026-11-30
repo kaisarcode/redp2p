@@ -17,10 +17,14 @@ implemented yet. See [implementation progress](TASKS.md) for tested behavior.
 ## Index command
 
 ```
-redp2p idx [options]
+redp2p idx 127.0.0.1:9876
 ```
 
-Options are `--listen-host HOST`, `--listen-port PORT`, `--public-url URL`,
+Syntax: `redp2p idx [HOST:PORT] [options]`. Use `[::1]:9876` for IPv6.
+Omitting the endpoint selects loopback and a dynamically chosen port; port
+`0` also selects a dynamic port.
+
+Options are `--public-url URL`,
 `--cert FILE`, `--key FILE`, `--trusted-proxy IP` (repeatable), `--password PASS`,
 `--vip ID:PASS` (repeatable), `--reserved-seats N`, `--max-publications N`,
 `--max-pending N`, `--max-request-bytes N`, `--lease-ms N`, `--pow-effort N`

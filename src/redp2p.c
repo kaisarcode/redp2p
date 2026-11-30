@@ -62,6 +62,33 @@ static int numeric(const char *s, size_t maximum, size_t *out) {
 }
 
 /**
+ * Parse a positional host and port, including bracketed IPv6.
+ * @return Nonzero for a valid endpoint.
+ */
+static int endpoint(char *value, kc_redp2p_index_options_t *options) {
+    char *host = value, *separator;
+    size_t port;
+    if (*host == '[') {
+        ++host;
+        separator = strchr(host, ']');
+        if (!separator || separator[1] != ':' ||
+            !numeric(separator + 2, UINT16_MAX, &port)) return 0;
+    } else {
+        separator = strchr(host, ':');
+        if (!separator || !numeric(separator + 1, UINT16_MAX, &port))
+            return 0;
+    }
+    if (separator == host) return 0;
+    for (const char *p = host; p < separator; ++p)
+        if ((unsigned char)*p <= 32 || *p == '/' || *p == '[' || *p == ']')
+            return 0;
+    *separator = 0;
+    options->listen_host = host;
+    options->listen_port = (uint16_t)port;
+    return 1;
+}
+
+/**
  * Read a bounded TLS identity file with a trailing PEM terminator.
  * @return Owned bytes or NULL.
  */
@@ -88,8 +115,9 @@ static void *identity_file(const char *path, size_t *size) {
  * @return void.
  */
 static void idx_help(void) {
-    puts("Usage: redp2p idx [options]");
-    puts("  --listen-host HOST  --listen-port PORT  --public-url URL");
+    puts("Usage: redp2p idx [HOST:PORT] [options]");
+    puts("  IPv6: [::1]:9876");
+    puts("  --public-url URL");
     puts("  --cert FILE  --key FILE  --trusted-proxy IP (repeatable)");
     puts("  --password PASS  --vip ID:PASS (repeatable)  --reserved-seats N");
     puts("  --max-publications N  --max-pending N  --max-request-bytes N");
@@ -116,7 +144,12 @@ static int run_index(int argc, char **argv) {
     options.vips = vips;
     options.trusted_proxies = proxies;
     options.error = runtime_error;
-    for (int i = 2; i < argc; ++i) {
+    int first = 2;
+    if (first < argc && argv[first][0] != '-') {
+        if (!endpoint(argv[first], &options)) goto done;
+        ++first;
+    }
+    for (int i = first; i < argc; ++i) {
         const char *name = argv[i];
         if (!strcmp(name, "--help") || !strcmp(name, "-h")) {
             idx_help();
@@ -126,8 +159,7 @@ static int run_index(int argc, char **argv) {
         if (++i >= argc) goto done;
         char *value = argv[i];
         size_t n;
-        if (!strcmp(name, "--listen-host")) options.listen_host = value;
-        else if (!strcmp(name, "--public-url")) options.public_url = value;
+        if (!strcmp(name, "--public-url")) options.public_url = value;
         else if (!strcmp(name, "--password")) options.password = value;
         else if (!strcmp(name, "--pow-backend")) options.pow_backend = value;
         else if (!strcmp(name, "--cert")) cert = value;
@@ -140,8 +172,6 @@ static int run_index(int argc, char **argv) {
             *separator = 0;
             vips[options.vip_count++] = (kc_redp2p_vip_t){value, separator + 1};
         } else if (!numeric(value, UINT_MAX, &n)) goto done;
-        else if (!strcmp(name, "--listen-port") && n <= UINT16_MAX)
-            options.listen_port = (uint16_t)n;
         else if (!strcmp(name, "--reserved-seats")) options.reserved_seats = n;
         else if (!strcmp(name, "--max-publications")) options.max_publications = n;
         else if (!strcmp(name, "--max-pending")) options.max_pending = n;
@@ -204,7 +234,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
-        puts("Usage: redp2p idx [options] | --help | --version");
+        puts("Usage: redp2p idx [HOST:PORT] [options] | --help | --version");
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "idx")) return run_index(argc, argv);
