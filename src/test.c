@@ -1244,7 +1244,6 @@ static int limits_case(void) {
         rc = request(ep, REDP2P_OP_PUNCH_REQ, 0, 11 + i, punch, 2, &x);
         if (rc) goto done;
     }
-    /* Retry an existing ID to debit the same bucket without allocating slots. */
     for (unsigned i = 0; i < 128; ++i) {
         rc = request(ep, REDP2P_OP_PUNCH_REQ, 0, 31 + i, punch, 2, &x);
         if (rc == KC_REDP2P_EBUSY) {
