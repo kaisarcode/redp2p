@@ -1206,7 +1206,8 @@ static int cli_case(void) {
         bad_endpoint[2] = (char *)invalid_endpoints[i];
         if (!run_cli(bad_endpoint, 2)) goto done;
     }
-    snprintf(portarg, sizeof(portarg), "127.0.0.1:%u", (unsigned)ep.port);
+    snprintf(portarg, sizeof(portarg), "%s:%u", "127.0.0.1",
+        (unsigned)ep.port);
     if (!start_child(server, &child)) goto done;
     for (unsigned i = 0; i < 50; ++i) {
         probe = dial(ep.port);

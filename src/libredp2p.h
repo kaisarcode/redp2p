@@ -99,7 +99,8 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  * and private key enables a native HTTPS listener. Without it the listener is
  * HTTP, including when the public URL is HTTPS behind a trusted terminator.
  * Publishers and consumers always connect to the index using verified HTTPS.
- * TLS options customize verification; cleartext client transport is unsupported.
+ * TLS options customize verification. Cleartext client transport is
+ * unsupported.
  */
 
 /**
