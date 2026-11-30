@@ -37,7 +37,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 
 | Dependency | Baseline | Responsibility |
 | --- | --- | --- |
-| libnetl.c | 1.1.0 | Bounded persistent TCP/UDP interfaces, directional shutdown and queue accounting. |
+| libnetl.c | 1.2.0 | Bounded persistent TCP/UDP interfaces, directional shutdown and queue accounting. |
 | libhttp.c | 1.0.0 | Incremental HTTP parsing and serialization. |
 | libtls.c | 1.0.0 | Optional authenticated TLS sessions. |
 | libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
@@ -115,10 +115,9 @@ and active connection limits, queue bounds and timeouts for these listeners;
 `kc_netl_disconnect_ex_fn` reports the peer termination reason. Keep the same
 index protocol, state and authorization rules in both modes.
 
-libnetl rejects port zero, so zero in public options means bounded selection
-of a dynamic candidate with `kc_netl_open` attempts, as specified in
-`doc/protocol.md`. The selected port is recorded before the handle is published
-and is fixed for its lifetime.
+The current index selects a dynamic port with bounded `kc_netl_open`
+attempts. libnetl 1.2.0 also supports port zero in explicit TCP LISTEN.
+Record the actual bound port before publishing the handle.
 
 Support native HTTPS and external TLS termination (for example,
 NGINX or Cloudflare Tunnel forwarding to an HTTP listener). Configure the
@@ -227,13 +226,11 @@ publication.
 
 ## UDP path and session dispatch
 
-Use libstun through its public mapping and datagram APIs. Own the UDP socket
-with the libstun client so `kc_stun_client_local()` reports the actual bound
-endpoint and `kc_stun_client_mapped()` reports the public mapping. libnetl
-has no public bound-port accessor, rejects port zero and may bind an ephemeral
-UDP port silently; its requested port and `kc_netl_peer_port()` are not
-advertised. Without a successful mapping transaction, no UDP candidate is
-advertised and UDP registration fails closed. Support appropriate host,
+Use libnetl 1.2.0 as the sole UDP socket owner in explicit bind mode.
+Query the actual local endpoint with `kc_netl_local()`. Compose optional
+libstun mapping transactions through borrowed transport on this socket.
+Host-only operation remains possible without STUN; filter wildcard and
+other ineligible addresses before advertising candidates. Support host,
 server-reflexive and index-observed candidates without TURN. Select viable
 direct routes using bounded, authenticated connection checks and
 retry/timeouts. Do not treat an observed IP and declared port as proof of a
@@ -291,7 +288,7 @@ For UDP, preserve one application datagram per send and receive, with
 authenticated framing, bounded datagram size and replay rejection. Do not
 force unreliable datagrams through a reliable ordered byte stream.
 
-libnetl 1.1.0 supplies the TCP lifecycle directly: `directional` enables
+libnetl 1.2.0 supplies the TCP lifecycle directly: `directional` enables
 `kc_netl_peer_shutdown_write` and `kc_netl_remote_eof_fn`, `disconnect_ex`
 reports termination reasons, and `drain`, deadlines, abort and queue counters
 bound output. Configure these options and callbacks through the public API;

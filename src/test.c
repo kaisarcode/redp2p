@@ -14,6 +14,8 @@
 #include "index-client.h"
 #include "publication.h"
 #include "rendezvous.h"
+#include "direct.h"
+#include "libstun.h"
 #include "registration.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -1891,6 +1893,159 @@ static int consumer_deadline_case(void) {
         == KC_REDP2P_ECLOSED && !body && !length;
 }
 
+typedef struct {
+    size_t count;
+    redp2p_udp_endpoint source;
+    size_t size;
+    uint8_t bytes[16];
+} direct_result;
+
+/**
+ * Capture a raw datagram on the owning runtime.
+ * @return void.
+ */
+static void capture_direct(const redp2p_udp_endpoint *source,
+    const void *data, size_t size, void *context) {
+    direct_result *result = context;
+    ++result->count;
+    result->source = *source;
+    result->size = size;
+    if (size <= sizeof(result->bytes) && size)
+        memcpy(result->bytes, data, size);
+}
+
+/**
+ * Verify strict binding, optional STUN and independent datagram destinations.
+ * @return Nonzero on success.
+ */
+static int direct_bind_case(void) {
+    redp2p_direct *a = NULL, *b = NULL, *c = NULL, *conflict = NULL;
+    redp2p_udp_endpoint local, one, two, mapped;
+    direct_result first = {0}, second = {0};
+    int ok = 0;
+    if (redp2p_direct_open(&a, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_open(&b, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_open(&c, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(a, &local) ||
+        redp2p_direct_local(b, &one) ||
+        redp2p_direct_local(c, &two)) goto done;
+    if (!local.port || local.port == one.port || one.port == two.port ||
+        local.port == two.port ||
+        redp2p_direct_open(&conflict, "127.0.0.1", local.port, NULL, 0)
+            != KC_REDP2P_ENET || conflict ||
+        redp2p_direct_mapping(a, &mapped) != KC_REDP2P_NOT_FOUND ||
+        redp2p_direct_send(a, &one, "one", 3) ||
+        redp2p_direct_send(a, &two, "two", 3) ||
+        redp2p_direct_send(a, &one, "x", REDP2P_UDP_MAX + 1)
+            != KC_REDP2P_ETOOBIG) goto done;
+    for (unsigned i = 0; i < 200 && (!first.count || !second.count); ++i) {
+        if (redp2p_direct_service(b, capture_direct, &first) ||
+            redp2p_direct_service(c, capture_direct, &second)) goto done;
+        pause_ms(10);
+    }
+    ok = first.count == 1 && second.count == 1 &&
+        first.source.port == local.port && second.source.port == local.port &&
+        first.size == 3 && second.size == 3 &&
+        !memcmp(first.bytes, "one", 3) && !memcmp(second.bytes, "two", 3);
+done:
+    redp2p_direct_close(conflict);
+    redp2p_direct_close(a);
+    redp2p_direct_close(b);
+    redp2p_direct_close(c);
+    return ok;
+}
+
+/**
+ * Drive a real borrowed STUN transaction until its mapping is available.
+ * @return Nonzero on success.
+ */
+static int wait_mapping(redp2p_direct *direct, redp2p_udp_endpoint *mapped,
+    direct_result *unexpected) {
+    for (unsigned i = 0; i < 300; ++i) {
+        if (redp2p_direct_service(direct, capture_direct, unexpected))
+            return 0;
+        int status = redp2p_direct_mapping(direct, mapped);
+        if (!status) return 1;
+        if (status != KC_REDP2P_NOT_FOUND) return 0;
+        pause_ms(10);
+    }
+    return 0;
+}
+
+/**
+ * Verify mapping, refresh and data sends use the same real UDP source port.
+ * @return Nonzero on success.
+ */
+static int direct_stun_case(void) {
+    kc_stun_server_t *server = NULL;
+    kc_stun_server_options_t options = {0};
+    redp2p_direct *direct = NULL, *peer = NULL;
+    redp2p_udp_endpoint local, mapped, refreshed, target;
+    direct_result unexpected = {0}, received = {0};
+    char authority[64];
+    int ok = 0;
+    options.host = "127.0.0.1";
+    if (kc_stun_server(&server, &options)) goto done;
+    snprintf(authority, sizeof(authority), "127.0.0.1:%u",
+        (unsigned)kc_stun_server_port(server));
+    if (redp2p_direct_open(&direct, "127.0.0.1", 0, authority, 2000) ||
+        redp2p_direct_open(&peer, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(direct, &local) ||
+        redp2p_direct_local(peer, &target) ||
+        !wait_mapping(direct, &mapped, &unexpected) ||
+        mapped.port != local.port || strcmp(mapped.host, local.host) ||
+        redp2p_direct_keepalive(direct) ||
+        redp2p_direct_refresh(direct, 2000) ||
+        redp2p_direct_mapping(direct, &refreshed) != KC_REDP2P_NOT_FOUND ||
+        !wait_mapping(direct, &refreshed, &unexpected) ||
+        refreshed.port != mapped.port || strcmp(refreshed.host, mapped.host) ||
+        redp2p_direct_send(direct, &target, "peer", 4)) goto done;
+    for (unsigned i = 0; i < 200 && !received.count; ++i) {
+        if (redp2p_direct_service(peer, capture_direct, &received)) goto done;
+        pause_ms(10);
+    }
+    ok = !unexpected.count && received.count == 1 &&
+        received.source.port == mapped.port && received.size == 4 &&
+        !memcmp(received.bytes, "peer", 4);
+done:
+    redp2p_direct_close(peer);
+    redp2p_direct_close(direct);
+    kc_stun_server_close(server);
+    return ok;
+}
+
+/**
+ * Verify a failed mapping does not invalidate the bound UDP socket.
+ * @return Nonzero on success.
+ */
+static int direct_stun_timeout_case(void) {
+    redp2p_direct *sink = NULL, *direct = NULL;
+    redp2p_udp_endpoint target, local, mapped;
+    char authority[64];
+    int ok = 0;
+    if (redp2p_direct_open(&sink, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(sink, &target)) goto done;
+    snprintf(authority, sizeof(authority), "127.0.0.1:%u",
+        (unsigned)target.port);
+    if (redp2p_direct_open(&direct, "127.0.0.1", 0, authority, 100))
+        goto done;
+    for (unsigned i = 0; i < 200; ++i) {
+        if (redp2p_direct_service(direct, NULL, NULL)) goto done;
+        int status = redp2p_direct_mapping(direct, &mapped);
+        if (status == KC_REDP2P_ETIMEOUT) {
+            ok = !redp2p_direct_local(direct, &local) && local.port &&
+                !redp2p_direct_send(direct, &target, "x", 1);
+            break;
+        }
+        if (status != KC_REDP2P_NOT_FOUND) goto done;
+        pause_ms(10);
+    }
+done:
+    redp2p_direct_close(direct);
+    redp2p_direct_close(sink);
+    return ok;
+}
+
 /**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
@@ -1923,6 +2078,9 @@ int main(void) {
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
         {"consumer: expired pending operations and close", consumer_deadline_case},
+        {"UDP: strict binding and independent destinations", direct_bind_case},
+        {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
+        {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

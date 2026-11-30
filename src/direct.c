@@ -1,0 +1,345 @@
+/**
+ * direct.c - Private shared UDP transport.
+ * Summary: Compose libnetl UDP and borrowed libstun transactions.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#include "direct.h"
+#include "libnetl.h"
+#include "libstun.h"
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+#define OUTPUT_LIMIT (1024u * 1024u)
+#define STUN_TIMEOUT 5000u
+
+typedef struct {
+    redp2p_udp_endpoint source;
+    size_t size;
+    uint8_t bytes[REDP2P_UDP_MAX];
+} datagram;
+
+struct redp2p_direct {
+    kc_netl_t *net;
+    kc_stun_client_t *stun;
+    redp2p_udp_endpoint local;
+    int stun_status;
+    int failure;
+#ifdef _WIN32
+    CRITICAL_SECTION mutex;
+#else
+    pthread_mutex_t mutex;
+#endif
+    size_t head;
+    size_t count;
+    datagram queue[REDP2P_UDP_QUEUE];
+};
+
+/**
+ * Acquire the callback queue lock.
+ * @return void.
+ */
+static void lock(redp2p_direct *direct) {
+#ifdef _WIN32
+    EnterCriticalSection(&direct->mutex);
+#else
+    pthread_mutex_lock(&direct->mutex);
+#endif
+}
+
+/**
+ * Release the callback queue lock.
+ * @return void.
+ */
+static void unlock(redp2p_direct *direct) {
+#ifdef _WIN32
+    LeaveCriticalSection(&direct->mutex);
+#else
+    pthread_mutex_unlock(&direct->mutex);
+#endif
+}
+
+/**
+ * Convert network library statuses to the transport contract.
+ * @return REDP2P status.
+ */
+static int net_status(int status) {
+    switch (status) {
+        case KC_NETL_OK: return KC_REDP2P_OK;
+        case KC_NETL_EINVAL: return KC_REDP2P_EINVAL;
+        case KC_NETL_ENOMEM: return KC_REDP2P_ENOMEM;
+        case KC_NETL_EBUSY: return KC_REDP2P_EBUSY;
+        case KC_NETL_ECLOSED: return KC_REDP2P_ECLOSED;
+        case KC_NETL_ETIMEDOUT: return KC_REDP2P_ETIMEOUT;
+        default: return KC_REDP2P_ENET;
+    }
+}
+
+/**
+ * Convert mapping library statuses to the transport contract.
+ * @return REDP2P status.
+ */
+static int stun_status(int status) {
+    switch (status) {
+        case KC_STUN_OK: return KC_REDP2P_OK;
+        case KC_STUN_PENDING: return KC_REDP2P_NOT_FOUND;
+        case KC_STUN_EINVAL: return KC_REDP2P_EINVAL;
+        case KC_STUN_ENOMEM: return KC_REDP2P_ENOMEM;
+        case KC_STUN_ETIMEOUT: return KC_REDP2P_ETIMEOUT;
+        case KC_STUN_EPROTO: return KC_REDP2P_EPROTO;
+        case KC_STUN_EAUTH:
+        case KC_STUN_EREJECTED: return KC_REDP2P_EAUTH;
+        case KC_STUN_ECLOSED: return KC_REDP2P_ECLOSED;
+        default: return KC_REDP2P_ENET;
+    }
+}
+
+/**
+ * Copy an endpoint without retaining a borrowed address.
+ * @return Status.
+ */
+static int copy_endpoint(redp2p_udp_endpoint *out, const char *host,
+    uint16_t port) {
+    if (!out) return KC_REDP2P_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (!host || !*host || strlen(host) >= sizeof(out->host) || !port)
+        return KC_REDP2P_EINVAL;
+    memcpy(out->host, host, strlen(host) + 1);
+    out->port = port;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Copy received bytes into the bounded worker-to-runtime queue.
+ * @return void.
+ */
+static void received(kc_netl_peer_t *peer, const void *data, size_t size,
+    void *context) {
+    redp2p_direct *direct = context;
+    if (size > REDP2P_UDP_MAX) return;
+    lock(direct);
+    if (direct->count < REDP2P_UDP_QUEUE && !direct->failure) {
+        size_t index = (direct->head + direct->count) % REDP2P_UDP_QUEUE;
+        datagram *entry = &direct->queue[index];
+        if (!copy_endpoint(&entry->source, kc_netl_peer_host(peer),
+            kc_netl_peer_port(peer))) {
+            entry->size = size;
+            if (size) memcpy(entry->bytes, data, size);
+            ++direct->count;
+        }
+    }
+    unlock(direct);
+}
+
+/**
+ * Publish an asynchronous transport failure to the owning runtime.
+ * @return void.
+ */
+static void failed(int status, void *context) {
+    redp2p_direct *direct = context;
+    lock(direct);
+    direct->failure = net_status(status);
+    unlock(direct);
+}
+
+/**
+ * Send a STUN request through the existing libnetl socket.
+ * @return Zero on success.
+ */
+static int stun_send(void *context, const kc_stun_endpoint_t *peer,
+    const void *data, size_t size) {
+    redp2p_direct *direct = context;
+    kc_netl_endpoint_t destination = {peer->host, peer->port};
+    return kc_netl_send(direct->net, data, size, &destination);
+}
+
+/**
+ * Open the transport and prepare an optional borrowed STUN client.
+ * @return Status.
+ */
+int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
+    const char *stun, unsigned timeout) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (stun && !*stun) return KC_REDP2P_EINVAL;
+    redp2p_direct *direct = calloc(1, sizeof(*direct));
+    if (!direct) return KC_REDP2P_ENOMEM;
+#ifdef _WIN32
+    InitializeCriticalSection(&direct->mutex);
+#else
+    if (pthread_mutex_init(&direct->mutex, NULL)) {
+        free(direct);
+        return KC_REDP2P_ENET;
+    }
+#endif
+    kc_netl_options_t options = {0};
+    options.host = host;
+    options.port = port;
+    options.protocol = KC_NETL_UDP;
+    options.udp_mode = KC_NETL_UDP_BIND;
+    options.max_total_queued_bytes = OUTPUT_LIMIT;
+    int status = net_status(kc_netl_open(&direct->net, &options, received,
+        NULL, failed, direct));
+    if (status) goto error;
+    kc_netl_endpoint_t local = {0};
+    status = net_status(kc_netl_local(direct->net, &local));
+    if (status) goto error;
+    status = copy_endpoint(&direct->local, local.host, local.port);
+    if (status) goto error;
+    direct->stun_status = KC_STUN_PENDING;
+    if (stun) {
+        kc_stun_transport_t transport = {direct, stun_send};
+        kc_stun_client_options_t mapping = {0};
+        mapping.peer.host = stun;
+        mapping.transport = &transport;
+        mapping.timeout_ms = timeout ? timeout : STUN_TIMEOUT;
+        status = stun_status(kc_stun_client(&direct->stun, &mapping));
+        if (status) goto error;
+    }
+    *out = direct;
+    return KC_REDP2P_OK;
+error:
+    redp2p_direct_close(direct);
+    return status;
+}
+
+/**
+ * Return the verified bound address and port.
+ * @return Status.
+ */
+int redp2p_direct_local(const redp2p_direct *direct,
+    redp2p_udp_endpoint *endpoint) {
+    if (!endpoint) return KC_REDP2P_EINVAL;
+    memset(endpoint, 0, sizeof(*endpoint));
+    if (!direct) return KC_REDP2P_EINVAL;
+    *endpoint = direct->local;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Queue a datagram without creating another socket.
+ * @return Status.
+ */
+int redp2p_direct_send(redp2p_direct *direct,
+    const redp2p_udp_endpoint *destination, const void *data, size_t size) {
+    if (!direct || !destination || !destination->host[0] ||
+        !memchr(destination->host, 0, sizeof(destination->host)) ||
+        !destination->port || (!data && size)) return KC_REDP2P_EINVAL;
+    if (size > REDP2P_UDP_MAX) return KC_REDP2P_ETOOBIG;
+    kc_netl_endpoint_t target = {destination->host, destination->port};
+    return net_status(kc_netl_send(direct->net, data, size, &target));
+}
+
+/**
+ * Take one queued datagram and release its slot before dispatch.
+ * @return Nonzero when a datagram was available.
+ */
+static int take(redp2p_direct *direct, datagram *out) {
+    lock(direct);
+    int available = direct->count != 0;
+    if (available) {
+        datagram *entry = &direct->queue[direct->head];
+        out->source = entry->source;
+        out->size = entry->size;
+        if (out->size) memcpy(out->bytes, entry->bytes, out->size);
+        direct->head = (direct->head + 1) % REDP2P_UDP_QUEUE;
+        --direct->count;
+    }
+    unlock(direct);
+    return available;
+}
+
+/**
+ * Dispatch STUN separately from untrusted peer traffic.
+ * @return Transport status.
+ */
+int redp2p_direct_service(redp2p_direct *direct,
+    redp2p_datagram_fn receive, void *context) {
+    if (!direct) return KC_REDP2P_EINVAL;
+    lock(direct);
+    int failure = direct->failure;
+    unlock(direct);
+    if (failure) return failure;
+    datagram packet;
+    for (size_t i = 0; i < REDP2P_UDP_QUEUE && take(direct, &packet); ++i) {
+        if (kc_stun_is_message(packet.bytes, packet.size)) {
+            if (direct->stun) {
+                kc_stun_endpoint_t source = {packet.source.host,
+                    packet.source.port};
+                direct->stun_status = kc_stun_client_receive(direct->stun,
+                    &source, packet.bytes, packet.size);
+            }
+        } else if (receive) {
+            receive(&packet.source, packet.bytes, packet.size, context);
+        }
+    }
+    if (direct->stun)
+        direct->stun_status = kc_stun_client_poll(direct->stun, 0);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Copy the current mapping only after a successful Binding transaction.
+ * @return Status.
+ */
+int redp2p_direct_mapping(const redp2p_direct *direct,
+    redp2p_udp_endpoint *endpoint) {
+    if (!endpoint) return KC_REDP2P_EINVAL;
+    memset(endpoint, 0, sizeof(*endpoint));
+    if (!direct) return KC_REDP2P_EINVAL;
+    if (!direct->stun) return KC_REDP2P_NOT_FOUND;
+    int status = stun_status(direct->stun_status);
+    if (status) return status;
+    const kc_stun_endpoint_t *mapped = kc_stun_client_mapped(direct->stun);
+    if (!mapped) return KC_REDP2P_EPROTO;
+    return copy_endpoint(endpoint, mapped->host, mapped->port);
+}
+
+/**
+ * Refresh the STUN mapping through the borrowed transport.
+ * @return Status.
+ */
+int redp2p_direct_refresh(redp2p_direct *direct, unsigned timeout) {
+    if (!direct) return KC_REDP2P_EINVAL;
+    if (!direct->stun) return KC_REDP2P_NOT_FOUND;
+    if (direct->stun_status == KC_STUN_PENDING) return KC_REDP2P_EBUSY;
+    int status = kc_stun_client_refresh(direct->stun,
+        timeout ? timeout : STUN_TIMEOUT);
+    if (!status) direct->stun_status = KC_STUN_PENDING;
+    return stun_status(status);
+}
+
+/**
+ * Send a keepalive without changing the socket or mapping transaction.
+ * @return Status.
+ */
+int redp2p_direct_keepalive(redp2p_direct *direct) {
+    if (!direct) return KC_REDP2P_EINVAL;
+    if (!direct->stun) return KC_REDP2P_NOT_FOUND;
+    return stun_status(kc_stun_client_keepalive(direct->stun));
+}
+
+/**
+ * Release the worker, borrowed mapping and bounded queue.
+ * @return void.
+ */
+void redp2p_direct_close(redp2p_direct *direct) {
+    if (!direct) return;
+    kc_netl_close(direct->net);
+    kc_stun_client_close(direct->stun);
+#ifdef _WIN32
+    DeleteCriticalSection(&direct->mutex);
+#else
+    pthread_mutex_destroy(&direct->mutex);
+#endif
+    free(direct);
+}

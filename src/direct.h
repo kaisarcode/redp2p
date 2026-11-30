@@ -1,0 +1,92 @@
+/**
+ * direct.h - Private shared UDP transport.
+ * Summary: Own one bound UDP socket with optional borrowed STUN.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_DIRECT_H
+#define REDP2P_DIRECT_H
+
+#include "libredp2p.h"
+
+#define REDP2P_UDP_MAX 65507u
+#define REDP2P_UDP_QUEUE 16u
+#define REDP2P_UDP_HOST 128u
+
+typedef struct redp2p_direct redp2p_direct;
+
+typedef struct {
+    char host[REDP2P_UDP_HOST];
+    uint16_t port;
+} redp2p_udp_endpoint;
+
+/**
+ * Receive one untrusted non-STUN datagram on the owning runtime.
+ * The endpoint and data are borrowed for this callback only.
+ * The callback must not close or recursively service the transport.
+ * @return void.
+ */
+typedef void (*redp2p_datagram_fn)(const redp2p_udp_endpoint *source,
+    const void *data, size_t size, void *context);
+
+/**
+ * Bind one persistent UDP socket, optionally starting a STUN transaction.
+ * A NULL host selects the IPv4 wildcard; zero port is assigned by the OS.
+ * The STUN authority must resolve to the same family as the bound socket.
+ * All operations are serialized by the owning runtime.
+ * @return Status.
+ */
+int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
+    const char *stun, unsigned timeout);
+
+/**
+ * Copy the verified numeric local endpoint.
+ * @return Status.
+ */
+int redp2p_direct_local(const redp2p_direct *direct,
+    redp2p_udp_endpoint *endpoint);
+
+/**
+ * Queue one datagram to an explicit destination on the bound socket.
+ * @return Status.
+ */
+int redp2p_direct_send(redp2p_direct *direct,
+    const redp2p_udp_endpoint *destination, const void *data, size_t size);
+
+/**
+ * Drive STUN and dispatch a bounded batch of untrusted datagrams.
+ * NULL receive drops non-STUN traffic. STUN status is queried separately.
+ * @return Transport status.
+ */
+int redp2p_direct_service(redp2p_direct *direct,
+    redp2p_datagram_fn receive, void *context);
+
+/**
+ * Copy the current server-reflexive endpoint.
+ * @return OK, NOT_FOUND while disabled or pending, or a mapping error.
+ */
+int redp2p_direct_mapping(const redp2p_direct *direct,
+    redp2p_udp_endpoint *endpoint);
+
+/**
+ * Start another mapping transaction without rebinding the socket.
+ * @return Status.
+ */
+int redp2p_direct_refresh(redp2p_direct *direct, unsigned timeout);
+
+/**
+ * Send one STUN Binding Indication through the existing socket.
+ * @return Status.
+ */
+int redp2p_direct_keepalive(redp2p_direct *direct);
+
+/**
+ * Join the socket worker and release all transport resources.
+ * @return void.
+ */
+void redp2p_direct_close(redp2p_direct *direct);
+
+#endif

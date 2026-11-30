@@ -322,3 +322,17 @@ still `v1.1.0` until the UDP bind extension is released.
 At `55869b0`, the user confirmed `make deps`, `kcs .`, all 21 build targets,
 24 native tests and 24 Wine tests succeeded (zero failures). Distribution
 was not run in this validation. The direct UDP milestone remains next.
+
+## Direct UDP foundation checkpoint
+
+The dependency blocker is resolved: libnetl `v1.2.0` is published at
+`1c07001bd91fb266f347fbee9f91765df6ed458c`, and REDP2P pins that tag.
+The private `direct.c/.h` module owns one strictly bound libnetl UDP
+socket, copies its verified endpoint, bounds input/output resources,
+and composes optional STUN through borrowed transport. STUN polling,
+refresh and keepalive are driven by the owning runtime; raw datagrams
+are untrusted and never application payloads. Three new integration
+cases bring the suite to 27. Validation of this checkpoint is pending.
+
+Next: collect validated host and reflexive candidates, then establish
+authenticated per-session routing and candidate checks with Pact.

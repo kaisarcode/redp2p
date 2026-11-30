@@ -386,3 +386,15 @@ origins to the canonical repository URLs. All 21 build targets succeeded;
 rerun in this validation. The manifest now declares exact Git refs, URLs
 and checkout paths; `make deps` synchronizes independent Git checkouts.
 Direct UDP remains blocked on the planned libnetl extension.
+
+### Direct UDP foundation checkpoint
+
+The user published libnetl `v1.2.0` at
+`1c07001bd91fb266f347fbee9f91765df6ed458c` after local validation.
+REDP2P now requests that exact tag. The private direct transport uses
+strict UDP bind, the actual local endpoint, bounded output and receive
+queues, optional borrowed STUN, and runtime-owned dispatch.
+Three tests exercise no-STUN multidestination sends, local STUN mapping
+and refresh, and mapping timeout without closing the socket.
+Candidate enumeration, authenticated session routing and runtime-owned
+mapping schedules remain open. The 27-case build/test gate is pending.

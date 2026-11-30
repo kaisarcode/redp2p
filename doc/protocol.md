@@ -74,35 +74,31 @@ sequencing, replay handling and cleanup; each dependency supplies only its
 public, stated mechanism. The native JSON/HMAC and control-secret encryption
 format is not reproduced and no compatibility with it is claimed.
 
-### Bounded port selection and verified UDP endpoints
+### Verified local endpoints and optional STUN
 
-libnetl 1.1.0 rejects `options.port == 0` with `KC_NETL_EINVAL` before it
-binds, exposes no public accessor for an interface's bound port, and may bind
-an ephemeral local UDP port when the configured address is not locally
-bindable. REDP2P therefore treats a requested port as unverified until a
-public API confirms it.
+libnetl 1.2.0 provides strict UDP bind and an actual local endpoint query.
+The existing TCP index uses its bounded random-port selection for zero
+and records the successful port. Explicit TCP LISTEN also supports zero
+directly in the new dependency.
 
-For the TCP index listener:
+For publisher and consumer roles, libnetl owns one UDP socket configured
+with `KC_NETL_UDP_BIND`. A zero port requests an OS-assigned port;
+`kc_netl_local()` returns the actual address and port. A failed bind is
+terminal. The requested port and a remote peer's port are never used as
+proof of a bound local endpoint.
 
-1. An explicit port is used in exactly one `kc_netl_open` attempt.
-2. Zero selects a candidate from 49152-65535 using OS cryptographic randomness.
-3. A bind failure (`KC_NETL_ENET`) selects a fresh candidate, at most 16 times.
-    `KC_NETL_EINVAL`, `KC_NETL_ENOMEM` and unexpected statuses abort.
-4. The successful candidate is stored before the handle is published, is fixed
-    for its lifetime and is returned by `kc_redp2p_index_port`.
-5. Exhaustion fails the open with `KC_REDP2P_ENET` and no handle.
+STUN is optional. When configured, libstun uses a borrowed transport
+that sends on this same socket. The owning runtime dispatches correlated
+STUN responses and drives polling, refresh and keepalive. A failed mapping
+does not close the local socket. The private UDP transport bounds its
+receive queue to 16 datagrams and its output queue to 1 MiB. Non-STUN
+datagrams are untrusted runtime input, not application messages.
 
-For publisher and consumer UDP roles, libnetl is not the source of an
-advertised local port. The UDP mapping is owned by libstun through its public
-client, send, read and close contracts. After a successful Binding transaction,
-`kc_stun_client_local()` supplies the actual local endpoint and
-`kc_stun_client_mapped()` supplies the public candidate. A nonzero
-`bind_port` is only a bind request: it is never advertised until the libstun
-client reports the bound local port. If no STUN transaction succeeds, or the
-local endpoint is unavailable, no UDP candidate is advertised and UDP
-registration fails closed. `kc_netl_peer_port()` reports a remote port and is
-never reused as a local port. No direct `socket`, `bind` or `getsockname` call
-and no private libnetl state is used.
+Host candidates use eligible numeric local addresses and the actual
+bound port. Wildcard addresses are not advertised; server-reflexive
+candidates require a successful Binding transaction. A TCP index source
+address and a declared UDP port are not proof of UDP reachability.
+Session authentication and direct candidate checks precede delivery.
 
 ### Handle lifetime and termination
 
@@ -418,9 +414,9 @@ policy. TLS never replaces peer encryption on the direct path.
 These limits are explicit; none is silently weakened or fixed by modifying a
 dependency:
 
-- libnetl 1.1.0 rejects port zero, has no public bound-port accessor, reports
-    only remote peer ports and may silently use an ephemeral UDP local port.
-    REDP2P verifies UDP endpoints through libstun instead.
+- libnetl 1.2.0 exposes strict UDP bind, assigned ports and bounded UDP
+    queues. REDP2P owns candidate selection, session dispatch and retries.
+    UDP AUTO fallback is not used by the direct transport.
 - libpow 1.0.0 supplies opaque proof of work only. It does not authenticate a
     client, establish freshness or bind a challenge to an operation; REDP2P
     does that in bounded index state. Its `effort` is expected nonce attempts.
