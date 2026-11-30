@@ -335,8 +335,9 @@ are untrusted and never application payloads. Three new integration
 cases bring the suite to 27. At `6345f1e`, KCS and all 21 target builds had passed at the preceding
 checkpoint, and the user confirmed 27 native tests with zero failures.
 Wine compilation exposed a collision between the private direct.h and
-MinGW's system header; the private module was renamed. Validation of
-the renamed module and Wine tests remains pending.
+MinGW's system header; the private module was renamed. The user confirmed completion of the validation sequence at `d8eafc6`.
+The baseline dependency, build foundation and same-socket STUN composition
+tasks are now marked complete in TASKS.md.
 
 Next: collect validated host and reflexive candidates, then establish
 authenticated per-session routing and candidate checks with Pact.

@@ -11,7 +11,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Remove the discarded implementation from slave.
 - [x] Preserve the agreed protocol, security and build requirements.
 - [x] Inspect the native backup and public contracts of relevant kclibs.
-- [ ] Verify exact dependency revisions, direct dependencies and target support
+- [x] Verify exact dependency revisions, direct dependencies and target support
     before implementing.
 - [x] Review the applicable workspace instructions, KCS and Kaiman precedent.
 
@@ -44,8 +44,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Restore compilation using the retained build system and remove the guard.
 - [x] Stop `make test wine` before running stale binaries when Windows test
     compilation fails.
-- [ ] Align manifest dependencies, includes and archive composition.
-- [ ] Verify static and shared artifacts and the statically composed CLI build.
+- [x] Align manifest dependencies, includes and archive composition.
+- [x] Verify static and shared artifacts and the statically composed CLI build.
 
 ## Distribution
 
@@ -115,7 +115,7 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## Direct UDP path
 
-- [ ] Compose libstun mapping and datagram transport on the same UDP socket.
+- [x] Compose libstun mapping and datagram transport on the same UDP socket.
 - [ ] Implement validated host, server-reflexive and observed candidates.
 - [ ] Implement bounded direct path selection and connection checks.
 - [ ] Implement shared publisher transport and per-session dispatch.
@@ -397,4 +397,15 @@ queues, optional borrowed STUN, and runtime-owned dispatch.
 Three tests exercise no-STUN multidestination sends, local STUN mapping
 and refresh, and mapping timeout without closing the socket.
 Candidate enumeration, authenticated session routing and runtime-owned
-mapping schedules remain open. The 27-case build/test gate is pending.
+mapping schedules remain open.
+
+The user supplied successful dependency synchronization, KCS, all 21 target
+builds and 27 native tests with zero failures. The Wine compilation failure
+was resolved by renaming the private module to `transport.c/.h`, avoiding
+MinGW's `direct.h` header collision. The user confirmed completion of the
+validation sequence at `d8eafc6`. No separate distribution run was requested
+at this checkpoint. The exact manifest revisions, direct Git checkouts,
+manifest-derived build paths and static/shared/CLI composition satisfy the
+remaining baseline and build foundation tasks. The same-socket STUN
+composition task is complete; candidate gathering, authenticated routing,
+full mapping lifecycle and public runtime integration remain open.
