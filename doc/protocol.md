@@ -157,6 +157,15 @@ callback observes freed state.
 changes the publication or another client. UDP channels have OPEN and CLOSED
 only; `shutdown_write` is rejected.
 
+Consumer discovery accepts the advertised publisher mode when the requested
+mode is zero; an explicit mode must match. Each pending consumer generates a
+fresh 128-bit random connection identifier encoded as 32 hexadecimal digits.
+The rendezvous layer uses a local monotonic deadline bounded by the configured
+connection timeout and the 30-second pending lifetime. It checks that deadline
+before and after network operations. The HTTPS transport has its own connection
+and response deadlines; blocking DNS and in-flight calls are not preempted by
+the rendezvous timer. Canceling a pending slot does not deregister its publisher.
+
 Signaling authorization is per participant. A consumer presents the live
 lookup result, its unguessable connection ID and its own Pact enrollment
 record for that connection, and may read or write only its own slot. The

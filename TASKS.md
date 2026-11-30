@@ -103,8 +103,11 @@ corresponding milestone. Unexecuted validation remains open.
     the public publisher handle; drive service from its owning runtime.
 - [ ] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
-- [ ] Implement consumer discovery and transport selection by publisher ID.
-- [ ] Implement independent pending connection state and timeouts.
+- [x] Implement private consumer discovery and transport selection by ID.
+- [x] Implement independent index grants, pending deadlines and scoped signaling.
+- [ ] Validate consumer discovery, signaling isolation, cancellation and
+    timeout cases in the local native and Wine suites.
+- [ ] Integrate rendezvous with peer enrollment and direct channel setup.
 - [ ] Keep the publisher active while accepting multiple consumers.
 - [ ] Implement orderly deregistration and failure cleanup.
 - [ ] Test concurrent consumers, renewal, replacement rejection, reconnection

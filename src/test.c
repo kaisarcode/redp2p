@@ -13,6 +13,7 @@
 #include "control.h"
 #include "index-client.h"
 #include "publication.h"
+#include "rendezvous.h"
 #include "registration.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -1771,6 +1772,126 @@ done:
 }
 
 /**
+ * Verify independent consumer enrollment and bidirectional signaling.
+ * @return Nonzero on success.
+ */
+static int consumer_rendezvous_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_rendezvous a = {0}, b = {0}, invalid = {0};
+    redp2p_registration reg = {"Rendezvous", KC_REDP2P_UDP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_registration found;
+    redp2p_pending_batch batch;
+    uint16_t port;
+    char address[64];
+    const uint8_t first[] = {17, 0, 19};
+    const uint8_t second[] = {23, 24};
+    void *body = NULL;
+    size_t length = 0;
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 15000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_publication_open(&pub, &target, trust, &reg, NULL) ||
+        redp2p_rendezvous_open(&invalid, &target, trust, reg.id,
+            KC_REDP2P_TCP) != KC_REDP2P_EINVAL ||
+        redp2p_rendezvous_open(&a, &target, trust, reg.id, 0) ||
+        redp2p_rendezvous_open(&b, &target, trust, reg.id, KC_REDP2P_UDP) ||
+        a.publisher.mode != KC_REDP2P_UDP ||
+        b.publisher.mode != KC_REDP2P_UDP ||
+        a.publisher.port != reg.port || b.publisher.port != reg.port ||
+        strlen(a.connection) != 32 || strlen(b.connection) != 32 ||
+        !strcmp(a.connection, b.connection) ||
+        !strcmp(a.grant.remote, b.grant.remote)) goto done;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
+        !((!strcmp(batch.ids[0], a.connection) &&
+            !strcmp(batch.ids[1], b.connection)) ||
+            (!strcmp(batch.ids[0], b.connection) &&
+            !strcmp(batch.ids[1], a.connection)))) goto done;
+    if (redp2p_rendezvous_post(&a, first, sizeof(first)) ||
+        redp2p_rendezvous_post(&a, second, sizeof(second)) != KC_REDP2P_EBUSY ||
+        redp2p_rendezvous_post(&b, second, sizeof(second)) ||
+        redp2p_signal_post(&target, &a.grant, b.connection,
+            first, sizeof(first)) != KC_REDP2P_EAUTH ||
+        redp2p_signal_take(&target, &a.grant, b.connection,
+            &body, &length) != KC_REDP2P_EAUTH || body || length ||
+        redp2p_signal_cancel(&target, &a.grant, b.connection)
+            != KC_REDP2P_EAUTH ||
+        redp2p_signal_take(&target, &pub.grant, a.connection,
+            &body, &length) || length != sizeof(first) ||
+        memcmp(body, first, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_signal_take(&target, &pub.grant, b.connection,
+        &body, &length) || length != sizeof(second) ||
+        memcmp(body, second, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_signal_post(&target, &pub.grant, b.connection,
+        first, sizeof(first)) ||
+        redp2p_rendezvous_take(&a, &body, &length)
+            != KC_REDP2P_NOT_FOUND || body || length ||
+        redp2p_rendezvous_take(&b, &body, &length) ||
+        length != sizeof(first) || memcmp(body, first, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_rendezvous_post(&a, first, REDP2P_SIGNAL_MAX + 1)
+            != KC_REDP2P_ETOOBIG ||
+        redp2p_rendezvous_close(&a) ||
+        redp2p_rendezvous_take(&a, &body, &length) != KC_REDP2P_ECLOSED ||
+        redp2p_signal_post(&target, &pub.grant, b.connection,
+            second, sizeof(second)) ||
+        redp2p_rendezvous_take(&b, &body, &length) ||
+        length != sizeof(second) || memcmp(body, second, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_rendezvous_close(&b) ||
+        !publication_visible(&target, &reg) ||
+        redp2p_publication_close(&pub)) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    if (redp2p_rendezvous_close(&a)) ok = 0;
+    if (redp2p_rendezvous_close(&b)) ok = 0;
+    if (redp2p_rendezvous_close(&invalid)) ok = 0;
+    if (redp2p_publication_close(&pub)) ok = 0;
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Reject expired pending operations before attempting network access.
+ * @return Nonzero on success.
+ */
+static int consumer_deadline_case(void) {
+    redp2p_rendezvous pending = {0};
+    uint8_t value = 1;
+    void *body = NULL;
+    size_t length = 0;
+    pending.active = 1;
+    if (redp2p_rendezvous_post(&pending, &value, 1) != KC_REDP2P_ETIMEOUT ||
+        redp2p_rendezvous_take(&pending, &body, &length)
+            != KC_REDP2P_ETIMEOUT || body || length ||
+        redp2p_rendezvous_close(&pending)) return 0;
+    return redp2p_rendezvous_take(&pending, &body, &length)
+        == KC_REDP2P_ECLOSED && !body && !length;
+}
+
+/**
  * Run each named contract once against the composed static artifact.
  * @return One if any case fails.
  */
@@ -1800,6 +1921,8 @@ int main(void) {
         {"client: reject non-HashWX challenges", client_pow_case},
         {"publisher: lease renewal, candidates and pending work", publication_case},
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
+        {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
+        {"consumer: expired pending operations and close", consumer_deadline_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
