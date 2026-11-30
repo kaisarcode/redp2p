@@ -231,7 +231,7 @@ before verification or decryption.
 | register | Registration intent, PoW solution and admission data; atomically checks policy and ID availability and starts enrollment. |
 | lookup | Publication ID; returns only a live public descriptor and candidates. |
 | list | No payload; returns live public IDs only. |
-| heartbeat | Sealed control frame with updated candidates; renews the lease. |
+| heartbeat | Sealed control frame with updated candidates; renews the lease and returns its duration as an unsigned 32-bit big-endian millisecond value inside the authenticated response. |
 | punch_req | Publication ID and new connection ID; admits one bounded pending slot. |
 | punch_poll | Sealed control frame; returns only pending work owned by that publisher. |
 | signaling | Connection ID and enrollment or candidate record; one-use exchange scoped to that connection. |

@@ -593,6 +593,11 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
             if (length && (redp2p_registration_decode(&m->update, body, length) ||
                 strcmp(m->update.id, g->registration.id) ||
                 m->update.mode != g->registration.mode)) return KC_REDP2P_EPROTO;
+            reply[0] = (uint8_t)(idx->lease >> 24);
+            reply[1] = (uint8_t)(idx->lease >> 16);
+            reply[2] = (uint8_t)(idx->lease >> 8);
+            reply[3] = (uint8_t)idx->lease;
+            *size = 4;
             m->activate = 1;
             return KC_REDP2P_OK;
         case REDP2P_OP_PUNCH_REQ:
