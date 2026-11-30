@@ -327,7 +327,7 @@ was not run in this validation. The direct UDP milestone remains next.
 
 The dependency blocker is resolved: libnetl `v1.2.0` is published at
 `1c07001bd91fb266f347fbee9f91765df6ed458c`, and REDP2P pins that tag.
-The private `udp-transport.c/.h` module owns one strictly bound libnetl UDP
+The private `transport.c/.h` module owns one strictly bound libnetl UDP
 socket, copies its verified endpoint, bounds input/output resources,
 and composes optional STUN through borrowed transport. STUN polling,
 refresh and keepalive are driven by the owning runtime; raw datagrams

@@ -323,7 +323,7 @@ WINE_STATIC := $(BIN_DIR)/$(WINE_TARGET)/libredp2p.a
 
 $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/registration.h src/index-client.h src/publication.h \
-		src/rendezvous.h src/udp-transport.h $(NATIVE_STATIC)
+		src/rendezvous.h src/transport.h $(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
 		-o "$@" src/test.c $(NATIVE_STATIC) -pthread -ldl -lm

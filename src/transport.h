@@ -1,5 +1,5 @@
 /**
- * udp-transport.h - Private shared UDP transport.
+ * transport.h - Private shared UDP transport.
  * Summary: Own one bound UDP socket with optional borrowed STUN.
  *
  * Author: KaisarCode
@@ -7,8 +7,8 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
-#ifndef REDP2P_UDP_TRANSPORT_H
-#define REDP2P_UDP_TRANSPORT_H
+#ifndef REDP2P_TRANSPORT_H
+#define REDP2P_TRANSPORT_H
 
 #include "libredp2p.h"
 

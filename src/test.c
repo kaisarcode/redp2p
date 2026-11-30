@@ -14,7 +14,7 @@
 #include "index-client.h"
 #include "publication.h"
 #include "rendezvous.h"
-#include "udp-transport.h"
+#include "transport.h"
 #include "libstun.h"
 #include "registration.h"
 #include "libhttp.h"

@@ -64,7 +64,7 @@ separate_arguments(KC_SYSTEM_LIBS NATIVE_COMMAND "${KC_SYSTEM_LIBS}")
 
 set(KC_SOURCES src/libredp2p.c src/registration.c src/protocol.c
     src/listener.c src/control.c src/index.c src/index-client.c src/publication.c
-    src/rendezvous.c src/udp-transport.c)
+    src/rendezvous.c src/transport.c)
 
 set(KC_CORE_LIB "${CMAKE_CURRENT_BINARY_DIR}/libredp2p-core.a")
 set(KC_STATIC_LIB "${KC_OUTPUT_DIR}/libredp2p.a")
