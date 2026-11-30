@@ -226,6 +226,22 @@ static void evict(kc_redp2p_index_t *idx, cached *item) {
 }
 
 /**
+ * Store an already bounded retry record, evicting entries within the budget.
+ * @return void.
+ */
+static void remember(kc_redp2p_index_t *idx, const cached *item) {
+    size_t charge = item->request.size + item->response.size;
+    do {
+        evict(idx, &idx->cache[idx->cache_next]);
+        if (idx->cache_bytes <= CACHE_LIMIT - charge) break;
+        idx->cache_next = (idx->cache_next + 1) % 64;
+    } while (1);
+    idx->cache[idx->cache_next] = *item;
+    idx->cache_next = (idx->cache_next + 1) % 64;
+    idx->cache_bytes += charge;
+}
+
+/**
  * Remove a grant and its cached responses, retaining revocation failures.
  * @return Nonzero when the record was removed.
  */
@@ -490,12 +506,31 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
         return KC_REDP2P_EPROTO;
     grant *g = NULL;
     for (grant *p = idx->grants; p; p = p->next) {
-        if (matches(&f[1], p->local)) return KC_REDP2P_EAUTH;
         if (matches(f, p->remote)) g = p;
+        else if (matches(&f[1], p->local)) return KC_REDP2P_EAUTH;
     }
-    if (!g || !g->deadline || g->local[0] ||
+    if (!g || !g->deadline ||
         (g->connection[0] != 0) != (request->operation == REDP2P_OP_PUNCH_REQ))
         return KC_REDP2P_EAUTH;
+    if (g->local[0]) {
+        if (!matches(&f[1], g->local)) return KC_REDP2P_EAUTH;
+        for (size_t i = 0; i < 64; ++i) {
+            cached *c = &idx->cache[i];
+            if (c->request.bytes && !strcmp(c->remote, g->remote) &&
+                c->operation == request->operation &&
+                c->correlation == request->sequence &&
+                c->request.size == request->payload_size &&
+                !memcmp(c->request.bytes, request->payload, c->request.size))
+                return KC_REDP2P_OK;
+        }
+        return KC_REDP2P_EAUTH;
+    }
+    if (request->payload_size > RESPONSE_LIMIT) return KC_REDP2P_ETOOBIG;
+    cached item = {0};
+    item.request.bytes = malloc(request->payload_size);
+    if (!item.request.bytes) return KC_REDP2P_ENOMEM;
+    item.request.size = request->payload_size;
+    memcpy(item.request.bytes, request->payload, item.request.size);
     char confirmation[1025], *remote = NULL;
     memcpy(confirmation, f[2].value, f[2].size);
     confirmation[f[2].size] = 0;
@@ -517,6 +552,15 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
         else g->deadline = 0;
     }
     kc_pact_free(remote);
+    if (rc) free(item.request.bytes);
+    else {
+        strcpy(item.remote, g->remote);
+        item.operation = request->operation;
+        item.correlation = request->sequence;
+        item.status = REDP2P_WIRE_OK;
+        item.expires = now_ms() + PENDING_MS;
+        remember(idx, &item);
+    }
     return rc;
 }
 
@@ -725,14 +769,7 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     g->sequence = record.sequence;
     if (!status) apply(idx, &m, now);
     free(m.post.bytes);
-    do {
-        evict(idx, &idx->cache[idx->cache_next]);
-        if (idx->cache_bytes <= CACHE_LIMIT - charge) break;
-        idx->cache_next = (idx->cache_next + 1) % 64;
-    } while (1);
-    idx->cache[idx->cache_next] = item;
-    idx->cache_next = (idx->cache_next + 1) % 64;
-    idx->cache_bytes += charge;
+    remember(idx, &item);
     return status;
 }
 

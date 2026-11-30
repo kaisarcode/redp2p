@@ -868,6 +868,12 @@ static int enroll(endpoint ep, participant *p, const char *password, int pow) {
     if (!rc) {
         args[3] = bytes(8, sealed, length);
         rc = request(ep, op, 0, 3, args, 4, &x);
+        if (!rc) {
+            exchange retry;
+            if (request(ep, op, 0, 3, args, 4, &retry) ||
+                request(ep, op, 0, 4, args, 4, &retry) != KC_REDP2P_EAUTH)
+                rc = -100;
+        }
     }
     kc_pact_free(sealed);
     kc_pact_free(confirmation);
