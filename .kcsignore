@@ -2,4 +2,7 @@ bin/
 lib/
 dist/
 .build
+HANDOVER.md
 AGENTS.md
+TASKS.md
+PLAN.md
