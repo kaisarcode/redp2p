@@ -537,3 +537,21 @@ endpoint in probe order, then the first eligible observation. This is
 untrusted evidence only. Stage 5 must authenticate the route and reject
 replay before using it as a peer channel. No application bytes are
 delivered by the pending-session module.
+
+## Mapping maintenance
+
+The transport owner calls maintenance after servicing the shared socket.
+A successful binding schedules keepalive every 15 seconds and a new binding
+after 60 seconds. While a refresh is pending the previous successful mapping
+is retained provisionally. A failed transaction withdraws it and schedules
+a retry after five seconds. Keepalive send failure brings refresh forward.
+Mapping failure alone does not close or rebind the transport.
+
+Candidate maintenance gathers host addresses at most every five seconds
+unless the mapping changes sooner. It reports candidate snapshot changes
+for staging through the publication heartbeat and scoped signaling.
+A failed host collection withdraws stale candidates and reports the error.
+A changed remote snapshot clears provisional observations, replaces targets
+and resumes probing without extending the pending deadline. A local change
+can invalidate all provisional routes on the same transport. Authenticated
+route recovery remains part of secure-channel integration.

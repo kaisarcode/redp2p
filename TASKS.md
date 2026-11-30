@@ -122,9 +122,9 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Collect and validate eligible host and server-reflexive candidates.
 - [x] Exchange bounded candidate sets through scoped signaling and maintain
     observed UDP sources as provisional path evidence in private session state.
-- [ ] Implement bounded UDP hole punching, probe scheduling, timeouts and
+- [x] Implement bounded UDP hole punching, probe scheduling, timeouts and
     provisional route selection. Authentication is required in stage 5.
-- [ ] Implement shared publisher transport and bounded per-session dispatch;
+- [x] Implement shared publisher transport and bounded per-session dispatch;
     only authorized signaling may create a session.
 - [ ] Implement runtime-owned mapping keepalive, refresh scheduling and
     mapping/path failure handling.
@@ -504,5 +504,23 @@ or a trusted route before stage 5. The owner removes expired slots.
 Two cases exercise malformed/unknown/expired probes, capacity, provisional
 selection and concurrent real local UDP probing. The real socket test
 requires an eligible non-loopback local IPv4 address. The suite declares
-32 cases; the hole-punch and dispatch tasks remain unchecked until local
-validation. Mapping maintenance and authenticated route selection remain open.
+32 cases. The user confirmed all requested validation passed at `67561c5`.
+No separate command output was supplied. The hole-punch and dispatch tasks
+are complete.
+
+### Mapping maintenance checkpoint
+
+The owner can now call direct maintenance after polling the shared UDP
+socket. Keepalive is scheduled every 15 seconds and refresh every 60
+seconds after a completed binding. Failure withdraws the mapping and
+retries after five seconds; a pending refresh preserves its last verified
+endpoint. No-STUN remains supported. Candidate maintenance periodically
+rebuilds host snapshots and reports actual changes for heartbeat and
+scoped signaling. Remote updates and local invalidation clear provisional
+session evidence without extending pending deadlines. Public role
+integration and authenticated route recovery belong to stages 5 and 6.
+
+Extended the session dispatch test and added a local controllable STUN
+responder test for keepalive, changed mapping, timeout, withdrawal and
+recovery without rebinding. The suite declares 33 cases. Mapping and
+direct-connectivity acceptance remain pending local validation.

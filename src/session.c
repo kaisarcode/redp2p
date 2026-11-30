@@ -112,6 +112,29 @@ int redp2p_sessions_open(redp2p_sessions **out, redp2p_direct *direct,
 }
 
 /**
+ * Validate and prepare a snapshot without mutating an existing session.
+ * @return Status.
+ */
+static int prepare(const redp2p_sessions *sessions,
+    const redp2p_registration *remote, pending_session *next) {
+    uint8_t wire[REDP2P_INTENT_MAX];
+    size_t size;
+    int status = redp2p_registration_encode(remote, wire, sizeof(wire),
+        &size);
+    if (status) return status;
+    next->paths.advertised = *remote;
+    for (size_t i = 0; i < remote->count; ++i) {
+        const redp2p_candidate *candidate = &remote->candidates[i];
+        if (candidate->family != sessions->family) continue;
+        status = redp2p_candidate_endpoint(candidate,
+            &next->targets[next->count]);
+        if (status) return status;
+        ++next->count;
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
  * Install one authorized pending snapshot and its compatible targets.
  * @return Status.
  */
@@ -129,26 +152,56 @@ int redp2p_sessions_add(redp2p_sessions *sessions, const char *connection,
         }
     }
     if (slot == sessions->capacity) return KC_REDP2P_EFULL;
-    uint8_t wire[REDP2P_INTENT_MAX];
-    size_t size;
-    int status = redp2p_registration_encode(remote, wire, sizeof(wire),
-        &size);
-    if (status) return status;
     pending_session next = {0};
+    int status = prepare(sessions, remote, &next);
+    if (status) return status;
     memcpy(next.connection, connection, sizeof(next.connection));
-    next.paths.advertised = *remote;
     next.expires = deadline(now, timeout);
     next.next = now;
-    for (size_t i = 0; i < remote->count; ++i) {
-        const redp2p_candidate *candidate = &remote->candidates[i];
-        if (candidate->family != sessions->family) continue;
-        status = redp2p_candidate_endpoint(candidate,
-            &next.targets[next.count]);
-        if (status) return status;
-        ++next.count;
-    }
     sessions->items[slot] = next;
     return KC_REDP2P_OK;
+}
+
+/**
+ * Replace an authorized remote snapshot without extending its deadline.
+ * @return Status.
+ */
+int redp2p_sessions_update(redp2p_sessions *sessions, const char *connection,
+    const redp2p_registration *remote, uint64_t now) {
+    if (!sessions || !valid_id(connection) || !remote ||
+        !memchr(remote->id, 0, sizeof(remote->id))) return KC_REDP2P_EINVAL;
+    size_t slot = find(sessions, connection);
+    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
+    pending_session *item = &sessions->items[slot];
+    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
+    if (strcmp(item->paths.advertised.id, remote->id) ||
+        item->paths.advertised.mode != remote->mode) return KC_REDP2P_EINVAL;
+    if (redp2p_candidates_equal(&item->paths.advertised, remote))
+        return KC_REDP2P_OK;
+    pending_session next = {0};
+    int status = prepare(sessions, remote, &next);
+    if (status) return status;
+    memcpy(next.connection, item->connection, sizeof(next.connection));
+    next.expires = item->expires;
+    next.next = now;
+    *item = next;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Clear provisional evidence after a local mapping or interface change.
+ * @return void.
+ */
+void redp2p_sessions_invalidate(redp2p_sessions *sessions, uint64_t now) {
+    if (!sessions) return;
+    for (size_t i = 0; i < sessions->capacity; ++i) {
+        pending_session *item = &sessions->items[i];
+        if (!item->connection[0] || now >= item->expires) continue;
+        item->paths.observed_count = 0;
+        memset(item->paths.observed, 0, sizeof(item->paths.observed));
+        item->cursor = 0;
+        item->next = now;
+    }
 }
 
 /**

@@ -21,6 +21,9 @@
 
 #define OUTPUT_LIMIT (1024u * 1024u)
 #define STUN_TIMEOUT 5000u
+#define STUN_KEEPALIVE 15000u
+#define STUN_REFRESH 60000u
+#define STUN_RETRY 5000u
 
 typedef struct {
     redp2p_udp_endpoint source;
@@ -33,6 +36,13 @@ struct redp2p_direct {
     kc_stun_client_t *stun;
     redp2p_udp_endpoint local;
     int stun_status;
+    unsigned stun_timeout;
+    redp2p_udp_endpoint maintained;
+    uint64_t refresh_at;
+    uint64_t keepalive_at;
+    int maintenance_ready;
+    int maintenance_pending;
+    int maintenance_status;
     int failure;
 #ifdef _WIN32
     CRITICAL_SECTION mutex;
@@ -196,12 +206,13 @@ int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
     status = copy_endpoint(&direct->local, local.host, local.port);
     if (status) goto error;
     direct->stun_status = KC_STUN_PENDING;
+    direct->stun_timeout = timeout ? timeout : STUN_TIMEOUT;
     if (stun) {
         kc_stun_transport_t transport = {direct, stun_send};
         kc_stun_client_options_t mapping = {0};
         mapping.peer.host = stun;
         mapping.transport = &transport;
-        mapping.timeout_ms = timeout ? timeout : STUN_TIMEOUT;
+        mapping.timeout_ms = direct->stun_timeout;
         status = stun_status(kc_stun_client(&direct->stun, &mapping));
         if (status) goto error;
     }
@@ -314,7 +325,10 @@ int redp2p_direct_refresh(redp2p_direct *direct, unsigned timeout) {
     if (direct->stun_status == KC_STUN_PENDING) return KC_REDP2P_EBUSY;
     int status = kc_stun_client_refresh(direct->stun,
         timeout ? timeout : STUN_TIMEOUT);
-    if (!status) direct->stun_status = KC_STUN_PENDING;
+    if (!status) {
+        direct->stun_status = KC_STUN_PENDING;
+        direct->maintenance_pending = 1;
+    }
     return stun_status(status);
 }
 
@@ -326,6 +340,57 @@ int redp2p_direct_keepalive(redp2p_direct *direct) {
     if (!direct) return KC_REDP2P_EINVAL;
     if (!direct->stun) return KC_REDP2P_NOT_FOUND;
     return stun_status(kc_stun_client_keepalive(direct->stun));
+}
+
+/**
+ * Calculate a saturated maintenance deadline.
+ * @return Deadline in monotonic milliseconds.
+ */
+static uint64_t maintenance_deadline(uint64_t now, unsigned delay) {
+    return UINT64_MAX - now < delay ? UINT64_MAX : now + delay;
+}
+
+/**
+ * Maintain the last completed mapping while scheduling bounded transactions.
+ * @return Mapping status, independent of the direct transport status.
+ */
+int redp2p_direct_maintain(redp2p_direct *direct, uint64_t now,
+    redp2p_udp_endpoint *endpoint) {
+    if (!endpoint) return KC_REDP2P_EINVAL;
+    memset(endpoint, 0, sizeof(*endpoint));
+    if (!direct) return KC_REDP2P_EINVAL;
+    if (!direct->stun) return KC_REDP2P_NOT_FOUND;
+    if (direct->stun_status == KC_STUN_PENDING) {
+        if (!direct->maintenance_ready) return KC_REDP2P_NOT_FOUND;
+        if (!direct->maintenance_status) *endpoint = direct->maintained;
+        return direct->maintenance_status;
+    }
+    if (!direct->maintenance_ready || direct->maintenance_pending) {
+        direct->maintenance_status = redp2p_direct_mapping(direct,
+            &direct->maintained);
+        direct->maintenance_ready = 1;
+        direct->maintenance_pending = 0;
+        direct->refresh_at = maintenance_deadline(now,
+            direct->maintenance_status ? STUN_RETRY : STUN_REFRESH);
+        direct->keepalive_at = maintenance_deadline(now, STUN_KEEPALIVE);
+    }
+    if (now >= direct->refresh_at) {
+        int status = redp2p_direct_refresh(direct, direct->stun_timeout);
+        if (status) {
+            direct->maintenance_status = status;
+            memset(&direct->maintained, 0, sizeof(direct->maintained));
+            direct->refresh_at = maintenance_deadline(now, STUN_RETRY);
+        }
+    } else if (!direct->maintenance_status && now >= direct->keepalive_at) {
+        int status = redp2p_direct_keepalive(direct);
+        direct->keepalive_at = maintenance_deadline(now, STUN_KEEPALIVE);
+        if (status) {
+            uint64_t retry = maintenance_deadline(now, STUN_RETRY);
+            if (retry < direct->refresh_at) direct->refresh_at = retry;
+        }
+    }
+    if (!direct->maintenance_status) *endpoint = direct->maintained;
+    return direct->maintenance_status;
 }
 
 /**

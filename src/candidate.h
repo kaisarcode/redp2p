@@ -38,6 +38,32 @@ int redp2p_candidate_endpoint(const redp2p_candidate *candidate,
 int redp2p_candidates_collect(const redp2p_direct *direct,
     redp2p_registration *registration);
 
+typedef struct {
+    redp2p_udp_endpoint mapped;
+    uint64_t collect_at;
+    int mapping_status;
+    int ready;
+} redp2p_candidate_state;
+
+/**
+ * Compare exact validated registration snapshots in probe order.
+ * @return Nonzero if identical.
+ */
+int redp2p_candidates_equal(const redp2p_registration *a,
+    const redp2p_registration *b);
+
+/**
+ * Maintain STUN and refresh candidates after servicing the shared socket.
+ * Initialize state to zero for one local registration and transport.
+ * A changed snapshot can be staged for heartbeat and scoped signaling.
+ * A collection failure withdraws stale candidates. Mapping errors are
+ * reported in state and do not prevent collecting eligible host addresses.
+ * @return Candidate collection status.
+ */
+int redp2p_candidates_maintain(redp2p_direct *direct,
+    redp2p_candidate_state *state, redp2p_registration *registration,
+    uint64_t now, int *changed);
+
 #define REDP2P_CANDIDATE_SIGNAL_MAX (REDP2P_INTENT_MAX + 1)
 
 typedef struct {

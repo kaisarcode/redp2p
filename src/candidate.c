@@ -232,10 +232,10 @@ static int collect_hosts(redp2p_registration *registration,
  * Build a fresh bounded snapshot without advertising wildcard addresses.
  * @return Status.
  */
-int redp2p_candidates_collect(const redp2p_direct *direct,
-    redp2p_registration *registration) {
+static int collect(const redp2p_direct *direct,
+    redp2p_registration *registration, const redp2p_udp_endpoint *mapped) {
     if (!direct || !registration) return KC_REDP2P_EINVAL;
-    redp2p_udp_endpoint local, mapped;
+    redp2p_udp_endpoint local;
     int status = redp2p_direct_local(direct, &local);
     if (status) return status;
     uint8_t address[16];
@@ -247,8 +247,8 @@ int redp2p_candidates_collect(const redp2p_direct *direct,
     memset(next.candidates, 0, sizeof(next.candidates));
 
     redp2p_registration reflexive = {0};
-    if (!redp2p_direct_mapping(direct, &mapped) &&
-        !redp2p_candidate_add(&reflexive, &mapped, REDP2P_REFLEXIVE) &&
+    if (mapped &&
+        !redp2p_candidate_add(&reflexive, mapped, REDP2P_REFLEXIVE) &&
         reflexive.candidates[0].family != (family == AF_INET ? 4 : 6))
         reflexive.count = 0;
     size_t limit = REDP2P_CANDIDATES - reflexive.count;
@@ -260,9 +260,65 @@ int redp2p_candidates_collect(const redp2p_direct *direct,
         (void)redp2p_candidate_add(&next, &local, REDP2P_HOST);
     }
     if (reflexive.count)
-        (void)redp2p_candidate_add(&next, &mapped, REDP2P_REFLEXIVE);
+        (void)redp2p_candidate_add(&next, mapped, REDP2P_REFLEXIVE);
     *registration = next;
     return KC_REDP2P_OK;
+}
+/**
+ * Collect the current completed transaction and eligible host addresses.
+ * @return Status.
+ */
+int redp2p_candidates_collect(const redp2p_direct *direct,
+    redp2p_registration *registration) {
+    redp2p_udp_endpoint mapped;
+    int status = redp2p_direct_mapping(direct, &mapped);
+    return collect(direct, registration, status ? NULL : &mapped);
+}
+
+/**
+ * Compare exact canonical registration snapshots.
+ * @return Nonzero for identical valid snapshots.
+ */
+int redp2p_candidates_equal(const redp2p_registration *a,
+    const redp2p_registration *b) {
+    uint8_t first[REDP2P_INTENT_MAX], second[REDP2P_INTENT_MAX];
+    size_t na, nb;
+    return !redp2p_registration_encode(a, first, sizeof(first), &na) &&
+        !redp2p_registration_encode(b, second, sizeof(second), &nb) &&
+        na == nb && !memcmp(first, second, na);
+}
+
+/**
+ * Maintain mapping and periodically rebuild the local candidate snapshot.
+ * @return Candidate collection status; mapping errors are separate.
+ */
+int redp2p_candidates_maintain(redp2p_direct *direct,
+    redp2p_candidate_state *state, redp2p_registration *registration,
+    uint64_t now, int *changed) {
+    if (!changed) return KC_REDP2P_EINVAL;
+    *changed = 0;
+    if (!direct || !state || !registration) return KC_REDP2P_EINVAL;
+    redp2p_udp_endpoint mapped;
+    state->mapping_status = redp2p_direct_maintain(direct, now, &mapped);
+    int same = mapped.port == state->mapped.port &&
+        !strcmp(mapped.host, state->mapped.host);
+    if (state->ready && same && now < state->collect_at)
+        return KC_REDP2P_OK;
+    redp2p_registration next = *registration;
+    int status = collect(direct, &next,
+        state->mapping_status ? NULL : &mapped);
+    if (status) {
+        next.count = 0;
+        memset(next.candidates, 0, sizeof(next.candidates));
+        redp2p_udp_endpoint local;
+        if (!redp2p_direct_local(direct, &local)) next.port = local.port;
+    }
+    *changed = !redp2p_candidates_equal(registration, &next);
+    *registration = next;
+    state->mapped = mapped;
+    state->ready = 1;
+    state->collect_at = UINT64_MAX - now < 5000u ? UINT64_MAX : now + 5000u;
+    return status;
 }
 
 #define CANDIDATE_SIGNAL 1u

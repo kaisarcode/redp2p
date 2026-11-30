@@ -84,6 +84,16 @@ int redp2p_direct_refresh(redp2p_direct *direct, unsigned timeout);
 int redp2p_direct_keepalive(redp2p_direct *direct);
 
 /**
+ * Schedule mapping refresh and keepalive after servicing the transport.
+ * Use monotonic milliseconds. Retain the last successful mapping during
+ * refresh; remove it on failure and retry without closing the socket.
+ * The owner calls this periodically, without blocking or rebinding.
+ * @return OK with a mapping, NOT_FOUND, or the last mapping error.
+ */
+int redp2p_direct_maintain(redp2p_direct *direct, uint64_t now,
+    redp2p_udp_endpoint *endpoint);
+
+/**
  * Join the socket worker and release all transport resources.
  * @return void.
  */

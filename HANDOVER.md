@@ -1,16 +1,16 @@
 # REDP2P handover
 
 Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is in progress.
-Strict UDP transport, optional STUN, candidate collection, scoped candidate
-exchange and bounded provisional observations are implemented. The next
-increment is bounded UDP hole punching and per-session dispatch.
+UDP transport, candidate exchange, bounded pending-session dispatch and
+hole punching are implemented and user-validated. Mapping maintenance
+and provisional route invalidation are implemented, pending validation.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Source checkpoint: [b044dce](https://gitlab.com/kaisarcode/redp2p/-/commit/b044dceb1e0a91a62d85e0ab888f733901cc51d1).
+- Source checkpoint: [67561c5](https://gitlab.com/kaisarcode/redp2p/-/commit/67561c54b3ad8dbff177f2bcfd3399580312c3ff).
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -83,6 +83,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `ddf63f4` | Align PLAN.md and TASKS.md with eight functional stages. |
 | `ae32678`, `e4d1017` | Host and reflexive candidate collection; Darwin fix. |
 | `b044dce` | Scoped candidate exchange and bounded observed endpoints. |
+| `67561c5` | Bounded pending sessions and concurrent UDP hole punching. |
 
 ### Current source structure
 
@@ -98,7 +99,8 @@ The historical CLI was part of kccli, not the backup repository.
 | `publication.c/.h` | Private registration, activation, renewal, recovery and pending polling. |
 | `rendezvous.c/.h` | Private discovery, independent consumer grants and mailbox operations. |
 | `transport.c/.h` | Persistent strictly bound UDP socket, bounded queues and optional borrowed STUN. |
-| `candidate.c/.h` | Local candidate snapshots, scoped exchange and provisional observations. |
+| `candidate.c/.h` | Candidate snapshots, scoped exchange, observations and maintenance. |
+| `session.c/.h` | Pending session dispatch, probes and provisional routes. |
 | `redp2p.c` | CLI: idx, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
@@ -135,7 +137,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Implemented; sealed HTTP control policy and response-loss review remain open. |
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
-| 4. Direct connectivity | In progress; UDP foundation and candidate exchange complete. |
+| 4. Direct connectivity | In progress; mapping maintenance pending local validation. |
 | 5. Secure channels | Pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
@@ -177,6 +179,11 @@ trusted merely because a packet arrived from them.
 - `redp2p_direct_open/local/send/service/close`: shared UDP transport.
 - `redp2p_direct_mapping/refresh/keepalive`: explicit mapping operations.
 - `redp2p_candidates_collect`: refresh local registration candidates.
+- `redp2p_direct_maintain` and `redp2p_candidates_maintain`: scheduled mapping
+    operations and changed candidate snapshots after socket service.
+- `redp2p_sessions_add/service/paths/route/remove`: bounded pending probes.
+- `redp2p_sessions_update/invalidate`: replace remote candidates or clear
+    provisional evidence after a local change without extending deadlines.
 - `redp2p_candidates_post/take`: publisher-side scoped candidate exchange.
 - `redp2p_candidates_consumer_post/take`: deadline-aware consumer exchange.
 - `redp2p_candidate_paths`: advertised registration plus bounded observed
@@ -187,19 +194,13 @@ trusted merely because a packet arrived from them.
 
 ## Next implementation milestone
 
-Continue stage 4 from the remaining tasks in TASKS.md:
-
-1. Implement bounded UDP hole punching, probe scheduling, deadlines and
-    provisional route selection.
-2. Implement shared publisher transport with bounded per-session dispatch.
-    Only authorized pending signaling may create session state. Unknown
-    connection IDs must be dropped without allocating a session. Dispatch
-    and observation do not authenticate a peer or authorize replies.
-3. Integrate mapping keepalive and refresh schedules, candidate updates and
-    mapping/path failure handling into the owning runtime.
-4. Test candidate rejection, concurrent routes, malformed datagrams,
-    unknown IDs, mapping changes and failed establishment using local
-    transports and a local STUN responder.
+Validate the mapping maintenance increment and close stage 4 when its
+contract tests pass. The private owner composes socket/session service,
+candidate maintenance, publication updates and scoped candidate exchange.
+Local candidate changes invalidate provisional route evidence. A remote
+snapshot update replaces its targets without changing the pending deadline.
+The public role runtime is not implemented yet. Real NAT traversal and
+authenticated recovery are later integration acceptance conditions.
 
 Stage 5 supplies implicit peer Pact invite/join/confirm, session and
 direction binding, authenticated record framing and replay protection.
@@ -270,7 +271,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 30 named cases.
+declares 33 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
@@ -283,6 +284,9 @@ declares 30 named cases.
 - `b044dce`: user confirmed the candidate exchange checkpoint and requested
     updating the documentation; suite contains 30 cases. No separate
     command output or per-target results were supplied for this checkpoint.
+- `67561c5`: user confirmed all requested validation passed for the
+    32-case suite. No separate command output was supplied.
+- Mapping maintenance increment: 33 cases, pending local validation.
 
 Run after synchronizing each new source increment:
 
@@ -314,15 +318,3 @@ Review items that remain open:
     establishment and real multi-peer data transfer before release.
 
 No release readiness or end-to-end peer transport is claimed.
-
-## Pending session and hole-punch checkpoint
-
-Added `session.c/.h` as the bounded pending-session table over the
-borrowed UDP transport. Only the owner can add authorized signaling
-sessions; incoming fixed probes never create state or generate replies.
-The table bounds pending slots to 32 and each service call to 16 send
-attempts. Provisional selection prefers observed advertised targets,
-otherwise the first observation. No peer authentication or payload
-delivery is implemented. Two new cases bring the suite to 32; local
-validation is pending. Mapping scheduling remains the next stage 4
-increment after this gate.

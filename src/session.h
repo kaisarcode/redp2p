@@ -37,6 +37,22 @@ int redp2p_sessions_add(redp2p_sessions *sessions, const char *connection,
     const redp2p_registration *remote, uint64_t now, unsigned timeout);
 
 /**
+ * Replace a validated remote snapshot received through scoped signaling.
+ * Changed candidates clear provisional evidence and restart probes.
+ * Preserve identity, protocol and the original deadline.
+ * @return Status.
+ */
+int redp2p_sessions_update(redp2p_sessions *sessions, const char *connection,
+    const redp2p_registration *remote, uint64_t now);
+
+/**
+ * Clear provisional paths after a local candidate change and restart probes.
+ * Existing deadlines and authorized remote targets remain unchanged.
+ * @return void.
+ */
+void redp2p_sessions_invalidate(redp2p_sessions *sessions, uint64_t now);
+
+/**
  * Remove one pending session without closing the shared UDP transport.
  * @return Status.
  */
