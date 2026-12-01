@@ -75,8 +75,34 @@ were not supplied for this run.
 The consumer options declaration is identical to the reviewed source
 revision. Publisher password acceptance and rejection and password-free
 consumer enrollment are covered by the passing index client cases.
-The remaining acceptance check is deployment across two real networks.
+The real deployment exchanges passed; confirmation of independent peer
+networks remains pending.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration
 checks were blocked by loopback restrictions and Wine startup. Final
 remediation acceptance remains pending.
+
+## Deployment verification
+
+On December 1, 2026, the user exercised the public VPS index through
+redp2p.com, with Cloudflare Tunnel terminating HTTPS and forwarding
+HTTP to 127.0.0.1:8001. Private STUN used the public VPS UDP port 3478.
+
+- TCP: three successful echo exchanges of 5, 1 and 8 bytes.
+- UDP: two successful echo exchanges of 13 and 20 bytes.
+- The initial echo in each transport took approximately six seconds,
+    including channel establishment. Subsequent exchanges succeeded
+    on the established channel.
+- Initial index startup failed because a Pact store ancestor permitted
+    group writes. Correcting its permissions resolved the failure.
+- Publisher registration initially failed because the configured trusted
+    proxy address did not match the loopback origin of cloudflared.
+- Private STUN initially timed out because the VPS firewall dropped
+    inbound UDP on port 8001. Using the allowed UDP port 3478 resolved it.
+- The first UDP discovery returned publication not found. The next
+    attempt succeeded; the reason for the transient failure is unknown.
+
+Both application transports passed between separate peer machines.
+The peer network types and whether they used independent Internet
+connections are not yet confirmed. The deployed binary revision was
+not supplied.

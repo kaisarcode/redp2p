@@ -11,7 +11,8 @@
 - State: signaling isolation implemented, full 71-case suite restored,
     consumer options contract and manifest corrected. Recovery and
     shutdown coverage is implemented. The user confirmed the full local
-    validation matrix passed. Real-network deployment remains pending.
+    validation matrix passed. Public deployment TCP and UDP echoes passed;
+    confirmation of independent peer networks remains pending.
 
 Confirm the current branch head before changing files. The current
 tracking documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md).
@@ -73,10 +74,27 @@ The command covers KCS, 21 build targets, the native and Wine suites,
 JavaScript integration on both runtimes and all distribution targets.
 Detailed output and package information were not supplied for this run.
 
-## Remaining acceptance
+## Deployment verification
 
-Verify TCP and UDP application exchanges between two representative peer
-networks with the intended index topology, following
-[deployment verification](doc/deployment.md#verify-the-deployment).
-Record network conditions and any establishment failure. This requires
-access to the real deployment; local fixtures do not establish that result.
+On December 1, 2026, the user exercised the public VPS index through
+redp2p.com, with Cloudflare Tunnel terminating HTTPS and forwarding
+HTTP to 127.0.0.1:8001. Private STUN used the public VPS UDP port 3478.
+
+- TCP: three successful echo exchanges of 5, 1 and 8 bytes.
+- UDP: two successful echo exchanges of 13 and 20 bytes.
+- The initial echo in each transport took approximately six seconds,
+    including channel establishment. Subsequent exchanges succeeded
+    on the established channel.
+- Initial index startup failed because a Pact store ancestor permitted
+    group writes. Correcting its permissions resolved the failure.
+- Publisher registration initially failed because the configured trusted
+    proxy address did not match the loopback origin of cloudflared.
+- Private STUN initially timed out because the VPS firewall dropped
+    inbound UDP on port 8001. Using the allowed UDP port 3478 resolved it.
+- The first UDP discovery returned publication not found. The next
+    attempt succeeded; the reason for the transient failure is unknown.
+
+Both application transports passed between separate peer machines.
+The peer network types and whether they used independent Internet
+connections are not yet confirmed. The deployed binary revision was
+not supplied.
