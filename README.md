@@ -15,7 +15,7 @@ authenticated UDP hole punching and reliable stream transport.
 - Publish and consume existing TCP and UDP services.
 - Connect multiple consumers to one publication independently.
 - Host your own index with integrated private STUN.
-- Embed direct channels or endpoint bridges in native applications.
+- Embed direct channels or endpoint bridges in C and JavaScript applications.
 - Build for Linux, Windows, macOS, Android and iOS targets.
 
 ## Quick start

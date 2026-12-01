@@ -6815,6 +6815,27 @@ static int script_event(kc_redp2p_js_t *session, int type,
 }
 
 /**
+ * Read an exact payload without assuming TCP callback boundaries.
+ * @return Nonzero on success.
+ */
+static int script_bytes(kc_redp2p_js_t *session, uint32_t client,
+    const unsigned char *data, size_t size, int protocol) {
+    size_t offset = 0;
+    while (offset < size) {
+        kc_redp2p_js_event_t event = {0};
+        int ok = script_event(session, KC_REDP2P_JS_RECEIVE, &event) &&
+            event.client == client && event.size &&
+            event.size <= size - offset &&
+            (protocol == KC_REDP2P_TCP || event.size == size) &&
+            !memcmp(event.data, data + offset, event.size);
+        offset += event.size;
+        kc_redp2p_free(event.data);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+/**
  * Verify native adapter identity, payload copies, EOF and client retirement.
  * @return Nonzero on success.
  */
@@ -6842,17 +6863,9 @@ static int script_case(int protocol) {
         !(token = event.client)) goto done;
     phase = "send and exact receive";
     if (kc_redp2p_js_send(con, 0, data, sizeof(data)) ||
-        !script_event(pub, KC_REDP2P_JS_RECEIVE, &event) ||
-        event.client != token || event.size != sizeof(data) ||
-        memcmp(event.data, data, sizeof(data))) goto done;
-    if (kc_redp2p_js_send(pub, token, event.data, event.size)) goto done;
-    kc_redp2p_free(event.data);
-    event.data = NULL;
-    if (!script_event(con, KC_REDP2P_JS_RECEIVE, &event) ||
-        event.client || event.size != sizeof(data) ||
-        memcmp(event.data, data, sizeof(data))) goto done;
-    kc_redp2p_free(event.data);
-    event.data = NULL;
+        !script_bytes(pub, token, data, sizeof(data), protocol) ||
+        kc_redp2p_js_send(pub, token, data, sizeof(data)) ||
+        !script_bytes(con, 0, data, sizeof(data), protocol)) goto done;
     if (kc_redp2p_js_send(pub, token, "abcdefghijklmnopq", 17) !=
         KC_REDP2P_ETOOBIG) goto done;
     phase = "channel lifetime";

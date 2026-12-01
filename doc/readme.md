@@ -19,6 +19,7 @@ one that is already available.
 - [API reference](api.md): C types, options, operations and status codes.
 - [CLI reference](cli.md): commands, arguments and process behavior.
 - [Integration](integration.md): embed endpoint bridges and direct channels.
+- [JavaScript API](javascript.md): use the native library through a scripting host.
 
 ## Operations
 
@@ -29,10 +30,11 @@ one that is already available.
 ## Advanced
 
 These documents explain the current native implementation. The public
-interfaces are the C library and CLI.
+interfaces are the C library, CLI and JavaScript projection.
 
 - [Architecture](advanced/architecture.md): responsibilities and data flow.
 - [Connectivity](advanced/connectivity.md): STUN, NAT and authenticated paths.
+- [JavaScript host integration](advanced/javascript-host.md): native adapter contract.
 - [Lifecycle](advanced/lifecycle.md): states, queues, callbacks and cleanup.
 - [Protocol](advanced/protocol.md): internal signaling and peer record formats.
 - [Security](advanced/security.md): trust, admission and protected state.

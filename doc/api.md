@@ -182,4 +182,5 @@ The final callback receives a reason while its handle is still valid.
 Close the owned consumer afterward. A publisher client is borrowed
 and becomes invalid when its final callback returns.
 
-[Integration examples](integration.md) | [Lifecycle](advanced/lifecycle.md)
+[Integration examples](integration.md) | [JavaScript API](javascript.md) |
+[Lifecycle](advanced/lifecycle.md)

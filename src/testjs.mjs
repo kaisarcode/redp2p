@@ -1,0 +1,329 @@
+/**
+ * testjs.mjs - JavaScript projection contract and native host tests.
+ * Summary: Exercise real REDP2P roles through the scripting adapter.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {readFile} from "node:fs/promises";
+import {createInterface} from "node:readline";
+import {createServer, createConnection} from "node:net";
+import {once} from "node:events";
+
+const source = await readFile(new URL("./libredp2p.js", import.meta.url));
+const {createRedp2p} = await import("data:text/javascript;base64," +
+    source.toString("base64"));
+
+/**
+ * Expose the actual native test runner as a host adapter.
+ * @return Test host instance.
+ */
+class Host {
+
+    /**
+     * Start the native fixture and correlate its ordered responses.
+     * @return void.
+     */
+    constructor(command) {
+        this.pending = [];
+        this.dead = false;
+        this.child = spawn(command[0], [
+            ...command.slice(1), "--javascript-host"
+        ], {stdio: ["pipe", "pipe", "inherit"]});
+        this.child.stdin.on("error", error => this.abort(error));
+        this.child.on("error", error => this.abort(error));
+        this.exit = new Promise(resolve => {
+            this.child.on("close", code => {
+                this.abort(new Error("Native test host exited"));
+                resolve(code);
+            });
+        });
+        const lines = createInterface({input: this.child.stdout});
+        lines.on("line", line => {
+            const pending = this.pending.shift();
+            if (!pending) {
+                this.abort(new Error("Unexpected native host output"));
+                return;
+            }
+            try { pending.resolve(JSON.parse(line)); }
+            catch (error) { pending.reject(error); }
+        });
+    }
+
+    /**
+     * Reject all outstanding work on native host failure.
+     * @return void.
+     */
+    abort(error) {
+        this.dead = true;
+        for (const pending of this.pending.splice(0)) pending.reject(error);
+    }
+
+    /**
+     * Send a single private fixture command.
+     * @return Promise resolving to the real native reply.
+     */
+    line(command) {
+        if (this.dead) return Promise.reject(new Error("Host closed"));
+        return new Promise((resolve, reject) => {
+            this.pending.push({resolve, reject});
+            this.child.stdin.write(command + "\n");
+        });
+    }
+
+    /**
+     * Translate the adapter's requests to the native fixture commands.
+     * @return Promise resolving to a native result.
+     */
+    invoke(method, args) {
+        if (method === "open") {
+            const config = args.options;
+            const publishing = args.role === 2 || Boolean(config.publisher);
+            const peer = config.publisher || config.consumer || config;
+            const indexPort = peer.index ? Number(peer.index.split(":").pop()) : 0;
+            const port = args.role === 1 ? config.listen_port : config.port;
+            return this.line(["open", args.role, Number(publishing),
+                indexPort, peer.id || "Fixture", peer.protocol || 0,
+                port || 0, peer.max_queued_bytes || 0].join(" "));
+        }
+        if (method === "version") return this.line("version");
+        const command = [method, args.handle];
+        if (args.client !== undefined) command.push(args.client);
+        if (method === "send")
+            command.push(Buffer.from(args.data).toString("hex") || "-");
+        return this.line(command.join(" "));
+    }
+
+    /**
+     * Exit the host normally and require its store cleanup to succeed.
+     * @return Promise completed after the process exits.
+     */
+    async close() {
+        if (!this.dead) this.child.stdin.end("quit\n");
+        assert.equal(await this.exit, 0);
+    }
+}
+
+/**
+ * Wait for application-level test evidence within a bounded deadline.
+ * @return Promise resolved when the condition becomes true.
+ */
+async function until(predicate) {
+    const deadline = Date.now() + 12000;
+    while (!predicate()) {
+        if (Date.now() >= deadline) throw new Error("Event deadline expired");
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+}
+
+/**
+ * Release the roles in dependency order even when an assertion fails.
+ * @return Promise completed after all requested closes settle.
+ */
+async function release(roles) {
+    for (const role of roles.reverse()) {
+        if (role) await role.close();
+    }
+}
+
+/**
+ * Verify the JavaScript queue contract with deterministic native statuses.
+ * @return Promise completed after backpressure and close assertions.
+ */
+async function pressure() {
+    const events = [];
+    const writes = [];
+    let rejected = false;
+    let stopped = false;
+
+    /**
+     * Supply one deterministic rejection followed by a capacity event.
+     * @return Native-style result.
+     */
+    async function invoke(method, args) {
+        if (method === "open")
+            return {status: 0, value: {handle: "one", protocol: 1}};
+        if (method === "next")
+            return events.length ? {status: 0, value: events.shift()} :
+                {status: 1};
+        if (method === "send") {
+            writes.push(args.data);
+            if (!rejected) {
+                rejected = true;
+                events.push({type: 3, client: 0, status: 0});
+                return {status: -8};
+            }
+            return {status: 0};
+        }
+        if (method === "stop") {
+            stopped = true;
+            events.push({type: 5, client: 0, status: 2});
+            return {status: 0};
+        }
+        if (method === "release" || method === "shutdownWrite")
+            return {status: 0};
+        return {status: -1};
+    }
+
+    const redp2p = createRedp2p(invoke);
+    const channel = await redp2p.consume({id: "Test", index: "example.com",
+        protocol: "tcp", maxQueuedBytes: 4});
+    const data = Uint8Array.of(0, 2, 255);
+    try {
+        const sent = channel.send(data);
+        data[0] = 99;
+        await assert.rejects(channel.send("x"), {code: "EBUSY"});
+        await sent;
+        assert.deepEqual(writes, [[0, 2, 255], [0, 2, 255]]);
+        await assert.rejects(channel.send("12345"), {code: "ETOOBIG"});
+        await channel.shutdownWrite();
+        await assert.rejects(channel.send("x"), {code: "ECLOSED"});
+    } finally {
+        await channel.close();
+    }
+    assert(stopped);
+}
+
+/**
+ * Exercise direct channels with real native TCP or UDP peers.
+ * @return Promise completed after exact data and lifetime checks.
+ */
+async function direct(redp2p, protocol) {
+    const roles = [];
+    const errors = [];
+    const clients = [];
+    const first = [];
+    const second = [];
+    let firstEof = false;
+    let firstClosed = false;
+    try {
+        const index = await redp2p.index();
+        roles.push(index);
+        const authority = "127.0.0.1:" + index.port;
+        const id = protocol === "tcp" ? "ScriptTcp" : "ScriptUdp";
+        const publisher = await redp2p.publish({
+            index: authority, id, protocol, maxQueuedBytes: 32,
+            onError(error) { errors.push(error); },
+            onConnect(client) {
+                clients.push(client);
+                client.onReceive(data => client.send(data));
+                if (protocol === "tcp")
+                    client.onRemoteEof(() => client.shutdownWrite());
+            }
+        });
+        roles.push(publisher);
+        assert.deepEqual(await index.list(), [id]);
+        const one = await redp2p.consume({
+            index: authority, id, maxQueuedBytes: 32,
+            onReceive(data) { first.push(...data); },
+            onRemoteEof() { firstEof = true; },
+            onDisconnect() { firstClosed = true; },
+            onError(error) { errors.push(error); }
+        });
+        roles.push(one);
+        const two = await redp2p.consume({
+            index: authority, id, protocol,
+            onReceive(data) { second.push(...data); },
+            onError(error) { errors.push(error); }
+        });
+        roles.push(two);
+        assert.equal(one.protocol, protocol);
+        await until(() => clients.length === 2);
+        assert.notEqual(clients[0], clients[1]);
+        await one.send(Uint8Array.of(0, 255, 1));
+        await two.send(Uint8Array.of(7, 0, 9));
+        await until(() => first.length === 3 && second.length === 3);
+        assert.deepEqual(first, [0, 255, 1]);
+        assert.deepEqual(second, [7, 0, 9]);
+        await assert.rejects(one.send(new Uint8Array(33)), {code: "ETOOBIG"});
+        if (protocol === "tcp") {
+            await one.shutdownWrite();
+            await until(() => firstEof && firstClosed);
+        } else {
+            await assert.rejects(one.shutdownWrite(), {code: "EINVAL"});
+            await clients[0].close();
+            await assert.rejects(clients[0].send("x"), {code: "ECLOSED"});
+        }
+        await one.close();
+        await two.send(Uint8Array.of(11));
+        await until(() => second.length === 4);
+        assert.deepEqual(second, [7, 0, 9, 11]);
+        await clients[1].close();
+        await assert.rejects(clients[1].send("x"), {code: "ECLOSED"});
+        await two.close();
+        await publisher.close();
+        assert.deepEqual(await index.list(), []);
+        assert.deepEqual(errors, []);
+        await assert.rejects(redp2p.consume({index: authority,
+            id: "Missing", protocol}), {code: "NOT_FOUND"});
+    } finally {
+        await release(roles);
+    }
+}
+
+/**
+ * Exchange binary TCP traffic through two actual endpoint bridges.
+ * @return Promise completed after traffic and cleanup checks.
+ */
+async function bridges(redp2p) {
+    const roles = [];
+    const service = createServer(socket => socket.pipe(socket));
+    service.listen(0, "127.0.0.1");
+    await once(service, "listening");
+    let client;
+    try {
+        const index = await redp2p.index();
+        roles.push(index);
+        const authority = "127.0.0.1:" + index.port;
+        const publisher = await redp2p.publish({
+            index: authority, id: "BridgeJs", tcp: service.address().port
+        });
+        roles.push(publisher);
+        const consumer = await redp2p.consume({
+            index: authority, id: "BridgeJs", tcp: 0
+        });
+        roles.push(consumer);
+        assert(consumer.port > 0);
+        const payload = Buffer.from([0, 3, 4, 255, 0]);
+        const received = [];
+        client = createConnection(consumer.port, "127.0.0.1");
+        client.setTimeout(12000, () => client.destroy(new Error("Timeout")));
+        client.on("data", data => received.push(data));
+        await once(client, "connect");
+        const ended = once(client, "end");
+        client.end(payload);
+        await ended;
+        assert.deepEqual(Buffer.concat(received), payload);
+    } finally {
+        if (client) client.destroy();
+        try { await release(roles); }
+        finally { await new Promise(resolve => service.close(resolve)); }
+    }
+}
+
+/**
+ * Run deterministic checks and real integration with the selected binary.
+ * @return Promise completed after native process cleanup.
+ */
+async function main() {
+    await pressure();
+    const host = new Host(process.argv.slice(2));
+    const watchdog = setTimeout(() => host.child.kill(), 180000);
+    const redp2p = createRedp2p(host.invoke.bind(host));
+    try {
+        assert.match(await redp2p.version(), /^\d+\.\d+\.\d+/);
+        await direct(redp2p, "tcp");
+        await direct(redp2p, "udp");
+        await bridges(redp2p);
+        console.log("JavaScript contract and native integration passed");
+    } finally {
+        try { await host.close(); }
+        finally { clearTimeout(watchdog); }
+    }
+}
+
+await main();

@@ -109,6 +109,17 @@ Tests use local fixtures and isolated Pact state; no external STUN
 server is required. Both runners exercise entropy failure with their
 configured test-only wrappers.
 
+The JavaScript projection and native adapter have additional integration
+tests. With Node.js installed:
+
+```sh
+make test js
+make test wine js
+```
+
+These run the same JavaScript module against the native and Wine test
+host, respectively. The Node runtime is a test-only dependency.
+
 Run `kcs .` for project authoring standards when the
 [KCS validator](https://gitlab.com/kaisarcode/kcs) is installed.
 
@@ -131,7 +142,8 @@ make dist all
 
 The output is `dist/redp2p-PLATFORM-ARCH.zip`. Each archive contains a
 `redp2p/` directory with the CLI, header and static and shared libraries,
-plus the import archive on Windows. Apple mobile targets package the
+the JavaScript ES module and native adapter header, plus the import
+archive on Windows. Apple mobile targets package the
 generated `redp2p.app` bundle; device installation requires the
 appropriate platform signing and deployment setup.
 

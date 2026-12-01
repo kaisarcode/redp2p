@@ -80,9 +80,10 @@ channels, local bridges and callbacks. The stream adapter connects
 authenticated peer records to librstrm.
 
 Private modules and wire formats are implementation details. The
-supported interfaces are [the C API](../api.md) and [CLI](../cli.md).
-No alternate wire-compatible implementation or language binding is
-part of the product.
+supported interfaces are [the C API](../api.md), [CLI](../cli.md) and
+[JavaScript API](../javascript.md). The JavaScript module projects the
+same native implementation through an explicit host adapter, without
+reimplementing the wire protocol or depending on WASM.
 
 ## Further reading
 
