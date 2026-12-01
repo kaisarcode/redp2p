@@ -11,8 +11,8 @@ Bound-socket activation is integrated into publication and rendezvous.
 Positive index and runtime test fixtures are migrated to the private
 STUN path. Run KCS, all builds, native and Wine tests and record results.
 Stage 1 and its shared client subsection are complete. Continue with
-publisher lease maintenance, recovery, credential renewal and candidate
-refresh.
+publisher pending-work retrieval and deregistration after completing
+lease maintenance, recovery, credential renewal and candidate refresh.
 
 ## Repository and scope
 
@@ -20,11 +20,11 @@ refresh.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [3fd1fd2a](https://gitlab.com/kaisarcode/redp2p/-/commit/3fd1fd2afa4d1acf69948c89b52d1700e0807dbc).
-- Current source: `slave`, completed Index and shared client tasks.
+- Current source: `slave`, publisher lease and STUN maintenance.
     User confirmed native and Wine validation at `3fd1fd2a` (54-case
-    suite). Shared client retry validation uses the existing production
-    client loss cases. Continue with the first unchecked publisher task
-    in TASKS.md, one complete task per increment. Check each completed
+    suite). Publisher lease and STUN maintenance is implemented; the new
+    55-case suite awaits local validation. Continue with pending-work
+    retrieval and deregistration in TASKS.md, one task per increment. Check each completed
     task immediately and record local validation separately. The user's
     instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.

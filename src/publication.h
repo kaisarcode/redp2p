@@ -12,6 +12,7 @@
 
 #include "index-client.h"
 #include "transport.h"
+#include "candidate.h"
 
 #define REDP2P_POLL_MAX 4
 
@@ -26,12 +27,15 @@ typedef struct {
     kc_pact_t *trust;
     redp2p_direct *direct;
     redp2p_registration registration;
+    redp2p_candidate_state candidates;
     redp2p_index_grant grant;
     uint64_t renew_at;
     uint64_t expires_at;
     uint64_t poll_at;
     uint64_t stun_retry_at;
+    uint64_t recover_at;
     unsigned failures;
+    int recovering;
     int suspended;
     int dirty;
     int terminal;

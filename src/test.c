@@ -2431,6 +2431,89 @@ done:
 }
 
 /**
+ * Recover a committed but lost rotation without rebinding the publisher.
+ * @return Nonzero on success.
+ */
+static int publication_rotation_case(void) {
+    const char *trusted[] = {"127.0.0.1"};
+    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_registration reg = {"PubRotation", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration found;
+    redp2p_udp_endpoint local, after;
+    redp2p_pending_batch batch;
+    loss_fixture fixture = {0};
+    char address[64], original[KC_PACT_UID_SIZE + 1];
+    uint16_t port;
+    int ok = 0;
+    atomic_init(&fixture.armed, 0);
+    atomic_init(&fixture.attempts, 0);
+    atomic_init(&fixture.finished, 0);
+    atomic_init(&fixture.failure, 0);
+    opt.public_url = "https://localhost";
+    opt.trusted_proxies = trusted;
+    opt.trusted_proxy_count = 1;
+    proxy.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &fixture.backend.port) ||
+        redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
+            &fixture) || !use_store("client") || kc_pact_init(&trust))
+        goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
+        redp2p_direct_local(pub.direct, &local) ||
+        !publication_visible(&target, &reg)) goto done;
+    strcpy(original, pub.grant.remote);
+    pub.grant.stun_renew_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        pub.grant.stun_generation != 2 || pub.suspended ||
+        strcmp(pub.grant.remote, original) ||
+        redp2p_direct_local(pub.direct, &after) || local.port != after.port ||
+        !publication_visible(&target, &reg)) goto done;
+    redp2p_direct_revoke(pub.direct);
+    pub.stun_retry_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        pub.grant.stun_generation != 3 || pub.suspended ||
+        strcmp(pub.grant.remote, original) ||
+        !publication_visible(&target, &reg)) goto done;
+    target.timeout = LOSS_TIMEOUT_MS;
+    pub.grant.stun_renew_at = 0;
+    pub.stun_retry_at = 0;
+    loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 2, 0);
+    int status = redp2p_publication_service(&pub, &batch);
+    if (!transport_failed(status) || !loss_check(&fixture, 2) ||
+        batch.count || !pub.suspended || pub.grant.stun_generation != 3 ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    target.timeout = 5000;
+    pub.stun_retry_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        pub.suspended || pub.grant.stun_generation != 1 ||
+        !strcmp(pub.grant.remote, original) ||
+        redp2p_direct_local(pub.direct, &after) || local.port != after.port ||
+        redp2p_discover(&target, reg.id, 0, &found) ||
+        !redp2p_candidates_equal(&pub.registration, &found) ||
+        fixture_publication_close(&pub)) goto done;
+    ok = 1;
+done:
+    fixture_publication_close(&pub);
+    kc_pact_close(trust);
+    redp2p_listener_close(terminator);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Recover a lost registration without replacing another publisher.
  * @return Nonzero on success.
  */
@@ -4745,6 +4828,7 @@ int main(void) {
         {"client: exact retries after lost index responses", response_loss_case},
         {"publisher: lease renewal, candidates and pending work", publication_case},
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
+        {"publisher: STUN renewal and lost rotation recovery", publication_rotation_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
         {"consumer: expired pending operations and close", consumer_deadline_case},
         {"peer enrollment: concurrent scoped relationships", enrollment_success_case},

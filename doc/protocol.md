@@ -627,8 +627,14 @@ registration is expired and its credential is revoked.
 - The default lease is 120 seconds. A successful authenticated heartbeat
     returns the actual lease duration as four big-endian bytes. The publisher
     schedules renewal every 15 seconds or at half a shorter lease. It uses
-    bounded retries and verified discovery before attempting recovery. Candidate changes are carried by the next accepted
-    heartbeat.
+    bounded retries and verified discovery before attempting recovery.
+    Host candidate changes are carried by the next accepted heartbeat.
+    A changed reflexive mapping requires explicit activation. The publisher
+    suspends local admission on mapping loss or expiry and renews private
+    authorization on the bound socket. Discovery is gated by the index's
+    credential and evidence lifetime. If both authorization responses are
+    lost and the generation cannot be reconciled, retire the confirmed
+    grant and verify availability before enrolling again.
 - A lost lease response moves the publisher to RECOVERING. Re-registration uses
     the same ID only when the index confirms it is free; a conflict fails the
     publisher without taking over another owner.

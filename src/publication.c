@@ -97,8 +97,14 @@ static int activate(redp2p_publication *pub) {
     if (rc) return rc;
     pub->suspended = 0;
     pub->dirty = 0;
+    pub->candidates = (redp2p_candidate_state){0};
     rc = heartbeat(pub);
-    if (!rc) pub->poll_at = now_ms();
+    if (!rc) {
+        pub->poll_at = now_ms();
+        pub->recovering = 0;
+        pub->recover_at = 0;
+        pub->stun_retry_at = 0;
+    }
     return rc;
 }
 
@@ -120,20 +126,53 @@ static int lookup(redp2p_publication *pub) {
 }
 
 /**
- * Recover only after discovery confirms that the identifier is available.
+ * Retire only a locally owned grant, even while its mapping is suspended.
+ * @return Public status; transport failure retains ownership for retry.
+ */
+static int retire_grant(redp2p_publication *pub) {
+    if (pub->grant.remote) {
+        void *body = NULL;
+        size_t length;
+        int rc = redp2p_index_command(pub->target, &pub->grant,
+            REDP2P_OP_DEREGISTER, "", NULL, 0, &body, &length);
+        kc_pact_free(body);
+        if (rc && rc != KC_REDP2P_EAUTH && rc != KC_REDP2P_NOT_FOUND)
+            return rc;
+    }
+    redp2p_direct_revoke(pub->direct);
+    pub->candidates = (redp2p_candidate_state){0};
+    return redp2p_index_grant_close(&pub->grant);
+}
+
+/**
+ * Recover after verified discovery without abandoning an owned reservation.
  * @return Public status.
  */
 static int recover(redp2p_publication *pub, int lost) {
-    int rc = lookup(pub);
-    if (rc == KC_REDP2P_OK) {
-        if (lost) pub->terminal = KC_REDP2P_EEXIST;
-        return lost ? pub->terminal : KC_REDP2P_EBUSY;
+    pub->suspended = 1;
+    pub->recover_at = now_ms() + RETRY_MS;
+    int rc;
+    if (!pub->recovering) {
+        rc = lookup(pub);
+        if (rc == KC_REDP2P_OK) {
+            if (lost || !pub->grant.remote)
+                pub->terminal = KC_REDP2P_EEXIST;
+            pub->renew_at = pub->recover_at;
+            return pub->terminal ? pub->terminal : KC_REDP2P_EBUSY;
+        }
+        if (rc != KC_REDP2P_NOT_FOUND) return rc;
+        pub->recovering = 1;
     }
-    if (rc != KC_REDP2P_NOT_FOUND) return rc;
-    rc = redp2p_index_grant_close(&pub->grant);
+    rc = retire_grant(pub);
     if (rc) return rc;
-    rc = activate(pub);
+    rc = lookup(pub);
+    if (!rc) rc = KC_REDP2P_EEXIST;
+    else if (rc == KC_REDP2P_NOT_FOUND) rc = activate(pub);
     if (rc == KC_REDP2P_EEXIST) pub->terminal = rc;
+    if (rc) {
+        pub->suspended = 1;
+        pub->recover_at = now_ms() + RETRY_MS;
+    }
     return rc;
 }
 
@@ -240,6 +279,50 @@ int redp2p_publication_update(redp2p_publication *pub,
 }
 
 /**
+ * Return the single reflexive candidate in a verified snapshot.
+ * @return Borrowed candidate, or NULL when absent.
+ */
+static const redp2p_candidate *reflexive(
+    const redp2p_registration *registration) {
+    for (size_t i = 0; i < registration->count; ++i)
+        if (registration->candidates[i].type == REDP2P_REFLEXIVE)
+            return &registration->candidates[i];
+    return NULL;
+}
+
+/**
+ * Compare reflexive endpoints independently of host candidate ordering.
+ * @return Nonzero when both snapshots have the same verified mapping.
+ */
+static int same_mapping(const redp2p_registration *a,
+    const redp2p_registration *b) {
+    const redp2p_candidate *x = reflexive(a), *y = reflexive(b);
+    return x && y && x->family == y->family && x->port == y->port &&
+        !memcmp(x->address, y->address, sizeof(x->address));
+}
+
+/**
+ * Refresh the local snapshot and suspend stale or changed mapping evidence.
+ * @return Status of the bound transport and candidate collection.
+ */
+static int refresh_candidates(redp2p_publication *pub, uint64_t now) {
+    int rc = redp2p_direct_service_mapping(pub->direct);
+    if (rc) {
+        pub->suspended = 1;
+        return rc;
+    }
+    redp2p_registration previous = pub->registration;
+    int changed;
+    rc = redp2p_candidates_maintain(pub->direct, &pub->candidates,
+        &pub->registration, now, &changed);
+    if (rc || pub->candidates.mapping_status ||
+        !same_mapping(&previous, &pub->registration) ||
+        now >= pub->grant.stun_expires_at) pub->suspended = 1;
+    if (changed) pub->dirty = 1;
+    return rc;
+}
+
+/**
  * Renew authorization and reactivate without rebinding or draining peer data.
  * @return Status.
  */
@@ -249,9 +332,25 @@ static int renew_mapping(redp2p_publication *pub) {
     if (deadline > pub->expires_at) deadline = pub->expires_at;
     unsigned duration;
     pub->suspended = 1;
-    int rc = redp2p_candidates_activate(pub->target, &pub->grant,
+    int rc;
+    if (now < pub->grant.stun_renew_at &&
+        !pub->candidates.mapping_status && reflexive(&pub->registration)) {
+        redp2p_index_target bounded = *pub->target;
+        if (deadline <= now) return KC_REDP2P_ETIMEOUT;
+        if (deadline - now < bounded.timeout)
+            bounded.timeout = (unsigned)(deadline - now);
+        rc = redp2p_index_activate(&bounded, &pub->grant,
+            &pub->registration, &duration);
+        if (rc == KC_REDP2P_EAUTH) {
+            redp2p_direct_revoke(pub->direct);
+            pub->candidates = (redp2p_candidate_state){0};
+            rc = redp2p_candidates_activate(pub->target, &pub->grant,
+                pub->direct, &pub->registration, deadline, &duration);
+        }
+    } else rc = redp2p_candidates_activate(pub->target, &pub->grant,
         pub->direct, &pub->registration, deadline, &duration);
     pub->stun_retry_at = now_ms() + RETRY_MS;
+    pub->candidates = (redp2p_candidate_state){0};
     if (!rc) {
         pub->suspended = 0;
         pub->dirty = 0;
@@ -271,12 +370,13 @@ int redp2p_publication_service(redp2p_publication *pub,
     if (!pub || !pub->target) return KC_REDP2P_EINVAL;
     if (pub->terminal) return pub->terminal;
     uint64_t now = now_ms();
-    if (!pub->grant.remote) return recover(pub, 0);
-    int rc = redp2p_direct_service_mapping(pub->direct);
+    if (pub->recovering || !pub->grant.remote) {
+        if (now < pub->recover_at) return KC_REDP2P_OK;
+        return recover(pub, 0);
+    }
+    int rc = refresh_candidates(pub, now);
     if (rc) return rc;
-    redp2p_udp_endpoint mapped;
-    int mapping = redp2p_direct_maintain(pub->direct, now, &mapped);
-    if (mapping || now >= pub->grant.stun_expires_at) pub->suspended = 1;
+    if (now >= pub->expires_at) pub->suspended = 1;
     if ((!pub->suspended && pub->dirty) || now >= pub->renew_at) {
         rc = heartbeat(pub);
         if (rc == KC_REDP2P_EAUTH && pub->dirty && !pub->suspended) {
@@ -284,16 +384,17 @@ int redp2p_publication_service(redp2p_publication *pub,
             rc = heartbeat(pub);
         }
         if (rc) {
+            pub->suspended = 1;
             if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
             if (rc == KC_REDP2P_EVERIFY || rc == KC_REDP2P_EPROTO) {
                 pub->terminal = rc;
                 return rc;
             }
+            pub->renew_at = now_ms() + RETRY_MS;
             if (++pub->failures >= 3 || now_ms() >= pub->expires_at) {
                 pub->failures = 0;
                 return recover(pub, 0);
             }
-            pub->renew_at = now_ms() + RETRY_MS;
             return rc;
         }
     }
@@ -304,6 +405,10 @@ int redp2p_publication_service(redp2p_publication *pub,
         if (rc == KC_REDP2P_EAUTH) {
             rc = heartbeat(pub);
             if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
+            if (!rc) {
+                pub->recovering = 1;
+                return recover(pub, 0);
+            }
         }
         if (rc) return rc;
     }

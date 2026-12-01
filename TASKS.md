@@ -126,7 +126,7 @@ Treat the user's instruction to continue as confirmation of validation.
 
 - [x] Implement inactive publisher registration and implicit STUN authorization,
     authenticated mapping and activation before discovery.
-- [ ] Reconcile lease maintenance, recovery, credential renewal and candidate
+- [x] Reconcile lease maintenance, recovery, credential renewal and candidate
     refresh, suspending discovery when required.
 - [ ] Reconcile bounded authenticated pending-work retrieval and deregistration
     with activation and STUN revocation.
@@ -233,6 +233,23 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Publisher lease and STUN maintenance
+
+The publisher now services authenticated mapping and recollects the bound
+socket candidates, stages host changes for heartbeat, and suspends local
+admission for invalid, expired or changed mapping evidence. A changed
+verified mapping is explicitly reactivated; due or missing credentials
+are renewed on the same socket. Recovery retains the grant until it can
+retire the owned reservation, then checks discovery before enrolling
+again. A lost committed rotation can recover without taking another
+owner's ID. The index independently gates discovery on its current
+credential and Binding evidence; unreachable index evidence expires by
+its existing deadline. A new integration case exercises forced rotation,
+withdrawal and recovery after both authorization responses are lost,
+checking the original socket and exact discovered snapshot. The suite
+now declares 55 cases (53 without entropy wrappers). Local validation
+remains pending. The next task is pending-work retrieval and cleanup.
 
 ### Private STUN security validation increment
 
