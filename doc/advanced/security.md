@@ -100,7 +100,7 @@ The Pact store contains unencrypted keys. Protect process accounts,
 directory access, backups, swap and dumps. Revocation is local and
 does not guarantee physical erasure. See [deployment](../deployment.md)
 for store isolation and the
-[libpact contract](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.1.0/doc/integration.md)
+[libpact contract](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.2.0/doc/integration.md)
 for storage restrictions.
 
 ## Limits

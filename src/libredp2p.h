@@ -46,6 +46,7 @@ typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
 #define KC_REDP2P_ECANCELED -11
 #define KC_REDP2P_EVERIFY -12
 #define KC_REDP2P_ETOOBIG -13
+#define KC_REDP2P_ESTORE -14
 
 #define KC_REDP2P_TCP 1
 #define KC_REDP2P_UDP 2
@@ -102,6 +103,8 @@ typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
  * Publishers and consumers always connect to the index using verified HTTPS.
  * HTTPS verification uses the index hostname and system trust store.
  * Direct peer traffic is protected by Pact, independently of HTTPS.
+ * Each role opens its own default persistent Pact store. Failure to
+ * initialize that local store returns KC_REDP2P_ESTORE.
  *
  * UDP mapping uses only the index's private STUN service. Publishers and
  * consumers obtain scoped credentials through authenticated index control.

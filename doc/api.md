@@ -161,6 +161,9 @@ The names below have the prefix `KC_REDP2P_`.
 | ECANCELED | -11 | Operation canceled. |
 | EVERIFY | -12 | Certificate verification failed. |
 | ETOOBIG | -13 | Payload exceeds the allowed size. |
+| ESTORE | -14 | Local credential store initialization failed. |
+
+ESTORE is a local initialization status and has no wire encoding.
 
 Check for success with `rc == KC_REDP2P_OK`, rather than testing only
 for negative values: `NOT_FOUND` is positive.

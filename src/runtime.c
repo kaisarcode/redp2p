@@ -1193,7 +1193,9 @@ static int configure(runtime *r, const char *index, const char *id,
         if (!r->password) return KC_REDP2P_ENOMEM;
         memcpy(r->password, password, n);
     }
-    return kc_pact_init(&r->trust) ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
+    const char *scope = r->publishing ? "redp2p-publisher" : "redp2p-consumer";
+    return kc_pact_init_scoped(&r->trust, scope) ?
+        KC_REDP2P_ESTORE : KC_REDP2P_OK;
 }
 
 /**

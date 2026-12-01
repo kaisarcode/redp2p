@@ -11,7 +11,7 @@ const statuses = new Map([
     [1, "NOT_FOUND"], [-1, "EINVAL"], [-2, "ENOMEM"], [-3, "EAUTH"],
     [-4, "EFULL"], [-5, "ETIMEOUT"], [-6, "ENET"], [-7, "EPROTO"],
     [-8, "EBUSY"], [-9, "ECLOSED"], [-10, "EEXIST"], [-11, "ECANCELED"],
-    [-12, "EVERIFY"], [-13, "ETOOBIG"]
+    [-12, "EVERIFY"], [-13, "ETOOBIG"], [-14, "ESTORE"]
 ]);
 const reasons = ["", "remoteClose", "localClose", "abort", "timeout",
     "transportFailure"];

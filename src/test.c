@@ -439,6 +439,41 @@ static int use_store(const char *side) {
 }
 
 /**
+ * Reject an inaccessible local store without reporting remote authentication.
+ * @return Nonzero on success.
+ */
+static int store_error_case(void) {
+    char path[600];
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_consumer_t *con = NULL;
+    kc_redp2p_index_options_t i = {0};
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    p.index = c.index = "localhost:443";
+    p.id = c.id = "Store";
+    p.protocol = c.protocol = KC_REDP2P_UDP;
+    snprintf(path, sizeof(path), "%s/invalid-store", test_root);
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    if (fclose(file)) {
+        remove(path);
+        return 0;
+    }
+    int ok = use_store("invalid-store") &&
+        kc_redp2p_index_open(&idx, &i) == KC_REDP2P_ESTORE && !idx &&
+        kc_redp2p_publisher_open(&pub, &p) == KC_REDP2P_ESTORE && !pub &&
+        kc_redp2p_consumer_open(&con, &c) == KC_REDP2P_ESTORE && !con &&
+        !strcmp(kc_redp2p_strerror(KC_REDP2P_ESTORE),
+            "cannot initialize credential store");
+    kc_redp2p_consumer_close(con);
+    kc_redp2p_publisher_close(pub);
+    kc_redp2p_index_close(idx);
+    int restored = use_store("index");
+    return !remove(path) && restored && ok;
+}
+
+/**
  * Select input supervision for subsequently launched CLI processes.
  * @return Nonzero on success.
  */
@@ -479,7 +514,8 @@ static int setup(void) {
  */
 static int cleanup(void) {
     const char *sides[] = {"index", "client", "publisher", "consumer",
-        "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b"};
+        "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b",
+        "redp2p-index/pact", "redp2p-publisher/pact", "redp2p-consumer/pact"};
     const char *dirs[] = {"pending", "peers", "local"};
     char path[600];
     for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
@@ -490,6 +526,12 @@ static int cleanup(void) {
         snprintf(path, sizeof(path), "%s/%s/.lock", test_root, sides[i]);
         remove(path);
         snprintf(path, sizeof(path), "%s/%s", test_root, sides[i]);
+        remove_dir(path);
+    }
+    const char *scopes[] = {"redp2p-index", "redp2p-publisher",
+        "redp2p-consumer"};
+    for (size_t i = 0; i < sizeof(scopes) / sizeof(scopes[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", test_root, scopes[i]);
         remove_dir(path);
     }
 #ifdef _WIN32
@@ -5732,11 +5774,10 @@ static int public_bytes(public_consumer_result *result, const char *data) {
  * Open an index fixture for public runtime and endpoint tests.
  * @return Status.
  */
-static int public_index(kc_redp2p_index_t **idx, char address[64]) {
+static int public_index_configured(kc_redp2p_index_t **idx, char address[64]) {
     kc_redp2p_index_options_t options = {0};
     uint16_t port;
     options.tls = &identity;
-    if (!use_store("index")) return KC_REDP2P_EAUTH;
     int rc = fixture_index_open(idx, &options);
     if (!rc) rc = kc_redp2p_index_port(*idx, &port);
     if (!rc) snprintf(address, 64, "%s:%u", "localhost", (unsigned)port);
@@ -5744,10 +5785,19 @@ static int public_index(kc_redp2p_index_t **idx, char address[64]) {
 }
 
 /**
+ * Open the public index with an explicit isolated test store.
+ * @return Public status.
+ */
+static int public_index(kc_redp2p_index_t **idx, char address[64]) {
+    if (!use_store("index")) return KC_REDP2P_ESTORE;
+    return public_index_configured(idx, address);
+}
+
+/**
  * Exercise public concurrent channels, replacement, close and reconnect.
  * @return Nonzero on success.
  */
-static int public_channels_check(int mode) {
+static int public_channels_check(int mode, int scoped) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_publisher_t *pub = NULL, *replacement = NULL;
     kc_redp2p_consumer_t *one = NULL, *two = NULL, *three = NULL;
@@ -5758,7 +5808,8 @@ static int public_channels_check(int mode) {
     char address[64];
     int ok = 0;
     const char *phase = "index open";
-    if (public_index(&idx, address)) goto done;
+    if (scoped ? public_index_configured(&idx, address) :
+        public_index(&idx, address)) goto done;
     p.index = c.index = address;
     p.id = c.id = "Public";
     p.protocol = c.protocol = mode;
@@ -5776,9 +5827,10 @@ static int public_channels_check(int mode) {
     c.error = public_con_error;
     c.userdata = &a;
     phase = "publisher and first consumer open";
-    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
+    if ((!scoped && !use_store("publisher")) ||
+        kc_redp2p_publisher_open(&pub, &p) ||
         kc_redp2p_publisher_open(&replacement, &p) != KC_REDP2P_EEXIST ||
-        replacement || !use_store("consumer") ||
+        replacement || (!scoped && !use_store("consumer")) ||
         kc_redp2p_consumer_open(&one, &c)) goto done;
     phase = "concurrent transfer and send bounds";
     c.userdata = &b;
@@ -5868,7 +5920,30 @@ done:
  * @return Nonzero on success.
  */
 static int public_udp_case(void) {
-    return public_channels_check(KC_REDP2P_UDP);
+#ifdef _WIN32
+    const char *base = "LOCALAPPDATA";
+#else
+    const char *base = "XDG_DATA_HOME";
+#endif
+    const char *value = getenv(base);
+    char saved[4096];
+    int present = value != NULL;
+    if (present && (size_t)snprintf(saved, sizeof(saved), "%s", value) >=
+        sizeof(saved)) return 0;
+#ifdef _WIN32
+    int configured = !_putenv_s(base, test_root) &&
+        !_putenv_s("KC_PACT_DIR", "");
+#else
+    int configured = !setenv(base, test_root, 1) &&
+        !unsetenv("KC_PACT_DIR");
+#endif
+    int ok = configured && public_channels_check(KC_REDP2P_UDP, 1);
+#ifdef _WIN32
+    int restored = !_putenv_s(base, present ? saved : "");
+#else
+    int restored = present ? !setenv(base, saved, 1) : !unsetenv(base);
+#endif
+    return use_store("index") && restored && ok;
 }
 
 /**
@@ -5876,7 +5951,7 @@ static int public_udp_case(void) {
  * @return Nonzero on success.
  */
 static int public_tcp_case(void) {
-    return public_channels_check(KC_REDP2P_TCP);
+    return public_channels_check(KC_REDP2P_TCP, 0);
 }
 
 #define HOLD_WAIT_MS 4000u
@@ -7432,6 +7507,7 @@ int main(int argc, char **argv) {
         {"registration: zero-candidate inactive intent", inactive_registration_case},
         {"candidates: destination and provenance checks", destination_case},
         {"status: backpressure and oversized sends are distinct", status_case},
+        {"storage: local initialization failures are distinct", store_error_case},
         {"protocol: exact request and response envelope", protocol_envelope_case},
         {"protocol: private STUN envelopes and control flag", stun_protocol_case},
         {"protocol: operation and status validation", protocol_validation_case},
@@ -7491,7 +7567,7 @@ int main(int argc, char **argv) {
         {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},
         {"sessions: concurrent UDP probes on one publisher socket", session_punch_case},
         {"UDP: scheduled mapping renewal, withdrawal and recovery", mapping_maintenance_case},
-        {"public: concurrent UDP channels and independent close", public_udp_case},
+        {"public: default role stores, concurrent UDP channels and close", public_udp_case},
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},

@@ -110,8 +110,8 @@ Ctrl+Break. These request orderly shutdown and resource cleanup.
 
 ## Environment
 
-The library uses the Pact credential store. `KC_PACT_DIR` selects an
-alternative location. See [deployment](deployment.md) for default paths,
-access restrictions and role isolation.
+No environment variable is required. REDP2P creates separate persistent
+credential stores for each role. See [deployment](deployment.md) for the
+default paths, access restrictions and advanced storage override.
 
 [Documentation](readme.md)

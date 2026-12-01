@@ -47,6 +47,7 @@ const char *kc_redp2p_strerror(int status) {
         case KC_REDP2P_ECANCELED: return "operation canceled";
         case KC_REDP2P_EVERIFY: return "certificate verification failed";
         case KC_REDP2P_ETOOBIG: return "send exceeds maximum size";
+        case KC_REDP2P_ESTORE: return "cannot initialize credential store";
         default: return "unknown status";
     }
 }

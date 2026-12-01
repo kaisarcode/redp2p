@@ -70,41 +70,38 @@ There is no relay fallback. See [connectivity](advanced/connectivity.md).
 
 ## Credential storage
 
-REDP2P uses libpact for temporary index and peer relationships. Its
-credential store is selected by the environment variable `KC_PACT_DIR`.
-If omitted, libpact uses:
+REDP2P automatically creates persistent Pact stores for each role.
+No credential directory configuration is required.
 
-| Platform | Default |
+| Platform | Default base |
 | --- | --- |
-| POSIX with XDG_DATA_HOME | `$XDG_DATA_HOME/kaisarcode/pact.c` |
-| Other POSIX | `$HOME/.local/share/kaisarcode/pact.c` |
-| Windows | `%LOCALAPPDATA%/kaisarcode/pact.c`, falling back to APPDATA. |
+| POSIX with XDG_DATA_HOME | `$XDG_DATA_HOME` |
+| macOS without XDG_DATA_HOME | `$HOME/Library/Application Support` |
+| Other POSIX | `$HOME/.local/share` |
+| Windows | `%LOCALAPPDATA%`, falling back to `%APPDATA%`. |
 
-Use a private directory owned by the process account. Windows requires
-a drive-qualified absolute path when overriding the directory. Keep
-credentials and their backups protected; Pact records are not encrypted
-at rest.
+The index uses `redp2p-index/pact`, publishers use
+`redp2p-publisher/pact`, and consumers use `redp2p-consumer/pact`,
+relative to the default base. Role separation allows local peers and the
+index to run under the same account without sharing opposing trust
+records.
 
-For multiple roles on one machine, isolate their stores. For example,
-in a POSIX shell, before starting a publisher:
+The base directory must satisfy the Pact storage security rules.
+On POSIX, writable non-sticky ancestors and symbolic links are rejected.
+Windows inherits the user profile ACLs. The library creates missing
+directories automatically. A failure to initialize the store reports
+`cannot initialize credential store`.
 
-```sh
-export KC_PACT_DIR="$HOME/.local/share/redp2p/publisher"
-```
+`KC_PACT_DIR` remains an optional advanced libpact override of the complete
+store path, intended for controlled deployments and tests. If explicitly
+used, assign separate paths to opposing roles. Existing stores are not
+imported automatically. The index registry remains in memory; normal
+enrollment establishes new scoped relationships after restart.
 
-Use a different directory for the index and each isolated consumer
-process. In PowerShell, set the equivalent environment variable:
-
-```powershell
-$env:KC_PACT_DIR = "$env:LOCALAPPDATA\redp2p\publisher"
-```
-
-Set directory access permissions appropriate to the process account.
-The library creates its store when needed; its persistent keys are
-separate from the index's in-memory publication registry. Do not
-remove a live store. Consult the
-[libpact integration guide](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.1.0/doc/integration.md)
-for native storage restrictions.
+Protect the stores and backups; records are not encrypted at rest.
+Do not remove a live store. See the
+[libpact integration guide](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.2.0/doc/integration.md)
+for storage restrictions.
 
 ## Operate and supervise
 

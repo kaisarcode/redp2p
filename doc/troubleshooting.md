@@ -27,11 +27,17 @@ match the index hostname and chain to a root trusted by the system.
 Correct the index certificate or the system trust configuration.
 Direct peer encryption is independent of the index certificate.
 
+## Cannot initialize credential store
+
+Check the process account and default base directory described in
+[deployment](deployment.md). On POSIX, verify directory ownership,
+absence of symbolic links and absence of writable non-sticky ancestors.
+If an explicit store override is present, check that path instead.
+
 ## Authentication failed
 
 For a publisher, check the index registration password or named VIP
-credential. For all roles, confirm the credential store is writable
-and protected signaling is available.
+credential. For all roles, confirm protected signaling is available.
 
 With external TLS termination, verify that the backend sees a configured
 trusted proxy address and that the proxy sends

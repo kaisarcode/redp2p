@@ -1724,7 +1724,8 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     kc_redp2p_index_options_t transport = *options;
     transport.error = on_error;
     transport.userdata = idx;
-    if (!rc && kc_pact_init(&idx->trust)) rc = KC_REDP2P_EAUTH;
+    if (!rc && kc_pact_init_scoped(&idx->trust, "redp2p-index"))
+        rc = KC_REDP2P_ESTORE;
     if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
         dispatch, idx);
     if (!rc) rc = stun_open(idx, options);

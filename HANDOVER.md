@@ -115,3 +115,21 @@ The representative separate-network deployment acceptance check passed.
 The selected peer candidate addresses and deployed binary revision were
 not recorded. The transient discovery failure and generic error
 diagnostics remain documented observations.
+
+## Automatic credential storage
+
+The follow-up change pins libpact v1.2.0 and uses application-scoped
+stores for the index, publisher and consumer. Opposing roles require
+separate stores when running under one account. No environment variable
+is required for standard use. The explicit libpact override remains
+available for isolated tests and deployments.
+
+A local store initialization failure now returns KC_REDP2P_ESTORE
+rather than KC_REDP2P_EAUTH. The existing wire status identifiers remain
+unchanged. The public UDP integration case exercises all three default
+role stores with an isolated platform data base. A separate case checks
+initialization failures in every role.
+
+The libpact dependency passed KCS, all 21 builds, 17 native cases,
+15 Wine cases and 15 WASM/JavaScript cases before publication. REDP2P
+validation of this follow-up is pending.
