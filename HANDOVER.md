@@ -10,21 +10,20 @@ are implemented. Shared client sealed STUN exchanges are implemented.
 Bound-socket activation is integrated into publication and rendezvous.
 Positive index and runtime test fixtures are migrated to the private
 STUN path. Run KCS, all builds, native and Wine tests and record results.
-Stage 1 and its shared client subsection are complete. Continue with
-publisher pending-work retrieval and deregistration after completing
-lease maintenance, recovery, credential renewal and candidate refresh.
+Stage 1 and its shared client subsection are complete. Publisher lease,
+pending work and deregistration implementation tasks are complete.
+Continue with publisher validation in TASKS.md.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [3fd1fd2a](https://gitlab.com/kaisarcode/redp2p/-/commit/3fd1fd2afa4d1acf69948c89b52d1700e0807dbc).
-- Current source: `slave`, publisher lease and STUN maintenance.
-    User confirmed native and Wine validation at `3fd1fd2a` (54-case
-    suite). Publisher lease and STUN maintenance is implemented; the new
-    55-case suite awaits local validation. Continue with pending-work
-    retrieval and deregistration in TASKS.md, one task per increment. Check each completed
+- Validated source checkpoint: [5add692d](https://gitlab.com/kaisarcode/redp2p/-/commit/5add692dc531d59ff04cc9219ebebd9bff1097cb).
+- Current source: `slave`, publisher pending-work and deregistration.
+    User confirmed native and Wine validation at `5add692d` (55-case
+    suite). New 56-case suite awaits local validation. Continue with
+    publisher validation in TASKS.md, one task per increment. Check each completed
     task immediately and record local validation separately. The user's
     instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.

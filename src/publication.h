@@ -36,6 +36,7 @@ typedef struct {
     uint64_t recover_at;
     unsigned failures;
     int recovering;
+    int closing;
     int suspended;
     int dirty;
     int terminal;
@@ -60,6 +61,12 @@ int redp2p_publication_update(redp2p_publication *pub,
     const redp2p_registration *registration);
 
 /**
+ * Check local eligibility for admitting or servicing index pending work.
+ * @return Nonzero while the publication is active and its grant is live.
+ */
+int redp2p_publication_ready(const redp2p_publication *pub, uint64_t now);
+
+/**
  * Renew when due, recover lost registrations and poll for pending requests.
  * The owning runtime calls this periodically and consumes the returned batch.
  * @return Public status; a terminal conflict prevents further operations.
@@ -68,7 +75,7 @@ int redp2p_publication_service(redp2p_publication *pub,
     redp2p_pending_batch *batch);
 
 /**
- * Deregister when possible and revoke the local index relationship.
+ * Stop pending work, revoke the local STUN client and attempt deregistration.
  * @return Public status; failed local revocation can be retried.
  */
 int redp2p_publication_close(redp2p_publication *pub);

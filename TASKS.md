@@ -128,7 +128,7 @@ Treat the user's instruction to continue as confirmation of validation.
     authenticated mapping and activation before discovery.
 - [x] Reconcile lease maintenance, recovery, credential renewal and candidate
     refresh, suspending discovery when required.
-- [ ] Reconcile bounded authenticated pending-work retrieval and deregistration
+- [x] Reconcile bounded authenticated pending-work retrieval and deregistration
     with activation and STUN revocation.
 - [ ] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
@@ -248,8 +248,23 @@ credential and Binding evidence; unreachable index evidence expires by
 its existing deadline. A new integration case exercises forced rotation,
 withdrawal and recovery after both authorization responses are lost,
 checking the original socket and exact discovered snapshot. The suite
-now declares 55 cases (53 without entropy wrappers). Local validation
-remains pending. The next task is pending-work retrieval and cleanup.
+now declares 55 cases (53 without entropy wrappers). User confirmed
+native and Wine validation at `5add692d`.
+
+### Publisher pending work and deregistration
+
+Pending batches and new publisher connection admission require a live
+local lease and credential, in addition to the index activation gate.
+Pending index signaling pauses during suspension without resetting
+its original deadline. Close blocks new work immediately, revokes local
+STUN before network cleanup and attempts authenticated deregistration
+while suspended. Local Pact cleanup remains retryable; remote loss is
+reported and index expiry bounds residual state. The integration case
+covers five activated consumers plus one inactive reservation, four-item
+batch capacity, no redelivery after rotation, cancellation while suspended,
+local mapping retirement, consumer STUN and control revocation, and ID
+reuse after deregistration. Task complete; 56-case suite (54 without
+entropy wrappers) awaits native and Wine validation.
 
 ### Private STUN security validation increment
 

@@ -368,6 +368,11 @@ current mapping evidence and cannot replace explicit activation.
 The pending phase is independent of current eligibility. Both grants must
 be active for polling and signaling posts/takes. A suspended publication
 hides its queued slots without resetting delivery state or deadlines.
+The publisher also gates pending admission and pauses index signaling
+while its local lease or STUN authorization is suspended or expired.
+Close blocks new work and retires the local STUN client before attempting
+authenticated deregistration. Remote cleanup failure is reported; grant
+expiry bounds residual index state. Failed local revocation is retryable.
 A consumer may restore eligibility with the same snapshot. A changed
 local mapping after posting a candidate snapshot cancels the attempt;
 a fresh rendezvous and ID are required. Reactivation never resets delivery

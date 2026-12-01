@@ -205,6 +205,16 @@ static int decode_batch(redp2p_pending_batch *batch, const void *body,
 }
 
 /**
+ * Require an active local lease and current private STUN authorization.
+ * @return Nonzero when pending work may be admitted.
+ */
+int redp2p_publication_ready(const redp2p_publication *pub, uint64_t now) {
+    return pub && pub->target && pub->grant.remote && !pub->closing &&
+        !pub->terminal && !pub->recovering && !pub->suspended &&
+        now < pub->expires_at && now < pub->grant.stun_expires_at;
+}
+
+/**
  * Retrieve one bounded batch under the publisher's own control grant.
  * @return Public status.
  */
@@ -213,6 +223,8 @@ static int poll_pending(redp2p_publication *pub, redp2p_pending_batch *batch) {
     size_t length;
     int rc = redp2p_index_command(pub->target, &pub->grant,
         REDP2P_OP_PUNCH_POLL, "", NULL, 0, &body, &length);
+    if (!rc && !redp2p_publication_ready(pub, now_ms()))
+        rc = KC_REDP2P_EAUTH;
     if (!rc) rc = decode_batch(batch, body, length);
     kc_pact_free(body);
     pub->poll_at = now_ms() + POLL_MS;
@@ -251,6 +263,7 @@ int redp2p_publication_open(redp2p_publication *pub,
 int redp2p_publication_update(redp2p_publication *pub,
     const redp2p_registration *registration) {
     if (!pub || !pub->target || !registration) return KC_REDP2P_EINVAL;
+    if (pub->closing) return KC_REDP2P_ECLOSED;
     if (pub->terminal) return pub->terminal;
     int rc = validate(registration);
     if (rc) return rc;
@@ -368,6 +381,7 @@ int redp2p_publication_service(redp2p_publication *pub,
     if (!batch) return KC_REDP2P_EINVAL;
     memset(batch, 0, sizeof(*batch));
     if (!pub || !pub->target) return KC_REDP2P_EINVAL;
+    if (pub->closing) return KC_REDP2P_ECLOSED;
     if (pub->terminal) return pub->terminal;
     uint64_t now = now_ms();
     if (pub->recovering || !pub->grant.remote) {
@@ -412,7 +426,7 @@ int redp2p_publication_service(redp2p_publication *pub,
         }
         if (rc) return rc;
     }
-    if (pub->suspended) return KC_REDP2P_OK;
+    if (!redp2p_publication_ready(pub, now_ms())) return KC_REDP2P_OK;
     if (now_ms() >= pub->poll_at) {
         rc = poll_pending(pub, batch);
         if (rc == KC_REDP2P_EAUTH) {
@@ -433,14 +447,19 @@ int redp2p_publication_service(redp2p_publication *pub,
 int redp2p_publication_close(redp2p_publication *pub) {
     if (!pub) return KC_REDP2P_EINVAL;
     int rc = KC_REDP2P_OK;
-    if (pub->grant.remote && pub->target) {
+    int first = !pub->closing;
+    pub->closing = 1;
+    pub->suspended = 1;
+    redp2p_direct_revoke(pub->direct);
+    pub->candidates = (redp2p_candidate_state){0};
+    if (first && pub->grant.remote && pub->target) {
         void *body = NULL;
         size_t length;
         rc = redp2p_index_command(pub->target, &pub->grant,
             REDP2P_OP_DEREGISTER, "", NULL, 0, &body, &length);
+        if (!rc && length) rc = KC_REDP2P_EPROTO;
         kc_pact_free(body);
     }
-    redp2p_direct_revoke(pub->direct);
     int cleanup = redp2p_index_grant_close(&pub->grant);
     if (cleanup) return cleanup;
     memset(pub, 0, sizeof(*pub));

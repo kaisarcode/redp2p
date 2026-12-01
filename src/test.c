@@ -4261,6 +4261,146 @@ done:
 }
 
 /**
+ * Verify bounded pending delivery without accepting suspended work.
+ * @return Nonzero for distinct active slots not delivered previously.
+ */
+static int pending_batch_check(const redp2p_pending_batch *batch,
+    char ids[6][33], unsigned *seen, size_t expected) {
+    if (batch->count != expected) return 0;
+    for (size_t i = 0; i < batch->count; ++i) {
+        unsigned j;
+        for (j = 0; j < 5; ++j)
+            if (!strcmp(batch->ids[i], ids[j])) break;
+        if (j == 5 || (*seen & (1u << j))) return 0;
+        *seen |= 1u << j;
+    }
+    return 1;
+}
+
+/**
+ * Exercise publisher polling, suspension, reactivation and grant cleanup.
+ * @return Nonzero on success.
+ */
+static int publication_pending_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_sessions *sessions = NULL;
+    redp2p_connection blocked = {0};
+    redp2p_index_grant consumers[6] = {0};
+    redp2p_direct *direct[4] = {0};
+    redp2p_stun_credential consumer = {0}, rotation = {0};
+    redp2p_registration reg = {"Pending", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration snapshot, found;
+    redp2p_pending_batch batch;
+    redp2p_udp_endpoint mapping;
+    char address[64], ids[6][33];
+    uint8_t wire[512], reply[512];
+    size_t size, length;
+    void *body = NULL;
+    test_socket fd = BAD_SOCKET;
+    uint16_t port;
+    unsigned seen = 0, duration;
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
+        redp2p_sessions_open(&sessions, pub.direct,
+            REDP2P_SESSION_PUBLISHER, 1)) goto done;
+    for (unsigned i = 0; i < 6; ++i) {
+        snprintf(ids[i], sizeof(ids[i]), "%032x", i + 1);
+        snapshot = reg;
+        if (i == 4) {
+            snapshot.count = 0;
+            memset(snapshot.candidates, 0, sizeof(snapshot.candidates));
+            fd = stun_test_socket(&snapshot.port);
+            if (fd == BAD_SOCKET) goto done;
+        }
+        if (redp2p_index_enroll(&target, trust, &snapshot, ids[i], NULL,
+            &consumers[i])) goto done;
+        if (i < 4 && fixture_map(&target, &consumers[i], &direct[i],
+            &snapshot)) goto done;
+        if (i == 4 &&
+            (redp2p_index_stun_authorize(&target, &consumers[i], &consumer) ||
+            !stun_test_connect(fd, &consumer) ||
+            !stun_test_packet(&consumer, consumer.key, 1, wire, &size) ||
+            !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+            !stun_test_mapping(&consumer, wire, reply, length, &snapshot) ||
+            redp2p_index_activate(&target, &consumers[i], &snapshot,
+                &duration))) goto done;
+    }
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) ||
+        !pending_batch_check(&batch, ids, &seen, 4) ||
+        redp2p_index_stun_authorize(&target, &pub.grant, &rotation))
+        goto done;
+    redp2p_direct_revoke(pub.direct);
+    pub.stun_retry_at = UINT64_MAX;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        !pub.suspended ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_index_command(&target, &pub.grant, REDP2P_OP_PUNCH_POLL, "",
+            NULL, 0, &body, &length) != KC_REDP2P_EAUTH ||
+        redp2p_connection_publisher_open(&blocked, sessions, &pub, ids[0],
+            fixture_now() + 5000) != KC_REDP2P_EBUSY ||
+        redp2p_signal_cancel(&target, &pub.grant, ids[5])) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    pub.stun_retry_at = 0;
+    if (redp2p_publication_service(&pub, &batch) ||
+        !pending_batch_check(&batch, ids, &seen, 1) || seen != 31 ||
+        !publication_visible(&target, &reg)) goto done;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count ||
+        redp2p_index_stun_authorize(&target, &pub.grant, &rotation))
+        goto done;
+    redp2p_sessions_close(sessions);
+    sessions = NULL;
+    redp2p_direct *socket = pub.direct;
+    int rc = redp2p_publication_close(&pub);
+    if (!pub.direct) {
+        int mapping_status = redp2p_direct_mapping(socket, &mapping);
+        redp2p_direct_close(socket);
+        if (mapping_status != KC_REDP2P_NOT_FOUND) goto done;
+    }
+    if (rc || pub.grant.remote || pub.direct ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        !stun_test_packet(&consumer, consumer.key, 2, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0) ||
+        redp2p_signal_cancel(&target, &consumers[4], ids[4]) !=
+            KC_REDP2P_EAUTH ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
+        fixture_publication_close(&pub)) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    redp2p_connection_close(&blocked);
+    redp2p_sessions_close(sessions);
+    redp2p_index_stun_clear(&consumer);
+    redp2p_index_stun_clear(&rotation);
+    for (unsigned i = 0; i < 4; ++i) redp2p_direct_close(direct[i]);
+    for (unsigned i = 0; i < 6; ++i)
+        if (redp2p_index_grant_close(&consumers[i])) ok = 0;
+    if (fd != BAD_SOCKET) close_socket(fd);
+    if (fixture_publication_close(&pub)) ok = 0;
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Verify strict binding, optional STUN and independent datagram destinations.
  * @return Nonzero on success.
  */
@@ -4829,6 +4969,7 @@ int main(void) {
         {"publisher: lease renewal, candidates and pending work", publication_case},
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
         {"publisher: STUN renewal and lost rotation recovery", publication_rotation_case},
+        {"publisher: bounded pending work and STUN deregistration", publication_pending_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
         {"consumer: expired pending operations and close", consumer_deadline_case},
         {"peer enrollment: concurrent scoped relationships", enrollment_success_case},

@@ -67,7 +67,8 @@ static int budget(redp2p_connection *connection, uint64_t *now,
     if (rc) return rc;
     if (*now >= connection->expires_at) return KC_REDP2P_ETIMEOUT;
     if (connection->publication) {
-        if (!same_grant(connection)) return KC_REDP2P_ECANCELED;
+        if (!same_grant(connection) || connection->publication->closing ||
+            connection->publication->terminal) return KC_REDP2P_ECANCELED;
         *target = *connection->publication->target;
     } else *target = connection->pending.target;
     uint64_t left = connection->expires_at - *now;
@@ -189,6 +190,7 @@ int redp2p_connection_publisher_open(redp2p_connection *connection,
     int rc = clock_ms(&now);
     if (rc) return rc;
     if (deadline <= now) return KC_REDP2P_ETIMEOUT;
+    if (!redp2p_publication_ready(publication, now)) return KC_REDP2P_EBUSY;
     uint64_t limit = deadline - now;
     if (limit > REDP2P_PENDING_MS) limit = REDP2P_PENDING_MS;
     if (limit > publication->target->timeout)
@@ -358,6 +360,9 @@ int redp2p_connection_service(redp2p_connection *connection) {
     redp2p_index_target target;
     rc = budget(connection, &now, &target);
     if (rc) return fail(connection, rc);
+    if (connection->publication &&
+        !redp2p_publication_ready(connection->publication, now))
+        return KC_REDP2P_NOT_FOUND;
     if (now < connection->next_at) return KC_REDP2P_NOT_FOUND;
     connection->next_at = now + SIGNAL_INTERVAL;
     if (connection->phase == CON_POST || connection->phase == PUB_POST) {
