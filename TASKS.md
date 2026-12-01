@@ -780,3 +780,8 @@ suite declares 41 cases. The preceding secure-dispatch and help
 checkpoint has no explicit test confirmation. KCS, build and tests
 remain pending. Mid-enrollment candidate refresh, entropy failure
 injection, failure/admission coverage and public runtimes remain open.
+
+Local validation stopped at KCS: src/test.c:2437 classified the literal
+numeric IPv4 format string as a numbered message. Use the established
+host/port formatting pattern from the other CLI and TLS fixtures.
+Build and tests were not reached; validation remains pending.

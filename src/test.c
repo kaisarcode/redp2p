@@ -2434,7 +2434,7 @@ static int connection_case(void) {
     tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 30000) ||
         redp2p_direct_open(&dp, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(dp, &rp) || !rp.count ||
