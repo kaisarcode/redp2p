@@ -602,3 +602,16 @@ relationships are rejected without mutation or allocated outputs.
 The public function signatures are unchanged. Updated enrollment
 regression tests and CHANGELOG.md. Local validation and release are
 pending; REDP2P remains pinned to v2.0.0.
+
+### Version correction
+
+The user requested restoring libpact to the 1.x series. The former
+v2.0.0 tag and release no longer exist; the latest remaining tag is
+v1.0.1. Libpact consolidates scoped confirmation and fresh-only join
+into version 1.1.0 at `cdf0500bf5cbaa9bb118a148a9259794c38a7f95`.
+The changelog no longer contains 2.x entries. The new version awaits
+independent local validation and publication. REDP2P temporarily pins
+the exact previously validated commit `1c5b8d8fdd43d46ab4fc306825f9952160e50361`
+instead of the removed tag, without changing the dependency source.
+Update to v1.1.0 after release validation. REDP2P owns invitation TTL
+and cleanup. No stage 5 acceptance item has changed.
