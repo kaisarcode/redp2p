@@ -1133,6 +1133,7 @@ typedef struct {
     endpoint backend;
     atomic_uint armed;
     atomic_uint attempts;
+    atomic_uint finished;
     atomic_int failure;
     unsigned losses;
     uint32_t match_sequence;
@@ -1153,6 +1154,7 @@ static void loss_arm(loss_fixture *fixture, uint8_t op, uint8_t flags,
     fixture->losses = losses;
     fixture->match_sequence = sequence;
     atomic_store(&fixture->attempts, 0);
+    atomic_store(&fixture->finished, 0);
     atomic_store(&fixture->failure, 0);
     atomic_store(&fixture->armed, ((unsigned)op << 8) | flags);
 }
@@ -1162,8 +1164,11 @@ static void loss_arm(loss_fixture *fixture, uint8_t op, uint8_t flags,
  * @return Nonzero when the requested loss behavior was observed.
  */
 static int loss_check(loss_fixture *fixture, unsigned attempts) {
+    for (unsigned i = 0; i < 500 &&
+        atomic_load(&fixture->finished) < attempts; ++i) pause_ms(10);
     atomic_store(&fixture->armed, 0);
     return atomic_load(&fixture->attempts) == attempts &&
+        atomic_load(&fixture->finished) == attempts &&
         !atomic_load(&fixture->failure);
 }
 
@@ -1202,6 +1207,7 @@ static int loss_forward(void *context, const char *source, int verified,
     }
     atomic_fetch_add(&fixture->attempts, 1);
     if (attempt < losses) pause_ms(LOSS_DELAY_MS);
+    atomic_fetch_add(&fixture->finished, 1);
     return rc;
 }
 
@@ -1240,6 +1246,7 @@ static int response_loss_case(void) {
     int ok = 0;
     atomic_init(&fixture.armed, 0);
     atomic_init(&fixture.attempts, 0);
+    atomic_init(&fixture.finished, 0);
     atomic_init(&fixture.failure, 0);
     opt.public_url = "https://localhost";
     opt.trusted_proxies = trusted;
