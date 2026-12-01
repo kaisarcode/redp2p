@@ -15,19 +15,26 @@
 typedef struct {
     redp2p_index_target target;
     redp2p_index_grant *grant;
+    kc_pact_t *trust;
+    char publication[KC_REDP2P_ID_MAX + 1];
     char connection[33];
     char local[KC_PACT_UID_SIZE + 1];
     char *remote;
     uint64_t expires_at;
     unsigned phase;
+    unsigned role;
     int failure;
+    uint64_t sent;
+    uint64_t received;
+    uint64_t replay;
     size_t size;
     uint8_t wire[REDP2P_SIGNAL_MAX];
 } redp2p_enrollment;
 
 /**
  * Start one authorized enrollment after both candidate mailboxes drain.
- * Borrow the grant; its owner serializes access and preserves its lifetime.
+ * Borrow trust for the peer lifetime and the grant until enrollment ends.
+ * The owner serializes access to each grant and enrollment.
  * Supply the original absolute monotonic deadline, never a renewed one.
  * Zero-initialize state and close it even if initialization fails.
  * @return Status.
@@ -43,6 +50,12 @@ int redp2p_enrollment_open(redp2p_enrollment *peer,
  * @return Status.
  */
 int redp2p_enrollment_service(redp2p_enrollment *peer);
+
+/**
+ * Determine whether enrollment has completed and still owns a credential.
+ * @return Nonzero when ready.
+ */
+int redp2p_enrollment_ready(const redp2p_enrollment *peer);
 
 /**
  * Revoke only this enrollment's owned relationship and wipe its buffers.

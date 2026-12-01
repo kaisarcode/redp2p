@@ -18,6 +18,7 @@
 #include "candidate.h"
 #include "session.h"
 #include "enrollment.h"
+#include "record.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -2004,13 +2005,113 @@ static int peer_message(redp2p_enrollment *from, redp2p_enrollment *to) {
     int ok = from->remote && to->remote &&
         !strcmp(from->remote, to->local) &&
         !strcmp(from->local, to->remote) &&
-        !kc_pact_seal(from->grant->trust, from->remote,
+        !kc_pact_seal(from->trust, from->remote,
             payload, sizeof(payload), &sealed, &size) &&
-        !kc_pact_unseal(to->grant->trust, to->local, sealed, size,
+        !kc_pact_unseal(to->trust, to->local, sealed, size,
             &plain, &length) && length == sizeof(payload) &&
         !memcmp(plain, payload, length);
     kc_pact_free(sealed);
     kc_pact_free(plain);
+    return ok;
+}
+
+/**
+ * Verify a protected record yields exactly its authenticated body.
+ * @return Nonzero on success.
+ */
+static int record_body(redp2p_enrollment *to, const void *wire, size_t size,
+    uint8_t kind, const void *data, size_t length) {
+    void *body = NULL;
+    size_t n = 0;
+    uint8_t type = 0;
+    int ok = !redp2p_record_read(to, wire, size, &type, &body, &n) &&
+        type == kind && n == length && (!n || !memcmp(body, data, n));
+    kc_pact_free(body);
+    return ok;
+}
+
+/**
+ * Reject unauthenticated or repeated input without exposing its payload.
+ * @return Nonzero on success.
+ */
+static int record_reject(redp2p_enrollment *to, const void *wire,
+    size_t size) {
+    void *body = NULL;
+    size_t length = 0;
+    uint8_t kind = 0;
+    uint64_t received = to->received, replay = to->replay;
+    int rc = redp2p_record_read(to, wire, size, &kind, &body, &length);
+    int ok = rc && !body && !length && !kind &&
+        received == to->received && replay == to->replay;
+    kc_pact_free(body);
+    return ok;
+}
+
+/**
+ * Exercise protected control, out-of-order input and replay isolation.
+ * @return Nonzero on success.
+ */
+static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
+    redp2p_enrollment *other) {
+    void *w[4] = {0};
+    size_t sizes[4] = {0};
+    uint8_t token[REDP2P_RECORD_TOKEN] = {1, 2, 3};
+    const uint8_t payload[] = {5, 0, 7};
+    char connection[33];
+    void *wire = NULL;
+    size_t size = 0;
+    int ok = 0;
+    if (a->grant || b->grant || other->grant ||
+        redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload), &w[0], &sizes[0]) ||
+        redp2p_record_seal(a, REDP2P_RECORD_CHALLENGE, token,
+            sizeof(token), &w[1], &sizes[1]) ||
+        redp2p_record_seal(a, REDP2P_RECORD_CLOSE, NULL, 0,
+            &w[2], &sizes[2]) ||
+        redp2p_record_connection(w[0], sizes[0], connection) ||
+        strcmp(connection, a->connection) ||
+        !record_reject(b, w[0], sizes[0] - 1) ||
+        !record_reject(a, w[0], sizes[0]) ||
+        !record_reject(other, w[0], sizes[0])) goto done;
+    memcpy((uint8_t *)w[0] + 3, other->connection, 32);
+    if (!record_reject(other, w[0], sizes[0])) goto done;
+    memcpy((uint8_t *)w[0] + 3, a->connection, 32);
+    ((uint8_t *)w[0])[sizes[0] - 1] ^= 1;
+    if (!record_reject(b, w[0], sizes[0])) goto done;
+    ((uint8_t *)w[0])[sizes[0] - 1] ^= 1;
+    if (!record_body(b, w[2], sizes[2], REDP2P_RECORD_CLOSE, NULL, 0) ||
+        !record_body(b, w[0], sizes[0], REDP2P_RECORD_PAYLOAD,
+            payload, sizeof(payload)) ||
+        !record_body(b, w[1], sizes[1], REDP2P_RECORD_CHALLENGE,
+            token, sizeof(token)) ||
+        !record_reject(b, w[0], sizes[0]) ||
+        redp2p_record_seal(b, REDP2P_RECORD_RESPONSE, token,
+            sizeof(token), &wire, &size) ||
+        !record_body(a, wire, size, REDP2P_RECORD_RESPONSE,
+            token, sizeof(token))) goto done;
+    free(wire);
+    wire = NULL;
+    if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
+        &w[3], &sizes[3])) goto done;
+    a->sent += 64;
+    if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
+        &wire, &size) ||
+        !record_body(b, wire, size, REDP2P_RECORD_PAYLOAD, NULL, 0) ||
+        !record_reject(b, w[3], sizes[3])) goto done;
+    free(wire);
+    wire = NULL;
+    if (redp2p_record_seal(a, REDP2P_RECORD_CHALLENGE, token, 1,
+            &wire, &size) != KC_REDP2P_EPROTO || wire || size ||
+        redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, payload,
+            REDP2P_RECORD_MAX + 1, &wire, &size) != KC_REDP2P_ETOOBIG ||
+        wire || size) goto done;
+    a->sent = UINT64_MAX;
+    if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
+        &wire, &size) != KC_REDP2P_ECLOSED || wire || size) goto done;
+    ok = 1;
+done:
+    for (size_t i = 0; i < 4; ++i) free(w[i]);
+    free(wire);
     return ok;
 }
 
@@ -2107,6 +2208,10 @@ static int enrollment_case(int scenario) {
         redp2p_enrollment_service(&pa) ||
         redp2p_enrollment_service(&ca) ||
         !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
+    if (scenario == 3) {
+        if (redp2p_rendezvous_close(&a) || redp2p_rendezvous_close(&b) ||
+            !records_check(&pa, &ca, &cb)) goto done;
+    }
     if (!scenario) {
         if (redp2p_enrollment_close(&pb) ||
             redp2p_enrollment_close(&cb) ||
@@ -2150,6 +2255,14 @@ static int enrollment_cross_case(void) {
  */
 static int enrollment_expiry_case(void) {
     return enrollment_case(2);
+}
+
+/**
+ * Verify authenticated records survive index retirement and reject replay.
+ * @return Nonzero on success.
+ */
+static int peer_records_case(void) {
+    return enrollment_case(3);
 }
 
 typedef struct {
@@ -2734,6 +2847,7 @@ int main(void) {
         {"peer enrollment: concurrent scoped relationships", enrollment_success_case},
         {"peer enrollment: cross-connection confirmation", enrollment_cross_case},
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
+        {"peer records: authenticated framing and replay window", peer_records_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

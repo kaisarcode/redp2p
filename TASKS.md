@@ -663,3 +663,29 @@ The suite declares 37 cases. The prior dependency-only checkpoint has no
 separate test evidence. Local KCS, build and test validation of this
 increment remain pending. Direct route authentication, peer record framing,
 replay and public runtime composition remain open.
+
+### Private authenticated peer records
+
+Added record.c/.h with a distinct UDP dispatch header, sealed publication,
+connection, direction and both Pact UIDs, protected record type, sequence
+and exact body length. Payload and path challenge/response/close records
+use the same authentication boundary. Bound plaintext payloads to 65000
+bytes and require an exact encrypted entity within the UDP maximum.
+A 64-record sliding replay window accepts unseen reordered records and
+rejects duplicates, too-old sequences, zero and counter exhaustion.
+Encryption failure does not advance the outbound counter. Pact supplies
+fresh ephemeral entropy for sealing; an error produces no output.
+
+Replay state is owned by the enrollment and never reset during the
+relationship. Copy the publication, role and trust reference at opening;
+release the borrowed index grant on readiness. Established peer
+credentials and records survive retiring the index rendezvous. The owner
+still controls admission, path verification and eventual revocation.
+
+Added a real enrolled-session regression covering index retirement,
+tampering, truncated packets, wrong direction, cross-session substitution,
+out-of-order delivery, duplicate and old sequences, protected controls,
+empty payload, size bounds and sequence exhaustion. The suite declares 38
+cases. The preceding 37-case checkpoint has not been explicitly validated
+by the user; all new acceptance items remain open until local validation.
+Source-bound authenticated route checks and their entropy policy follow.

@@ -1,0 +1,47 @@
+/**
+ * record.h - Authenticated peer datagram records.
+ * Summary: Protect bounded peer traffic with session-scoped replay state.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_RECORD_H
+#define REDP2P_RECORD_H
+
+#include "enrollment.h"
+
+#define REDP2P_RECORD_HEADER 35u
+#define REDP2P_RECORD_MAX 65000u
+#define REDP2P_RECORD_PAYLOAD 1u
+#define REDP2P_RECORD_CHALLENGE 2u
+#define REDP2P_RECORD_RESPONSE 3u
+#define REDP2P_RECORD_CLOSE 4u
+#define REDP2P_RECORD_TOKEN 16u
+
+/**
+ * Extract only the untrusted connection dispatch identifier.
+ * No peer state is allocated or authenticated by this operation.
+ * @return Status.
+ */
+int redp2p_record_connection(const void *wire, size_t size, char out[33]);
+
+/**
+ * Protect a payload or control record with the next outgoing sequence.
+ * Serialize access to the enrollment; do not copy its replay state.
+ * @return Status; release a successful wire buffer with free.
+ */
+int redp2p_record_seal(redp2p_enrollment *peer, uint8_t kind,
+    const void *body, size_t length, void **wire, size_t *size);
+
+/**
+ * Authenticate one complete datagram before accepting its replay sequence.
+ * Output kind and payload only after authentication and freshness checks.
+ * This operation does not authenticate a source endpoint or admit payloads.
+ * @return Status; release a successful payload with kc_pact_free.
+ */
+int redp2p_record_read(redp2p_enrollment *peer, const void *wire,
+    size_t size, uint8_t *kind, void **body, size_t *length);
+
+#endif

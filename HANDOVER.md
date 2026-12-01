@@ -106,6 +106,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `candidate.c/.h` | Candidate snapshots, scoped exchange, observations and maintenance. |
 | `session.c/.h` | Pending session dispatch, probes and provisional routes. |
 | `enrollment.c/.h` | Scoped peer invitation, confirmation, ack and cleanup. |
+| `record.c/.h` | Authenticated peer records and bounded replay window. |
 | `redp2p.c` | CLI: idx, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
@@ -143,7 +144,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Private peer enrollment implemented; validation pending. |
+| 5. Secure channels | Private enrollment and peer records implemented; validation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -209,8 +210,10 @@ and master, and both refs have been verified. The manifest now pins
 v1.1.0 and the latest published patch releases of the other eight
 libraries. Private peer enrollment is implemented in enrollment.c/.h. Validate
 its three new regression cases and the updated dependency matrix.
-The next source increment is authenticated peer records and replay
-rejection. Enrollment is not yet wired into the public role runtime.
+Private peer record framing and a 64-record replay window are now
+implemented. Validate all 38 cases. The next source increment is
+source-bound authenticated candidate checks with secure random tokens.
+Enrollment and records are not yet wired into the public role runtime.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -287,7 +290,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 37 named cases.
+declares 38 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.

@@ -110,10 +110,10 @@ static int budget(const redp2p_enrollment *peer,
  */
 static size_t header(const redp2p_enrollment *peer, uint8_t kind,
     uint8_t *out) {
-    size_t n = strlen(peer->grant->publication);
+    size_t n = strlen(peer->publication);
     out[0] = kind;
     out[1] = (uint8_t)n;
-    memcpy(out + 2, peer->grant->publication, n);
+    memcpy(out + 2, peer->publication, n);
     memcpy(out + 2 + n, peer->connection, 32);
     return 2 + n + 32;
 }
@@ -141,7 +141,7 @@ static int seal(redp2p_enrollment *peer, uint8_t kind, size_t pos) {
     size_t n = proof(peer, kind, peer->local, peer->remote, plain);
     void *sealed = NULL;
     size_t length = 0;
-    int rc = kc_pact_seal(peer->grant->trust, peer->remote, plain, n,
+    int rc = kc_pact_seal(peer->trust, peer->remote, plain, n,
         &sealed, &length) ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
     if (!rc && (!length || length > sizeof(peer->wire) - pos))
         rc = KC_REDP2P_ETOOBIG;
@@ -165,8 +165,8 @@ static int verify(redp2p_enrollment *peer, uint8_t kind,
     void *plain = NULL;
     int rc = KC_REDP2P_EAUTH;
     if (size && size <= REDP2P_SIGNAL_MAX &&
-        !kc_pact_size(peer->grant->trust, peer->local, wire, size, &length) &&
-        length == size && !kc_pact_unseal(peer->grant->trust, peer->local,
+        !kc_pact_size(peer->trust, peer->local, wire, size, &length) &&
+        length == size && !kc_pact_unseal(peer->trust, peer->local,
             wire, size, &plain, &length) && length == n &&
         !memcmp(plain, expected, n)) rc = KC_REDP2P_OK;
     kc_pact_free(plain);
@@ -180,7 +180,7 @@ static int verify(redp2p_enrollment *peer, uint8_t kind,
 static int invite(redp2p_enrollment *peer) {
     char *code = NULL;
     int rc = KC_REDP2P_EAUTH;
-    if (!kc_pact_invite(peer->grant->trust, &peer->remote, &code) &&
+    if (!kc_pact_invite(peer->trust, &peer->remote, &code) &&
         uid_valid(peer->remote) && code) {
         size_t n = strlen(code);
         size_t pos = header(peer, INVITE_SIGNAL, peer->wire);
@@ -210,7 +210,7 @@ static int join(redp2p_enrollment *peer, const uint8_t *wire, size_t size) {
     memcpy(peer->local, wire, KC_PACT_UID_SIZE);
     if (!uid_valid(peer->local)) return KC_REDP2P_EPROTO;
     memcpy(code, wire + KC_PACT_UID_SIZE, size - KC_PACT_UID_SIZE);
-    int rc = kc_pact_join(peer->grant->trust, code, &peer->remote,
+    int rc = kc_pact_join(peer->trust, code, &peer->remote,
         &confirmation) ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
     erase(code, sizeof(code));
     if (!rc && (!uid_valid(peer->remote) || !confirmation))
@@ -252,7 +252,7 @@ static int confirm(redp2p_enrollment *peer, const uint8_t *wire,
     if (!n || n > CODE_MAX || n >= size || memchr(wire, 0, n))
         return KC_REDP2P_EPROTO;
     memcpy(code, wire, n);
-    int rc = kc_pact_confirm(peer->grant->trust, peer->remote, code) ?
+    int rc = kc_pact_confirm(peer->trust, peer->remote, code) ?
         KC_REDP2P_EAUTH : KC_REDP2P_OK;
     erase(code, sizeof(code));
     if (!rc) rc = verify(peer, CONFIRM_SIGNAL, wire + n, size - n);
@@ -295,7 +295,7 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
 static int revoke(redp2p_enrollment *peer) {
     erase(peer->wire, sizeof(peer->wire));
     peer->size = 0;
-    if (peer->remote && kc_pact_revoke(peer->grant->trust, peer->remote))
+    if (peer->remote && kc_pact_revoke(peer->trust, peer->remote))
         return KC_REDP2P_EAUTH;
     kc_pact_free(peer->remote);
     peer->remote = NULL;
@@ -309,6 +309,7 @@ static int revoke(redp2p_enrollment *peer) {
  */
 static int fail(redp2p_enrollment *peer, int status) {
     peer->phase = FAILED;
+    peer->grant = NULL;
     peer->failure = status;
     int rc = revoke(peer);
     return rc ? rc : status;
@@ -334,6 +335,9 @@ int redp2p_enrollment_open(redp2p_enrollment *peer,
     if (deadline <= now) return KC_REDP2P_ETIMEOUT;
     peer->target = *target;
     peer->grant = grant;
+    peer->trust = grant->trust;
+    strcpy(peer->publication, grant->publication);
+    peer->role = grant->connection[0] ? 2u : 1u;
     memcpy(peer->connection, connection, 33);
     peer->expires_at = deadline - now > REDP2P_PENDING_MS ?
         now + REDP2P_PENDING_MS : deadline;
@@ -382,7 +386,19 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
     }
     rc = budget(peer, &target);
     if (rc) return fail(peer, rc);
-    return peer->phase == READY ? KC_REDP2P_OK : KC_REDP2P_NOT_FOUND;
+    if (peer->phase == READY) {
+        peer->grant = NULL;
+        return KC_REDP2P_OK;
+    }
+    return KC_REDP2P_NOT_FOUND;
+}
+
+/**
+ * Determine whether a peer credential is ready for record protection.
+ * @return Nonzero when ready.
+ */
+int redp2p_enrollment_ready(const redp2p_enrollment *peer) {
+    return peer && peer->phase == READY && peer->trust && peer->remote;
 }
 
 /**

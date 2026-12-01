@@ -608,3 +608,37 @@ ownership for retry. The owner separately retires the index relationship.
 No invitation TTL is exposed in the public API. Credential readiness is
 not direct route establishment. Authenticated path checks and payload
 framing follow in later increments.
+
+## Authenticated peer records
+
+The private record codec uses a distinct clear dispatch header: bytes
+0x81, 0x52, version 1, and the 32-byte connection identifier. The header
+only locates an already enrolled peer and never authorizes a route.
+
+The Pact-sealed plaintext contains the ASCII domain REDP2P-RECORD-v1,
+the complete dispatch header, sender role (publisher 1 or consumer 2),
+one publication-length byte and publication identifier, sender and
+recipient UIDs (36 bytes each), one record type byte, eight-byte
+big-endian sequence, four-byte big-endian payload length, and the payload.
+
+- Type 1: payload (UDP datagram or reliable stream transport segment).
+- Type 2: path challenge, exactly 16 bytes.
+- Type 3: path response, exactly 16 bytes.
+- Type 4: close, no payload.
+
+The maximum record payload is 65000 bytes and the complete datagram
+cannot exceed 65507 bytes. Verify the exact Pact entity and authenticated
+context, type and size before updating freshness state or returning
+plaintext. Each enrollment owns independent outbound sequence and inbound
+64-record sliding replay window. Sequence zero, duplicates and sequences
+outside the window are rejected. Out-of-order unseen records within the
+window are accepted. A successful seal consumes one sequence; a failed
+seal returns no datagram. Exhausted counters never wrap. Retransmitted
+transport segments must be sealed as new records.
+
+The ready peer retains a borrowed trust context independently of its
+index grant; the owner can retire the index rendezvous while retaining
+the peer credential. Closing the enrollment revokes that credential.
+The record codec does not itself authenticate the source address, generate
+path challenge tokens, or authorize application traffic. The runtime must
+apply those checks before delivering any payload or transport control.
