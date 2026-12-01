@@ -355,10 +355,10 @@ Windows import library and iOS bundle are included where applicable.
 
 ## Validation and unresolved review
 
-TASKS.md retains historical validation evidence. Stage 8 declares 67
-native cases, including two native CLI process cases, and 65 Wine cases
-with the configured entropy wrappers. The external HTTPS bridge and
-callback load tests are included in both runners. The user confirmed
+TASKS.md retains historical validation evidence. Stage 8 declares the
+same 67 cases for Linux and Wine with the configured entropy wrappers,
+including both CLI process tests, external HTTPS bridging and callback
+load. Both platforms require successful orderly child exit and cleanup. The user confirmed
 Stage 6 validation at `be1b8c72` and requested Stage 8 after `c14e0554`.
 The updated tests and distributions have not yet been run locally.
 

@@ -40,8 +40,9 @@ respectively. `--stun-pow N` accepts effort of at least 2 (default 64);
 `--stun-lease MS` accepts 15000 to 600000 milliseconds.
 A certificate and key enable native
 HTTPS; without them the listener is HTTP. The command prints `port=N` when
-ready, waits for `SIGINT` or `SIGTERM`, and exits nonzero on an asynchronous
-listener or credential-store failure.
+ready, waits for an orderly shutdown signal, and exits nonzero on an
+asynchronous listener or credential-store failure. POSIX supports
+SIGINT and SIGTERM; Windows supports console Ctrl+C and Ctrl+Break.
 
 Plain HTTP serves only challenge, lookup and list. Credential-bearing
 operations require verified native TLS or an explicitly trusted HTTPS
@@ -67,7 +68,7 @@ verification remains enabled. STUN endpoints and credentials are obtained
 from the index, and HashWX is selected by the library.
 
 Each command prints `port=N` after successful open. It releases its bridge
-on SIGINT or SIGTERM. Association errors are reported without closing other
+on an orderly shutdown signal. Association errors are reported without closing other
 channels; open failures and reported errors result in nonzero exit status.
 Invalid arguments return status 2. The library owns the entire bridge
 and channel lifecycle.

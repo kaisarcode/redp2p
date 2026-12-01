@@ -6252,7 +6252,6 @@ static int public_bridge_udp_case(void) {
     return public_bridge_check(KC_REDP2P_UDP, 1);
 }
 
-#ifndef _WIN32
 /**
  * Write one temporary identity file used by real CLI processes.
  * @return Nonzero on success.
@@ -6273,6 +6272,61 @@ static int process_identity(char path[600], const char *name,
  */
 static int process_ready(char *const args[], child_process *child,
     uint16_t *port) {
+    char line[32] = {0};
+    size_t n = 0;
+    uint64_t deadline = connection_now() + 30000;
+#ifdef _WIN32
+    char command[4096];
+    size_t pos = 0;
+    DWORD group;
+    if (!GetConsoleProcessList(&group, 1) && !AllocConsole()) return 0;
+    for (size_t i = 0; args[i]; ++i) {
+        int written = snprintf(command + pos, sizeof(command) - pos,
+            "%s\"%s\"", pos ? " " : "", args[i]);
+        if (written <= 0 || (size_t)written >= sizeof(command) - pos)
+            return 0;
+        pos += (size_t)written;
+    }
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), NULL, TRUE};
+    HANDLE input = NULL, output = NULL;
+    if (!CreatePipe(&input, &output, &attributes, 0)) return 0;
+    HANDLE sink = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    STARTUPINFO info = {0};
+    PROCESS_INFORMATION process = {0};
+    info.cb = sizeof(info);
+    info.dwFlags = STARTF_USESTDHANDLES;
+    info.hStdInput = sink;
+    info.hStdOutput = output;
+    info.hStdError = sink;
+    BOOL started = sink != INVALID_HANDLE_VALUE &&
+        SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) &&
+        CreateProcessA(NULL, command, NULL, NULL, TRUE,
+            CREATE_NEW_PROCESS_GROUP, NULL, NULL, &info, &process);
+    if (sink != INVALID_HANDLE_VALUE) CloseHandle(sink);
+    CloseHandle(output);
+    if (!started) {
+        CloseHandle(input);
+        return 0;
+    }
+    *child = process.hProcess;
+    CloseHandle(process.hThread);
+    while (n < sizeof(line) - 1 && connection_now() < deadline) {
+        DWORD available = 0, count = 0;
+        if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) break;
+        if (!available) {
+            if (WaitForSingleObject(*child, 0) != WAIT_TIMEOUT) break;
+            pause_ms(10);
+            continue;
+        }
+        if (!ReadFile(input, line + n, 1, &count, NULL) || count != 1)
+            break;
+        if (line[n] == '\r') continue;
+        if (line[n++] == '\n') break;
+    }
+    CloseHandle(input);
+#else
     int fd[2];
     if (pipe(fd)) return 0;
     *child = fork();
@@ -6284,9 +6338,6 @@ static int process_ready(char *const args[], child_process *child,
         _exit(127);
     }
     close(fd[1]);
-    char line[32] = {0};
-    size_t n = 0;
-    uint64_t deadline = connection_now() + 30000;
     while (*child > 0 && n < sizeof(line) - 1 &&
         connection_now() < deadline) {
         struct pollfd probe = {fd[0], POLLIN, 0};
@@ -6298,6 +6349,7 @@ static int process_ready(char *const args[], child_process *child,
         if (line[n++] == '\n') break;
     }
     close(fd[0]);
+#endif
     unsigned value = 0;
     char end = 0;
     if (sscanf(line, "port=%u%c", &value, &end) != 2 ||
@@ -6311,6 +6363,20 @@ static int process_ready(char *const args[], child_process *child,
  * @return Nonzero only when the child exits successfully.
  */
 static int process_finish(child_process *child) {
+#ifdef _WIN32
+    if (!*child) return 1;
+    DWORD group = GetProcessId(*child), code = 1;
+    int ok = group && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) &&
+        WaitForSingleObject(*child, 10000) == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(*child, &code) && code == 0;
+    if (WaitForSingleObject(*child, 0) == WAIT_TIMEOUT) {
+        TerminateProcess(*child, 1);
+        WaitForSingleObject(*child, INFINITE);
+    }
+    CloseHandle(*child);
+    *child = CHILD_NONE;
+    return ok;
+#else
     if (*child <= 0) return 1;
     kill(*child, SIGTERM);
     int status = 0;
@@ -6330,6 +6396,7 @@ static int process_finish(child_process *child) {
     while (waitpid(*child, &status, 0) < 0 && errno == EINTR) {}
     *child = CHILD_NONE;
     return 0;
+#endif
 }
 
 /**
@@ -6357,12 +6424,16 @@ static int process_stun(char value[300]) {
 static int process_tcp_send(test_socket fd, const void *data, size_t size) {
     const uint8_t *bytes = data;
     while (size) {
-        ssize_t n = send(fd, bytes, size, 0);
+        int n = (int)send(fd, (const char *)bytes, (int)size, 0);
         if (n <= 0) return 0;
         bytes += n;
         size -= (size_t)n;
     }
+#ifdef _WIN32
+    return !shutdown(fd, SD_SEND);
+#else
     return !shutdown(fd, SHUT_WR);
+#endif
 }
 
 /**
@@ -6374,12 +6445,12 @@ static int process_tcp_receive(test_socket fd, const void *data, size_t size) {
     const uint8_t *bytes = data;
     while (size) {
         size_t limit = size < sizeof(buf) ? size : sizeof(buf);
-        ssize_t n = recv(fd, buf, limit, 0);
+        int n = (int)recv(fd, (char *)buf, (int)limit, 0);
         if (n <= 0 || memcmp(buf, bytes, (size_t)n)) return 0;
         bytes += n;
         size -= (size_t)n;
     }
-    return recv(fd, buf, 1, 0) == 0;
+    return recv(fd, (char *)buf, 1, 0) == 0;
 }
 
 /**
@@ -6389,14 +6460,20 @@ static int process_tcp_receive(test_socket fd, const void *data, size_t size) {
 static int process_tcp(uint16_t first, uint16_t second) {
     test_socket a = dial(first), b = dial(second);
     uint8_t one[4096], two[4096];
+#ifdef _WIN32
+    DWORD timeout = 15000;
+#else
     struct timeval timeout = {15, 0};
+#endif
     for (size_t i = 0; i < sizeof(one); ++i) {
         one[i] = (uint8_t)i;
         two[i] = (uint8_t)(i ^ 0x5a);
     }
     int ok = a != BAD_SOCKET && b != BAD_SOCKET &&
-        !setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
-        !setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        !setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+            sizeof(timeout)) &&
+        !setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+            sizeof(timeout)) &&
         process_tcp_send(a, one, sizeof(one)) &&
         process_tcp_send(b, two, sizeof(two)) &&
         process_tcp_receive(a, one, sizeof(one)) &&
@@ -6437,22 +6514,32 @@ static int process_udp(uint16_t first, uint16_t second) {
     if (sockets[0] == BAD_SOCKET || sockets[1] == BAD_SOCKET) goto done;
     uint64_t deadline = connection_now() + 15000, retry = 0;
     while (connection_now() < deadline) {
-        struct pollfd probes[2] = {{sockets[0], POLLIN, 0},
-            {sockets[1], POLLIN, 0}};
+        fd_set probes;
+        FD_ZERO(&probes);
+        FD_SET(sockets[0], &probes);
+        FD_SET(sockets[1], &probes);
+        struct timeval timeout = {0, 100000};
         if (connection_now() >= retry) {
             for (size_t i = 0; i < 2; ++i)
-                if (!received[i] && send(sockets[i], data[i], sizes[i], 0)
-                    != (ssize_t)sizes[i]) goto done;
+                if (!received[i] && send(sockets[i],
+                    (const char *)data[i], (int)sizes[i], 0)
+                    != (int)sizes[i]) goto done;
             retry = connection_now() + 500;
         }
-        int rc = poll(probes, 2, 100);
+#ifdef _WIN32
+        int rc = select(0, &probes, NULL, NULL, &timeout);
+        if (rc < 0 && WSAGetLastError() == WSAEINTR) continue;
+#else
+        int maxfd = sockets[0] > sockets[1] ? sockets[0] : sockets[1];
+        int rc = select(maxfd + 1, &probes, NULL, NULL, &timeout);
         if (rc < 0 && errno == EINTR) continue;
+#endif
         if (rc < 0) goto done;
         for (size_t i = 0; i < 2; ++i) {
-            if (!(probes[i].revents & POLLIN)) continue;
+            if (!FD_ISSET(sockets[i], &probes)) continue;
             uint8_t buf[32];
-            ssize_t n = recv(sockets[i], buf, sizeof(buf), 0);
-            if (n != (ssize_t)sizes[i] ||
+            int n = (int)recv(sockets[i], (char *)buf, sizeof(buf), 0);
+            if (n != (int)sizes[i] ||
                 memcmp(buf, data[i], sizes[i])) goto done;
             received[i] = 1;
         }
@@ -6583,7 +6670,6 @@ static int process_tcp_case(void) {
 static int process_udp_case(void) {
     return process_case(KC_REDP2P_UDP, 1);
 }
-#endif
 
 /**
  * Execute all configured contract tests.
@@ -6662,10 +6748,8 @@ int main(void) {
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
-#ifndef _WIN32
         {"CLI: independent TCP processes with native HTTPS", process_tcp_case},
         {"CLI: independent UDP processes with external HTTPS", process_udp_case},
-#endif
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

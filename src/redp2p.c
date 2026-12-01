@@ -25,6 +25,9 @@
 
 static volatile sig_atomic_t stopped;
 static atomic_int listener_error;
+#ifdef _WIN32
+static atomic_int console_stopped;
+#endif
 
 /**
  * Report a terminal listener or credential store error to the main loop.
@@ -42,6 +45,42 @@ static void runtime_error(int status, void *unused) {
 static void stop(int sig) {
     (void)sig;
     stopped = 1;
+}
+
+#ifdef _WIN32
+
+/**
+ * Request orderly shutdown from a Windows console control event.
+ * @return TRUE for handled console events.
+ */
+static BOOL WINAPI console_stop(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    atomic_store(&console_stopped, 1);
+    return TRUE;
+}
+#endif
+
+/**
+ * Register the platform's orderly process shutdown handlers.
+ * @return void.
+ */
+static void setup_stop(void) {
+    signal(SIGINT, stop);
+    signal(SIGTERM, stop);
+#ifdef _WIN32
+    SetConsoleCtrlHandler(console_stop, TRUE);
+#endif
+}
+
+/**
+ * Check whether the process received an orderly shutdown request.
+ * @return Nonzero after a shutdown request.
+ */
+static int stop_requested(void) {
+#ifdef _WIN32
+    if (atomic_load(&console_stopped)) return 1;
+#endif
+    return stopped != 0;
 }
 
 /**
@@ -232,8 +271,7 @@ static int run_index(int argc, char **argv) {
         }
         options.tls = &tls;
     }
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
+    setup_stop();
     int rc = kc_redp2p_index_open(&idx, &options);
     if (!rc) rc = kc_redp2p_index_port(idx, &port);
     if (rc) {
@@ -242,7 +280,7 @@ static int run_index(int argc, char **argv) {
     }
     printf("port=%u\n", (unsigned)port);
     fflush(stdout);
-    while (!stopped && !atomic_load(&listener_error)) {
+    while (!stop_requested() && !atomic_load(&listener_error)) {
 #ifdef _WIN32
         Sleep(100);
 #else
@@ -413,8 +451,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
         con.userdata = (void *)role;
         options.consumer = &con;
     }
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
+    setup_stop();
     int rc = kc_redp2p_bridge_open(&bridge, &options);
     uint16_t port = options.port;
     if (!rc && !publishing) rc = kc_redp2p_bridge_port(bridge, &port);
@@ -424,7 +461,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     }
     printf("port=%u\n", (unsigned)port);
     fflush(stdout);
-    while (!stopped) {
+    while (!stop_requested()) {
 #ifdef _WIN32
         Sleep(100);
 #else

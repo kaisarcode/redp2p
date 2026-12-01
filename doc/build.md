@@ -39,12 +39,12 @@ The build contract remains:
 - `make test wine` tests existing Windows artifacts through Wine.
 - `make dist all` packages the configured target artifacts.
 
-The native runner exercises independent CLI processes with local TLS
-identity files and isolated Pact state. It covers TCP with native HTTPS
-and UDP with external HTTPS termination. The Wine runner exercises the
-public library and bridge contracts and the standalone index process;
-native process signal and cleanup tests are POSIX-specific. Neither
-runner requires an external STUN server.
+The Linux and Wine runners exercise the same 67 cases, including
+independent CLI processes with local TLS identity files and isolated
+Pact state. They cover TCP with native HTTPS and UDP with external
+HTTPS termination, verify exact application traffic, orderly process
+shutdown and resource cleanup. POSIX uses SIGTERM and Windows uses
+CTRL_BREAK_EVENT. Neither runner requires an external STUN server.
 
 Use Make, CMake and Ninja. Keep the version in `manifest.json`.
 Place build intermediates under `.build/` and artifacts under

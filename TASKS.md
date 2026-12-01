@@ -252,9 +252,10 @@ uses an eligible local STUN endpoint, sends distinct binary TCP streams
 with directional EOF over native HTTPS and UDP datagrams through a local
 HTTPS terminator forwarding to the HTTP index. It checks exact bytes,
 independent service associations, publication retention and deregistration,
-orderly process exit and store cleanup. POSIX process tests use SIGTERM
-and a bounded failure cleanup; the existing Wine index process and public
-bridge tests remain, with UDP bridging exercised through external HTTPS.
+orderly process exit and store cleanup. Both native and Wine runners
+execute the same process tests and assertions. POSIX sends SIGTERM;
+Windows sends CTRL_BREAK_EVENT to the child process group. Both wait
+for successful exit and use bounded forced cleanup only on failure.
 
 The public callback load test covers admission-time output, deterministic
 queue saturation versus oversized messages, drain resumption, rejected
