@@ -554,3 +554,13 @@ Dependency work requires separate authorization. No source, dependency
 pin, release or stage 5 acceptance status changed. Once the scoped
 operation is independently implemented, validated and released in
 libpact, update the manifest and use it for both index and peer enrollment.
+
+The user authorized independent libpact work and required preserving the
+public API surface without adding operations. libpact slave commit
+`55a7efce670b8a3a11e1364f1e73aa4dcae0fa98` changes the existing
+confirmation signature to `kc_pact_confirm(trust, uid, confirmation)`.
+It checks the expected remote UID under the store lock before mutation,
+adapts the CLI and JavaScript projection, and adds a cross-invitation
+isolation test. The change is not backward compatible. Local validation
+and version/release authorization remain pending. REDP2P stays pinned
+to v1.0.1 until a validated release is available.

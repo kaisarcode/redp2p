@@ -203,8 +203,13 @@ operation to the UID expected by the selected REDP2P connection. The
 existing index confirmation path has the same review issue. Require a
 public UID-scoped confirmation operation that rejects a mismatch before
 any mutation under the Pact store lock. Do not parse the private Pact
-encoding or revoke a different relationship after the fact. Separate
-libpact work, validation and release must precede the consumer pin change.
+encoding or revoke a different relationship after the fact. The independent libpact change is implemented on slave at
+`55a7efce670b8a3a11e1364f1e73aa4dcae0fa98`. The existing operation
+now takes the expected UID: `kc_pact_confirm(trust, uid, confirmation)`.
+No public operation was added and no compatibility variant is retained.
+CLI, JavaScript and tests follow the same contract. Local validation,
+version selection and release remain pending; REDP2P is still pinned to
+v1.0.1. These steps precede the consumer pin change.
 After that, implement peer enrollment and correct index confirmation
 binding; enforce expiry, single use and abandoned-state cleanup.
 The private connectivity components are complete. The future public role
