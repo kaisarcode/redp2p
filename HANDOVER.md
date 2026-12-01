@@ -6,8 +6,9 @@ is revised and its implementation item checked. Local validation is recorded
 separately and remains pending. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
 Index STUN issuance, UDP replay/rates, Binding evidence and revocation
-are implemented. The explicit STUN validation task remains open. Integrate
-client authorization and actual bound sockets to exercise the complete path.
+are implemented. Shared client sealed STUN exchanges are implemented.
+Integrate authorization on the actual bound UDP socket, then publication
+and rendezvous lifecycle. Explicit validation remains open.
 
 ## Repository and scope
 
@@ -15,7 +16,7 @@ client authorization and actual bound sockets to exercise the complete path.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, index private STUN responder and mapping evidence.
+- Current source: `slave`, shared client private STUN exchanges.
     At `404ac245`, native tests reported 28 passed and 21 failed. New index
     code remains unvalidated locally. Wine remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.

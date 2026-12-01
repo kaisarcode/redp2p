@@ -114,7 +114,7 @@ when a reported failure requires a correction.
 - [x] Implement private HTTPS authority parsing and bounded HTTP/TLS exchanges.
 - [x] Implement HashWX challenge handling and Pact grant enrollment.
 - [x] Implement monotonic authenticated commands and exact transport retries.
-- [ ] Implement sealed STUN challenge, authorize and activate client exchanges,
+- [x] Implement sealed STUN challenge, authorize and activate client exchanges,
     including endpoint decoding and exact retry/rotation behavior.
 - [x] Validate native HTTPS and external TLS termination, invalid authorities,
     hostname verification and rejection of non-HashWX challenges locally.
@@ -232,6 +232,15 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN client exchange checkpoint
+
+The shared HTTPS client sends inactive registration, solves the sealed
+HashWX STUN challenge, validates credential response fields and tracks
+the generation and conservative monotonic lifetime. Explicit activate
+sends the sealed registration snapshot. The existing exact transport
+retry path is used for all new operations. The bound UDP integration,
+publisher/consumer lifecycle and test migration remain pending.
 
 ### Private STUN UDP admission checkpoint
 

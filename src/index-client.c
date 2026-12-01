@@ -548,8 +548,11 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     if (!reply) return KC_REDP2P_ENOMEM;
     int consumer = grant->connection[0] != 0;
+    redp2p_registration intent = *registration;
+    intent.count = 0;
+    memset(intent.candidates, 0, sizeof(intent.candidates));
     int rc = consumer ? punch_request(target, grant->publication,
-        grant->connection, reply) : register_request(target, registration,
+        grant->connection, reply) : register_request(target, &intent,
         password, reply);
     if (!rc) rc = confirm(target, grant,
         consumer ? REDP2P_OP_PUNCH_REQ : REDP2P_OP_REGISTER, reply);
@@ -593,7 +596,7 @@ int redp2p_index_command(const redp2p_index_target *target,
     if (!target || !grant || !grant->trust || !grant->remote ||
         !connection || (*connection && !identifier(connection, 32)) ||
         grant->sequence == UINT32_MAX || (!data && size) ||
-        operation < REDP2P_OP_HEARTBEAT || operation > REDP2P_OP_DEREGISTER)
+        operation < REDP2P_OP_HEARTBEAT || operation > REDP2P_OP_ACTIVATE)
         return KC_REDP2P_EINVAL;
     uint32_t sequence = ++grant->sequence;
     redp2p_control record = {grant->local, grant->remote, grant->publication,
@@ -616,6 +619,202 @@ int redp2p_index_command(const redp2p_index_target *target,
     if (!rc) rc = command_reply(grant, &record, reply, body, length);
     kc_pact_free(sealed);
     free(reply);
+    return rc;
+}
+
+/**
+ * Read monotonic milliseconds for conservative credential lifetimes.
+ * @return Monotonic timestamp.
+ */
+static uint64_t stun_now(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+/**
+ * Decode one validated big-endian field.
+ * @return Unsigned integer.
+ */
+static uint64_t stun_number(const redp2p_field *field) {
+    uint64_t n = 0;
+    for (size_t i = 0; i < field->size; ++i)
+        n = (n << 8) | field->value[i];
+    return n;
+}
+
+/**
+ * Verify the canonical field order and types in a sealed STUN reply.
+ * @return Nonzero for the required layout.
+ */
+static int stun_layout(const redp2p_field *f, size_t count,
+    const uint8_t *types, size_t expected) {
+    if (count != expected) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (f[i].id != i + 1 || f[i].type != types[i]) return 0;
+    return 1;
+}
+
+/**
+ * Clear a returned temporary credential, including binary secret bytes.
+ * @return void.
+ */
+void redp2p_index_stun_clear(redp2p_stun_credential *credential) {
+    if (!credential) return;
+    volatile uint8_t *p = (volatile uint8_t *)credential;
+    for (size_t i = 0; i < sizeof(*credential); ++i) p[i] = 0;
+}
+
+/**
+ * Decode the verified authorization response and publish a new generation.
+ * @return Public status.
+ */
+static int stun_credential_read(redp2p_index_grant *grant,
+    redp2p_stun_credential *credential, const void *body, size_t size,
+    uint64_t sent) {
+    static const uint8_t types[] = {REDP2P_FIELD_U64, REDP2P_FIELD_BYTES,
+        REDP2P_FIELD_BYTES, REDP2P_FIELD_BYTES, REDP2P_FIELD_U16,
+        REDP2P_FIELD_U32};
+    redp2p_field f[6];
+    size_t count;
+    if (redp2p_payload_decode(f, 6, body, size, &count) ||
+        !stun_layout(f, count, types, 6) || f[1].size != 32 ||
+        f[2].size != 32 || !f[3].size || f[3].size > 255)
+        return KC_REDP2P_EPROTO;
+    uint64_t generation = stun_number(&f[0]);
+    uint64_t duration = stun_number(&f[5]);
+    uint16_t port = (uint16_t)stun_number(&f[4]);
+    if (grant->stun_generation == UINT64_MAX ||
+        generation != grant->stun_generation + 1 || !port ||
+        !duration || duration > 600000) return KC_REDP2P_EPROTO;
+    if (sent + duration <= stun_now()) return KC_REDP2P_ETIMEOUT;
+    for (size_t i = 0; i < f[1].size; ++i) {
+        uint8_t c = f[1].value[i];
+        if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f'))
+            return KC_REDP2P_EPROTO;
+    }
+    if (!host_valid((const char *)f[3].value, f[3].size,
+        memchr(f[3].value, ':', f[3].size) != NULL)) return KC_REDP2P_EPROTO;
+    memcpy(credential->username, f[1].value, f[1].size);
+    memcpy(credential->key, f[2].value, f[2].size);
+    memcpy(credential->host, f[3].value, f[3].size);
+    credential->port = port;
+    grant->stun_generation = generation;
+    grant->stun_expires_at = sent + duration;
+    grant->stun_renew_at = sent + duration / 2;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Solve a grant-bound HashWX challenge and obtain private STUN credentials.
+ * @return Public status; output is cleared on failure.
+ */
+int redp2p_index_stun_authorize(const redp2p_index_target *target,
+    redp2p_index_grant *grant, redp2p_stun_credential *credential) {
+    if (!credential) return KC_REDP2P_EINVAL;
+    redp2p_index_stun_clear(credential);
+    if (!target || !grant || !grant->remote ||
+        grant->stun_generation == UINT64_MAX) return KC_REDP2P_EINVAL;
+    uint8_t purpose = grant->stun_generation ? 2 : 1;
+    uint8_t wire[2 * 512 + 32];
+    redp2p_field first = {1, REDP2P_FIELD_U8, &purpose, 1};
+    size_t size, length = 0, count;
+    void *body = NULL, *proof = NULL;
+    size_t proof_size = 0;
+    int rc = redp2p_payload_encode(wire, sizeof(wire), &first, 1, &size);
+    uint64_t sent = stun_now();
+    if (!rc) rc = redp2p_index_command(target, grant,
+        REDP2P_OP_STUN_CHALLENGE, grant->connection, wire, size,
+        &body, &length);
+    if (rc) goto done;
+    static const uint8_t types[] = {REDP2P_FIELD_U64, REDP2P_FIELD_BYTES,
+        REDP2P_FIELD_U32};
+    redp2p_field f[3];
+    kc_pow_backend_t backend;
+    size_t expected;
+    if (redp2p_payload_decode(f, 3, body, length, &count) ||
+        !stun_layout(f, count, types, 3) ||
+        stun_number(&f[0]) != grant->stun_generation + 1 ||
+        !f[1].size || f[1].size > 512 ||
+        kc_pow_size(f[1].value, f[1].size, &expected) ||
+        expected != f[1].size ||
+        kc_pow_get_backend(f[1].value, f[1].size, &backend) ||
+        backend != KC_POW_BACKEND_HASHWX) {
+        rc = KC_REDP2P_EAUTH;
+        goto done;
+    }
+    uint64_t ttl = stun_number(&f[2]);
+    if (!ttl || ttl > 30000) {
+        rc = KC_REDP2P_EPROTO;
+        goto done;
+    }
+    if (kc_pow_solve(f[1].value, f[1].size, &proof, &proof_size) ||
+        !proof_size || proof_size > 512) {
+        rc = KC_REDP2P_EAUTH;
+        goto done;
+    }
+    if (sent + ttl <= stun_now()) {
+        rc = KC_REDP2P_ETIMEOUT;
+        goto done;
+    }
+    redp2p_field fields[] = {first, {2, REDP2P_FIELD_U64, f[0].value, 8},
+        bytes(3, f[1].value, f[1].size), bytes(4, proof, proof_size)};
+    rc = redp2p_payload_encode(wire, sizeof(wire), fields, 4, &size);
+    kc_pact_free(body);
+    body = NULL;
+    length = 0;
+    sent = stun_now();
+    if (!rc) rc = redp2p_index_command(target, grant,
+        REDP2P_OP_STUN_AUTHORIZE, grant->connection, wire, size,
+        &body, &length);
+    if (!rc) rc = stun_credential_read(grant, credential, body, length, sent);
+done:
+    if (body) {
+        volatile uint8_t *p = body;
+        for (size_t i = 0; i < length; ++i) p[i] = 0;
+    }
+    kc_pact_free(body);
+    kc_pow_free(proof);
+    if (rc) redp2p_index_stun_clear(credential);
+    return rc;
+}
+
+/**
+ * Request explicit activation of the current authenticated mapping.
+ * @return Public status and remaining grant milliseconds.
+ */
+int redp2p_index_activate(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const redp2p_registration *registration,
+    unsigned *duration) {
+    if (!duration) return KC_REDP2P_EINVAL;
+    *duration = 0;
+    if (!target || !grant || !grant->stun_generation ||
+        grant->stun_expires_at <= stun_now()) return KC_REDP2P_EAUTH;
+    uint8_t generation[8], snapshot[REDP2P_INTENT_MAX];
+    uint8_t wire[REDP2P_INTENT_MAX + 16];
+    size_t size, length, count;
+    uint64_t n = grant->stun_generation;
+    for (size_t i = sizeof(generation); i; n >>= 8)
+        generation[--i] = (uint8_t)n;
+    int rc = redp2p_registration_encode(registration, snapshot,
+        sizeof(snapshot), &size);
+    if (rc) return rc;
+    redp2p_field fields[] = {{1, REDP2P_FIELD_U64, generation, 8},
+        bytes(2, snapshot, size)};
+    rc = redp2p_payload_encode(wire, sizeof(wire), fields, 2, &size);
+    void *body = NULL;
+    if (!rc) rc = redp2p_index_command(target, grant, REDP2P_OP_ACTIVATE,
+        grant->connection, wire, size, &body, &length);
+    redp2p_field field;
+    if (!rc && (redp2p_payload_decode(&field, 1, body, length, &count) ||
+        count != 1 || field.id != 1 || field.type != REDP2P_FIELD_U32 ||
+        !stun_number(&field))) rc = KC_REDP2P_EPROTO;
+    if (!rc) *duration = (unsigned)stun_number(&field);
+    kc_pact_free(body);
     return rc;
 }
 

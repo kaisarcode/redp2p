@@ -36,7 +36,17 @@ typedef struct {
     char publication[KC_REDP2P_ID_MAX + 1];
     char connection[KC_REDP2P_ID_MAX + 1];
     uint32_t sequence;
+    uint64_t stun_generation;
+    uint64_t stun_expires_at;
+    uint64_t stun_renew_at;
 } redp2p_index_grant;
+
+typedef struct {
+    char host[256];
+    uint16_t port;
+    char username[33];
+    uint8_t key[32];
+} redp2p_stun_credential;
 
 /**
  * Parse a verified HTTPS authority, borrowing the optional CA bytes.
@@ -56,7 +66,7 @@ int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
 /**
  * Register and confirm a publisher or create and confirm a consumer slot.
  * The caller owns trust and provides a zero-initialized grant. Activation
- * requires a subsequent authenticated heartbeat or punch request.
+ * requires a subsequent private STUN Binding and sealed activate.
  * @return Public status.
  */
 int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
@@ -71,6 +81,27 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
 int redp2p_index_command(const redp2p_index_target *target,
     redp2p_index_grant *grant, uint8_t operation, const char *connection,
     const void *data, size_t size, void **body, size_t *length);
+
+/**
+ * Acquire or rotate one grant-scoped private STUN credential.
+ * @return Public status. Clear the returned secret after starting Binding.
+ */
+int redp2p_index_stun_authorize(const redp2p_index_target *target,
+    redp2p_index_grant *grant, redp2p_stun_credential *credential);
+
+/**
+ * Activate an authenticated mapping using the current credential generation.
+ * @return Public status and remaining grant milliseconds.
+ */
+int redp2p_index_activate(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const redp2p_registration *registration,
+    unsigned *duration);
+
+/**
+ * Clear a temporary returned STUN secret and endpoint.
+ * @return void.
+ */
+void redp2p_index_stun_clear(redp2p_stun_credential *credential);
 
 /**
  * Revoke local relationship state without issuing a network request.
