@@ -76,7 +76,7 @@ format is not reproduced and no compatibility with it is claimed.
 
 ### Verified local endpoints and optional STUN
 
-libnetl 1.2.0 provides strict UDP bind and an actual local endpoint query.
+libnetl 1.2.1 provides strict UDP bind and an actual local endpoint query.
 The existing TCP index uses its bounded random-port selection for zero
 and records the successful port. Explicit TCP LISTEN also supports zero
 directly in the new dependency.
@@ -415,10 +415,10 @@ policy. TLS never replaces peer encryption on the direct path.
 These limits are explicit; none is silently weakened or fixed by modifying a
 dependency:
 
-- libnetl 1.2.0 exposes strict UDP bind, assigned ports and bounded UDP
+- libnetl 1.2.1 exposes strict UDP bind, assigned ports and bounded UDP
     queues. REDP2P owns candidate selection, session dispatch and retries.
     UDP AUTO fallback is not used by the direct transport.
-- libpow 1.0.0 supplies opaque proof of work only. It does not authenticate a
+- libpow 1.0.1 supplies opaque proof of work only. It does not authenticate a
     client, establish freshness or bind a challenge to an operation; REDP2P
     does that in bounded index state. Its `effort` is expected nonce attempts.
 - libpact provides enrollment and sealed messages, but invitations are
@@ -426,14 +426,14 @@ dependency:
     protected invitation-delivery policy. REDP2P supplies those policies and
     requires protected signaling for enrollment. Pact records do not provide
     forward secrecy against later compromise of a recipient static key.
-- libtls 1.0.0 moves ciphertext and has no sockets or application protocol. It
+- libtls 1.0.1 moves ciphertext and has no sockets or application protocol. It
     protects signaling only to its termination point; external TLS has an
     explicit proxy trust boundary.
-- libhttp 1.0.0 parses one byte stream and borrows parsed values; it does not
+- libhttp 1.0.1 parses one byte stream and borrows parsed values; it does not
     listen, own sockets or bound input by itself.
-- libkv 1.0.0 has no public capacity or value-size options. REDP2P enforces
+- libkv 1.0.1 has no public capacity or value-size options. REDP2P enforces
     all collection bounds.
-- librstrm 1.0.0 supplies framing and reliable ordering, not authentication,
+- librstrm 1.0.1 supplies framing and reliable ordering, not authentication,
     encryption or replay protection.
 
 The registration intent codec in `src/registration.c` is unchanged and remains

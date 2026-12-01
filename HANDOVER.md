@@ -205,7 +205,8 @@ without granting ownership to a second session. Both enrollment changes
 are included in libpact v1.1.0 at
 `cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. The user published the tag
 and master, and both refs have been verified. The manifest now pins
-v1.1.0. Validate the consumer build and tests before implementing peer
+v1.1.0 and the latest published patch releases of the other eight
+libraries. Validate the consumer build and tests before implementing peer
 enrollment, connection binding, expiry and cleanup. REDP2P owns
 invitation expiration policy.
 The private connectivity components are complete. The future public role
@@ -255,15 +256,15 @@ are independent direct Git checkouts under ignored project-relative paths.
 
 | Library | Exact ref |
 | --- | --- |
-| libb64 | v1.0.0 |
-| libhttp | v1.0.0 |
-| libkv | v1.0.0 |
-| libnetl | v1.2.0 |
+| libb64 | v1.0.1 |
+| libhttp | v1.0.1 |
+| libkv | v1.0.1 |
+| libnetl | v1.2.1 |
 | libpact | v1.1.0 |
-| libpow | v1.0.0 |
-| librstrm | v1.0.0 |
-| libstun | v1.0.0 |
-| libtls | v1.0.0 |
+| libpow | v1.0.1 |
+| librstrm | v1.0.1 |
+| libstun | v1.0.1 |
+| libtls | v1.0.1 |
 
 Each dependency declares its repository, ref and path. `make deps`
 synchronizes the exact declared revision and reports status; ordinary

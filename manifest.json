@@ -10,22 +10,22 @@
   "dependencies": {
     "libb64": {
       "repository": "https://gitlab.com/kaisarcode/libb64.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libb64.c"
     },
     "libhttp": {
       "repository": "https://gitlab.com/kaisarcode/libhttp.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libhttp.c"
     },
     "libkv": {
       "repository": "https://gitlab.com/kaisarcode/libkv.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libkv.c"
     },
     "libnetl": {
       "repository": "https://gitlab.com/kaisarcode/libnetl.c.git",
-      "ref": "v1.2.0",
+      "ref": "v1.2.1",
       "path": "lib/kaisarcode/libnetl.c"
     },
     "libpact": {
@@ -35,22 +35,22 @@
     },
     "libpow": {
       "repository": "https://gitlab.com/kaisarcode/libpow.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libpow.c"
     },
     "librstrm": {
       "repository": "https://gitlab.com/kaisarcode/librstrm.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/librstrm.c"
     },
     "libstun": {
       "repository": "https://gitlab.com/kaisarcode/libstun.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libstun.c"
     },
     "libtls": {
       "repository": "https://gitlab.com/kaisarcode/libtls.c.git",
-      "ref": "v1.0.0",
+      "ref": "v1.0.1",
       "path": "lib/kaisarcode/libtls.c"
     }
   }

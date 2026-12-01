@@ -37,15 +37,15 @@ Compatibility with the previous wire protocol or ABI is not required.
 
 | Dependency | Baseline | Responsibility |
 | --- | --- | --- |
-| libnetl.c | 1.2.0 | Bounded persistent TCP/UDP interfaces, directional shutdown and queue accounting. |
-| libhttp.c | 1.0.0 | Incremental HTTP parsing and serialization. |
-| libtls.c | 1.0.0 | Optional authenticated TLS sessions. |
-| libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
-| libpow.c | 1.0.0 | Opaque proof-of-work challenges and solutions. |
+| libnetl.c | 1.2.1 | Bounded persistent TCP/UDP interfaces, directional shutdown and queue accounting. |
+| libhttp.c | 1.0.1 | Incremental HTTP parsing and serialization. |
+| libtls.c | 1.0.1 | Optional authenticated TLS sessions. |
+| libkv.c | 1.0.1 | Bounded index and session state where appropriate. |
+| libpow.c | 1.0.1 | Opaque proof-of-work challenges and solutions. |
 | libpact.c | 1.1.0 | Noise enrollment and protected messages. |
-| libstun.c | 1.0.0 | UDP mapping, STUN transactions and datagram I/O. |
-| librstrm.c | 1.0.0 | Reliable ordered full-duplex KCP streams. |
-| libb64.c | 1.0.0 | Binary encoding only if directly required. |
+| libstun.c | 1.0.1 | UDP mapping, STUN transactions and datagram I/O. |
+| librstrm.c | 1.0.1 | Reliable ordered full-duplex KCP streams. |
+| libb64.c | 1.0.1 | Binary encoding only if directly required. |
 
 Declare each direct Git dependency in `manifest.json` with its repository
 URL, exact release tag or full commit ID, and project-relative checkout
@@ -119,7 +119,7 @@ and active connection limits, queue bounds and timeouts for these listeners;
 index protocol, state and authorization rules in both modes.
 
 The current index selects a dynamic port with bounded `kc_netl_open`
-attempts. libnetl 1.2.0 also supports port zero in explicit TCP LISTEN.
+attempts. libnetl 1.2.1 also supports port zero in explicit TCP LISTEN.
 Record the actual bound port before publishing the handle.
 
 Support native HTTPS and external TLS termination (for example,
@@ -232,7 +232,7 @@ publication.
 
 ## UDP path and session dispatch
 
-Use libnetl 1.2.0 as the sole UDP socket owner in explicit bind mode.
+Use libnetl 1.2.1 as the sole UDP socket owner in explicit bind mode.
 Query the actual local endpoint with `kc_netl_local()`. Compose optional
 libstun mapping transactions through borrowed transport on this socket.
 Host-only operation remains possible without STUN; filter wildcard and
@@ -303,7 +303,7 @@ For UDP, preserve one application datagram per send and receive, with
 authenticated framing, bounded datagram size and replay rejection. Do not
 force unreliable datagrams through a reliable ordered byte stream.
 
-libnetl 1.2.0 supplies the TCP lifecycle directly: `directional` enables
+libnetl 1.2.1 supplies the TCP lifecycle directly: `directional` enables
 `kc_netl_peer_shutdown_write` and `kc_netl_remote_eof_fn`, `disconnect_ex`
 reports termination reasons, and `drain`, deadlines, abort and queue counters
 bound output. Configure these options and callbacks through the public API;

@@ -623,3 +623,22 @@ ownership blocker is resolved at the release level. No separate
 libpact test output was supplied for this release. The consumer
 integration gate remains pending (34 declared cases); no stage 5
 acceptance item has changed.
+
+### KCLIB patch release synchronization
+
+The user completed the KCLIB changelog and patch release batch and
+requested updating REDP2P to the latest published dependency tags.
+Eight pins advance; libpact remains at v1.1.0.
+
+- libb64: v1.0.0 to v1.0.1 (`2d21e51`).
+- libhttp: v1.0.0 to v1.0.1 (`720ff24`).
+- libkv: v1.0.0 to v1.0.1 (`af85a47`).
+- libnetl: v1.2.0 to v1.2.1 (`5371014`).
+- libpow: v1.0.0 to v1.0.1 (`3e1b8ca`).
+- librstrm: v1.0.0 to v1.0.1 (`1ac298e`).
+- libstun: v1.0.0 to v1.0.1 (`d4261ef`).
+- libtls: v1.0.0 to v1.0.1 (`8f5509f`).
+
+The manifest, plan dependency baseline and handover reflect the exact
+published tags. No REDP2P implementation or acceptance item changed.
+Consumer integration validation remains pending (34 declared cases).
