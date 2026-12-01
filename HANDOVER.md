@@ -94,7 +94,21 @@ HTTP to 127.0.0.1:8001. Private STUN used the public VPS UDP port 3478.
 - The first UDP discovery returned publication not found. The next
     attempt succeeded; the reason for the transient failure is unknown.
 
-Both application transports passed between separate peer machines.
-The peer network types and whether they used independent Internet
-connections are not yet confirmed. The deployed binary revision was
+Both application transports passed between separate peer machines on
+different Wi-Fi networks. The initial run had Tailscale enabled on the
+consumer, so the user disabled it there and repeated both transports:
+
+- TCP: TestTCP returned the complete 7-byte echo in about one second.
+- UDP: TestUDP2 returned the complete 9-byte echo in about ten seconds.
+- The consumer's initial network error was traced to EADDRINUSE on
+    127.0.0.1:9000, held by the previous consumer. Stopping that process
+    resolved the error. The CLI reported a generic network error.
+- Discovery intermittently reported publication not found while a
+    publisher attempt for the same identifier reported publication
+    already active. Restarting the TCP publisher and using a fresh UDP
+    identifier allowed the tests to proceed. The cause remains unknown.
+
+The second run confirms application exchanges without Tailscale on the
+consumer. Independent Internet uplinks and selected peer candidate
+addresses have not been verified. The deployed binary revision was
 not supplied.
