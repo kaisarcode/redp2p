@@ -153,7 +153,7 @@ Treat the user's instruction to continue as confirmation of validation.
     authenticated private index mapping, refresh and mapping timeout.
 - [x] Collect and validate eligible host and authenticated server-reflexive
     candidates; require mapping evidence for initial activation.
-- [ ] Exchange bounded candidate sets only after activation and maintain
+- [x] Exchange bounded candidate sets only after activation and maintain
     observed UDP sources as provisional path evidence in private session state.
 - [x] Implement bounded UDP hole punching, probe scheduling, timeouts and
     provisional route selection. Authentication is required in stage 5.
@@ -233,6 +233,20 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Scoped candidate exchange and provisional observations
+
+Reviewed the existing candidate exchange, index and session contracts.
+The index gates signaling reads and writes on live activated grants for
+both participants and checks candidate records against the sender's verified
+mapping. The candidate codec bounds snapshots and validates publication,
+mode and candidate fields. The private session table accepts observations
+only for existing pending slots, deduplicates canonical eligible endpoints
+and bounds them independently of the advertised snapshot. Observations
+remain provisional; authenticated record and path checks govern establishment.
+The validated consumer rendezvous, candidate observation and session dispatch
+cases cover the required behavior. No duplicate tests or source changes
+are required. Runtime mapping and path failure reconciliation follows.
 
 ### Authenticated candidate collection
 

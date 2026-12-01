@@ -14,7 +14,8 @@ Stages 1-3 are complete. Authenticated mapping poll, keepalive, renewal
 and refresh are implemented. Private mapping refresh and timeout coverage
 is complete and the 57-case suite is user-validated. Host and authenticated
 server-reflexive candidate collection and activation evidence are complete.
-Continue with scoped candidate exchange and provisional source observations.
+Scoped candidate exchange and provisional observations are complete.
+Continue with runtime-owned mapping maintenance and path failure handling.
 
 ## Repository and scope
 
@@ -166,7 +167,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
-| 4. Direct connectivity | Mapping operations, focused tests and candidate collection complete. |
+| 4. Direct connectivity | Mapping and candidate exchange complete; runtime reconciliation pending. |
 | 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
