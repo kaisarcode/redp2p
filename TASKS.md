@@ -1,0 +1,60 @@
+# REDP2P remediation tasks
+
+Track the ordered work defined in [PLAN.md](PLAN.md). Mark each task when its
+implementation is complete, and record runtime validation separately against
+the tested revision. Keep failed acceptance checks open. Update
+[HANDOVER.md](HANDOVER.md) at every checkpoint.
+
+## Signaling isolation
+
+- [ ] Add the deterministic delayed HTTPS signaling regression for two
+    established channels, including bidirectional TCP and separate UDP
+    coverage. Confirm the baseline reaches the held response and fails the
+    channel assertion.
+- [ ] Isolate blocking index signaling from established channel I/O with
+    bounded workers and queues, serialized grant requests, single ownership
+    of channel state and stale completion rejection.
+- [ ] Cover remaining publisher and consumer bridge index waits, including
+    new peers, cancellation, retirement and shutdown. Preserve synchronous
+    initial direct consumer open and join workers before releasing state.
+- [ ] Add recovery and shutdown regression coverage for delayed responses,
+    index interruptions, new channels, independent channel closure, final
+    callbacks, credential cleanup and admission evidence.
+- [ ] Validate signaling isolation in native and Wine suites, including
+    established TCP and UDP traffic while signaling is pending.
+
+## Linux x86_64 runtime baseline
+
+- [ ] Establish the supported minimum glibc version and toolchain or sysroot.
+- [ ] Verify or rebuild the CLI, shared library and pinned dependency archives
+    against the selected baseline as required by the plan.
+- [ ] Inspect packaged symbol versions, execute the packaged CLI and shared
+    library client on the minimum runtime, link and run a static client,
+    verify archive contents and document the build inputs in doc/build.md.
+
+## Consumer options contract
+
+- [ ] Document the consumer password field as reserved and ignored in the
+    public header and doc/api.md. Preserve its offset and verify publisher
+    authentication and consumer struct layout.
+
+## Repository metadata
+
+- [ ] Correct the repository URL in manifest.json and verify that the
+    manifest parses with unchanged version, license and dependency entries.
+
+## Final validation
+
+- [ ] Run KCS, all builds, native and Wine tests, JavaScript tests and all
+    distribution targets using the matrix in PLAN.md. Record the revision,
+    test counts, packaged runtimes and execution evidence.
+- [ ] Verify real TCP and UDP exchanges between two representative peer
+    networks using the intended index topology. Record network conditions
+    and any path establishment failures.
+
+## Validation record
+
+No remediation validation has been performed yet. The earlier review passed
+KCS and checked ZIP integrity, but loopback restrictions and Wine startup
+prevented integration validation. Those results apply to the review baseline
+identified in PLAN.md.
