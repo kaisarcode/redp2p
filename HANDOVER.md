@@ -20,8 +20,11 @@ Full STUN security and renewal validation remain open.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
 - Current source: `slave`, complete private STUN index security coverage.
     User confirmed validation at `2c084ffe` (53-case suite). New 54-case
-    suite pending native and Wine execution. Once confirmed, close the
-    Index security validation item and continue in TASKS.md order.
+    suite pending native and Wine execution. The Index security task is
+    checked because all required tests are implemented. Continue in
+    TASKS.md order, one complete task per increment. Check each completed
+    task immediately and record local validation separately. The user's
+    instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

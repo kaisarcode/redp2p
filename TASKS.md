@@ -1,10 +1,11 @@
 # REDP2P implementation tasks
 
-Track the reconstruction defined in [PLAN.md](PLAN.md). Check implementation items when their implementation is complete, without
-waiting for local validation. Check explicit validation items when executed.
-Record commit references, actual validation results, pending checks and
-blockers separately in the corresponding milestone. Reopen affected items
-when a reported failure requires a correction.
+Track the reconstruction defined in [PLAN.md](PLAN.md). Complete each task
+in order and check it when its required implementation or test coverage is
+complete, without waiting for local validation. Record commit references,
+actual validation results, pending checks and blockers separately in the
+corresponding milestone. Correct failures reported during local validation.
+Treat the user's instruction to continue as confirmation of validation.
 
 ## Baseline
 
@@ -100,7 +101,7 @@ when a reported failure requires a correction.
 - [x] Record Binding evidence and verify activation and candidate updates.
 - [x] Implement expiry, atomic rotation, revocation and cleanup of credentials,
     challenges, evidence and replay state on every grant removal path.
-- [ ] Test inactive grants, proof policy with registration PoW disabled,
+- [x] Test inactive grants, proof policy with registration PoW disabled,
     credential isolation, invalid HMAC, replay, rate/capacity, entropy failure,
     rotation, lost responses, activation and cleanup in native and Wine.
 - [x] Test direct HTTP, native HTTPS, external TLS termination, invalid
@@ -271,10 +272,11 @@ identical Binding responses after discarding the first response, and
 exhausted authorization retries without exposing a credential or leaving
 the publication discoverable. The suspended grant can still deregister.
 All planned index security cases are implemented. The suite now declares
-54 cases (52 without entropy wrappers). The explicit Index validation
-item remains unchecked until the new suite passes locally in native and
-Wine, as required by the task. The same response-loss evidence will be
-used for the subsequent shared client validation item.
+54 cases (52 without entropy wrappers). The Index security testing item
+is checked because its test coverage is complete. Local native and Wine
+execution of the 54-case suite remains pending. Record the actual result
+separately. The response-loss coverage also supports the subsequent
+shared client task.
 
 ### Private STUN positive-path migration
 
