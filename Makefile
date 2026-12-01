@@ -337,17 +337,18 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/rendezvous.h src/transport.h src/candidate.h src/session.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h src/rate.h \
 		src/entropy.h src/stream.h src/libredp2p-js.h \
-		src/test-tls.c src/test-tls.h $(NATIVE_STATIC)
+		$(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(TEST_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$@" src/test.c src/test-tls.c \
+		$(TEST_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$@" src/test.c \
 		$(NATIVE_STATIC) -pthread -ldl -lm
 
-$(TEST_CLI): src/redp2p.c src/libredp2p.h src/test-tls.c src/test-tls.h $(NATIVE_STATIC)
+$(TEST_CLI): src/redp2p.c src/test.c src/libredp2p.h $(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-DKC_REDP2P_VERSION='"$(KC_VERSION)"' $(TEST_TLS_FLAGS) -o "$@" \
-		src/redp2p.c src/test-tls.c $(NATIVE_STATIC) -pthread -ldl -lm
+		-DREDP2P_TEST_CLI_FIXTURE -DKC_REDP2P_VERSION='"$(KC_VERSION)"' \
+		$(TEST_TLS_FLAGS) -o "$@" \
+		src/redp2p.c src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
 
 test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
@@ -392,13 +393,14 @@ test-wine:
 	tmp="$$out.tmp"; \
 	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$$tmp" src/test.c src/test-tls.c "$(CURDIR)/$(WINE_STATIC)" \
+		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
 	fixture="$(BUILD_DIR)/test-wine/redp2p-cli.exe"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-DKC_REDP2P_VERSION='"$(KC_VERSION)"' $(TEST_TLS_FLAGS) -o "$$fixture" \
-		src/redp2p.c src/test-tls.c "$(CURDIR)/$(WINE_STATIC)" \
+		-DREDP2P_TEST_CLI_FIXTURE -DKC_REDP2P_VERSION='"$(KC_VERSION)"' \
+		$(TEST_TLS_FLAGS) -o "$$fixture" \
+		src/redp2p.c src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	export WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all; \
 	REDP2P_TEST_CLI="$$(winepath -w "$(CURDIR)/$$fixture")"; \

@@ -11,7 +11,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "libredp2p-js.h"
-#include "test-tls.h"
 #include "control.h"
 #include "index-client.h"
 #include "publication.h"
@@ -64,6 +63,55 @@ typedef int test_socket;
 #define close_socket close
 #define remove_dir rmdir
 #endif
+
+static const char test_ca[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBhDCCASugAwIBAgIUdAI09dCzLbvdoEMrJ3iVBLNlZpowCgYIKoZIzj0EAwIw\n"
+    "GDEWMBQGA1UEAwwNdGxzaW8gdGVzdCBDQTAeFw0yNjEwMTYyMDE2MzBaFw0zNjEw\n"
+    "MTMyMDE2MzBaMBgxFjAUBgNVBAMMDXRsc2lvIHRlc3QgQ0EwWTATBgcqhkjOPQIB\n"
+    "BggqhkjOPQMBBwNCAARTGdP+upd/n2xdVJ4xu1mzuOXXc7jkuhnjKoW1vYuQK9UW\n"
+    "WaK8VcTDl0XXjy4G31/vgkmMje37zq7pElRQjYYRo1MwUTAdBgNVHQ4EFgQUl/Pu\n"
+    "LHzP5SwKhyiLo/NKMoXhivwwHwYDVR0jBBgwFoAUl/PuLHzP5SwKhyiLo/NKMoXh\n"
+    "ivwwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBOjtAkbM2JevQx\n"
+    "wYGaJloVN1Up1MPrn2KSHs60Kt2TjgIgXIzD6xz5mT2H7r8Ey7Pg1wONq12bB2No\n"
+    "H9c5uRLOXME=\n"
+    "-----END CERTIFICATE-----\n";
+
+static atomic_int fixture_trust = 1;
+
+extern int __real_kc_tls_open(kc_tls_t **out,
+    const kc_tls_options_t *options, kc_tls_plaintext_fn plaintext,
+    kc_tls_ciphertext_fn ciphertext, void *userdata);
+
+/**
+ * Supply the isolated test root while preserving native hostname checks.
+ * @return Native TLS status.
+ */
+int __wrap_kc_tls_open(kc_tls_t **out, const kc_tls_options_t *options,
+    kc_tls_plaintext_fn plaintext, kc_tls_ciphertext_fn ciphertext,
+    void *userdata) {
+    if (options && options->role == KC_TLS_CLIENT && options->host &&
+        !options->ca && !options->ca_size && atomic_load(&fixture_trust) &&
+        (!strcmp(options->host, "localhost") ||
+        !strcmp(options->host, "127.0.0.1"))) {
+        kc_tls_options_t fixture = *options;
+        fixture.ca = test_ca;
+        fixture.ca_size = sizeof(test_ca) - 1;
+        return __real_kc_tls_open(out, &fixture, plaintext, ciphertext,
+            userdata);
+    }
+    return __real_kc_tls_open(out, options, plaintext, ciphertext, userdata);
+}
+
+#ifndef REDP2P_TEST_CLI_FIXTURE
+
+/**
+ * Select fixture or unmodified system trust for the next handshake.
+ * @return void.
+ */
+static void redp2p_test_trust(int enabled) {
+    atomic_store(&fixture_trust, enabled);
+}
 
 #ifdef REDP2P_TEST_ENTROPY_WRAP
 static _Thread_local unsigned entropy_fault;
@@ -7152,3 +7200,4 @@ int main(int argc, char **argv) {
     printf("%zu tests run, %zu failed\n", count, failed);
     return failed != 0;
 }
+#endif
