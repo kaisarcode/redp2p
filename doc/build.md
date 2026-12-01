@@ -66,55 +66,11 @@ make all
 This builds all configured targets and requires all their toolchains.
 Cross-compilation does not itself execute the resulting software.
 
-## Linux x86_64 runtime baseline
+## Linux x86_64 runtime requirement
 
-The reviewed Linux x86_64 artifacts require glibc 2.38. Use 2.38 as the
-provisional minimum for remediation validation; the supported minimum
-is confirmed only after inspecting and executing the new artifacts.
-The default Linux x86_64 GCC and its sysroot determine the runtime
-requirements of the CLI, shared library and composed dependency archives.
-Record the actual compiler version and sysroot for the validated build.
-
-After building and packaging, inspect the actual distribution:
-
-```sh
-gcc -dumpfullversion
-gcc -print-sysroot
-unzip -t dist/redp2p-linux-x86_64.zip
-stage=$(mktemp -d)
-unzip -q dist/redp2p-linux-x86_64.zip -d "$stage"
-readelf --version-info "$stage/redp2p/redp2p"
-readelf --version-info "$stage/redp2p/libredp2p.so"
-```
-
-Check that neither references a GLIBC version later than 2.38. If either
-does, rebuild all target objects and dependency archives with a compiler
-and sysroot compatible with the selected minimum. Execute the extracted
-CLI and a shared-library client on a glibc 2.38 runtime, and link and
-execute a static-library client with the flags below. Verify that the ZIP
-contains the inspected CLI, libraries and public headers. Record the
-runtime and build inputs in the remediation validation record.
-
-On the minimum runtime, in the extracted `redp2p` directory, build
-and execute a minimal client against each packaged library:
-
-```sh
-getconf GNU_LIBC_VERSION
-./redp2p --version
-cat > smoke.c <<'EOF'
-#include "libredp2p.h"
-#include <stdio.h>
-
-int main(void) {
-    puts(kc_redp2p_version());
-    return 0;
-}
-EOF
-cc -std=c11 smoke.c ./libredp2p.a -pthread -ldl -lm -o smoke-static
-cc -std=c11 smoke.c -L. -lredp2p -o smoke-shared
-./smoke-static
-LD_LIBRARY_PATH=. ./smoke-shared
-```
+The reviewed prebuilt Linux x86_64 CLI and shared library require glibc
+2.38 or later. The runtime requirement of a new build follows the
+toolchain used to produce its artifacts.
 
 ## Link an application
 

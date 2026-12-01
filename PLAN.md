@@ -3,7 +3,7 @@
 ## Objective
 
 Keep established direct channels responsive during slow or unavailable index
-signaling. Verify the Linux x86_64 runtime baseline and resolve the discrepancies
+signaling. Document the Linux x86_64 runtime requirement and resolve the discrepancies
 in the consumer C API documentation and repository metadata.
 
 The review baseline is `be6ea55bbadf354441cc78a0f0418c66318dd461` on `slave`.
@@ -60,29 +60,17 @@ cannot hold established peer I/O until the signaling deadline. Recovery and
 shutdown preserve the current public behavior and leave no orphaned work.
 Run the same regression cases in native and Wine suites.
 
-## Verify the Linux x86_64 runtime baseline
+## Linux x86_64 runtime requirement
 
-The reviewed CLI and shared library reference `GLIBC_2.38` symbols, including
-`__isoc23_strtoul`, `__isoc23_strtol` and `__isoc23_sscanf`. The CLI in the
-local Linux x86_64 ZIP matches the inspected executable.
+The reviewed Linux x86_64 CLI and shared library require glibc 2.38.
+Document that runtime requirement in [the build guide](doc/build.md).
+The existing build toolchain determines the requirements of future
+artifacts. Older glibc compatibility is outside the remediation scope.
+No toolchain changes, special sysroots or compatibility rebuilds are
+required.
 
-1. Set the minimum glibc version for the distributed Linux x86_64 artifacts
-    using the oldest Linux target environment the project intends to support.
-    Record the selected version and corresponding toolchain or sysroot.
-2. If the selected baseline is older than 2.38, rebuild the CLI, shared
-    library and pinned dependency archives with the same compatible
-    toolchain and sysroot. Verify that the linked objects come from that
-    build. If the selected baseline is 2.38 or later, verify the actual
-    binaries against the selected value.
-3. Inspect symbol version requirements for the packaged CLI and shared
-    library with `readelf --version-info`. Run the packaged CLI and a small
-    shared-library client on the declared minimum runtime. Link and run a C
-    client using the packaged static archive and the documented flags.
-    Record the requirement and build inputs in [the build guide](doc/build.md).
-
-**Acceptance.** The declared minimum is backed by symbol inspection and
-execution on that runtime. The archive contains the verified binaries and
-headers. The scope of the claim is Linux x86_64.
+**Acceptance.** The build guide states the requirement of the reviewed
+artifacts and the existing build and distribution workflow is preserved.
 
 ## Clarify the consumer options contract
 

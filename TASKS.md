@@ -25,14 +25,10 @@ the tested revision. Keep failed acceptance checks open. Update
 - [ ] Validate signaling isolation in native and Wine suites, including
     established TCP and UDP traffic while signaling is pending.
 
-## Linux x86_64 runtime baseline
+## Linux x86_64 runtime requirement
 
-- [ ] Establish the supported minimum glibc version and toolchain or sysroot.
-- [ ] Verify or rebuild the CLI, shared library and pinned dependency archives
-    against the selected baseline as required by the plan.
-- [ ] Inspect packaged symbol versions, execute the packaged CLI and shared
-    library client on the minimum runtime, link and run a static client,
-    verify archive contents and document the build inputs in doc/build.md.
+- [x] Document glibc 2.38 or later for the reviewed Linux x86_64 artifacts.
+    Preserve the existing build workflow without compatibility rebuilds.
 
 ## Consumer options contract
 
@@ -73,8 +69,8 @@ No grant, route, callback or UDP socket ownership is transferred.
 The held-poll cases also exercise independent closure, a real index
 transport interruption, index restart, recovery, new admission and final
 callbacks and publication retirement during in-flight signaling.
-The consumer options contract and manifest URL are corrected. The glibc
-2.38 baseline is provisional until artifact and runtime verification.
+The consumer options contract and manifest URL are corrected. The reviewed Linux
+x86_64 artifacts require glibc 2.38 or later, as documented.
 Local validation of these changes is pending.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration

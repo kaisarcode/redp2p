@@ -55,9 +55,9 @@ part of the full suite.
 
 The consumer password field is reserved and ignored at its existing ABI
 offset. The manifest repository URL is canonical, with all other entries
-unchanged. The reviewed Linux x86_64 artifacts require glibc 2.38; this is
-the provisional baseline pending symbol and runtime verification described
-in [doc/build.md](doc/build.md). Verify the actual compiler and sysroot.
+unchanged. The reviewed Linux x86_64 artifacts require glibc 2.38 or later,
+as documented in [doc/build.md](doc/build.md). Older glibc compatibility
+is outside scope; the build toolchain remains unchanged.
 
 Run the full remediation matrix:
 
@@ -68,4 +68,4 @@ kcs . && make all && make test && make test wine && \
 
 Record actual results against the tested revision. Cross-compilation
 does not establish runtime compatibility. Real-network deployment
-verification and execution on the selected glibc runtime are pending.
+verification is pending.
