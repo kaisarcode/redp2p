@@ -7,8 +7,8 @@
 - Reviewed source revision: `be6ea55bbadf354441cc78a0f0418c66318dd461`.
 - Planning revision: `9e02e1ee2fb2b50ec1f9c87bf3013a52898270a2`.
 - Manifest version: `0.1.0`.
-- State: remediation plan and tracking documents established. No remediation
-    implementation has started.
+- State: held-poll TCP and UDP regression cases implemented in src/test.c.
+    Runtime source remains unchanged. Baseline validation is pending.
 
 Confirm the current branch head before making changes. The current tracking
 documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md). Update TASKS.md and
@@ -38,23 +38,25 @@ libstun v1.0.1 and libtls v1.0.2.
 
 ## Next increment
 
-Start with the first unchecked task in TASKS.md. Inspect src/runtime.c,
-src/publication.c, src/connection.c, src/index-client.c and src/test.c.
-Implement the local HTTPS delayed-response regression before changing runtime
-ownership. Establish two channels, hold an ordinary signaling response,
-verify bidirectional TCP and separate UDP traffic using bounded deadlines,
-and demonstrate the baseline failure after the fixture confirms the held
-response.
+Run the two new public held-poll regression cases against the unchanged
+runtime. Both must establish two channels and verify initial echoes before
+arming the HTTPS terminator. The fixture forwards the real authenticated
+poll to the backend, retains the successful response and signals the test.
+The test then requires both distinct echoes within 2000 ms while the
+response remains held. The fixture has a bounded 4500 ms watchdog and is
+released before role cleanup. UDP capture checks exact datagram lengths.
 
-Keep the regression isolated and deterministic. Record the implementation
-revision and actual native and Wine results before proceeding with the
-signaling isolation implementation.
+Expected baseline failure: exchange on both channels while poll is held
+(state=2, bytes=3/3). A failure in an earlier phase or a fixture expiry is
+not evidence of the reported regression. Run native and Wine and record
+the actual result. Then trace src/runtime.c, src/publication.c,
+src/connection.c and src/index-client.c for the signaling isolation design.
 
 ## Validation
 
 The earlier review passed KCS and checked ZIP integrity. Loopback
 restrictions and Wine startup prevented integration validation. No new
-runtime checks have been executed for this checkpoint.
+runtime checks have been executed for this checkpoint. KCS is pending.
 
 The final remediation matrix is:
 

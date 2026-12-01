@@ -5879,6 +5879,183 @@ static int public_tcp_case(void) {
     return public_channels_check(KC_REDP2P_TCP);
 }
 
+#define HOLD_WAIT_MS 4000u
+#define HOLD_REPLY_MS 4500u
+#define HOLD_IO_MS 2000u
+
+enum {
+    HOLD_IDLE,
+    HOLD_ARMED,
+    HOLD_PENDING,
+    HOLD_RELEASED,
+    HOLD_EXPIRED
+};
+
+typedef struct {
+    endpoint backend;
+    atomic_int state;
+} hold_fixture;
+
+/**
+ * Forward a real poll and retain its response until the test releases it.
+ * @return Backend status.
+ */
+static int hold_forward(void *context, const char *source, int verified,
+    const redp2p_message *msg, uint8_t *reply, size_t cap, size_t *size) {
+    hold_fixture *fixture = context;
+    int rc = forward_request(&fixture->backend, source, verified,
+        msg, reply, cap, size);
+    int armed = HOLD_ARMED;
+    if (!rc && msg->operation == REDP2P_OP_PUNCH_POLL &&
+        msg->flags == REDP2P_FLAG_CONTROL &&
+        atomic_compare_exchange_strong(&fixture->state, &armed,
+            HOLD_PENDING)) {
+        uint64_t deadline = fixture_now() + HOLD_REPLY_MS;
+        while (atomic_load(&fixture->state) == HOLD_PENDING &&
+            fixture_now() < deadline) pause_ms(5);
+        int pending = HOLD_PENDING;
+        atomic_compare_exchange_strong(&fixture->state, &pending,
+            HOLD_EXPIRED);
+    }
+    return rc;
+}
+
+/**
+ * Record exact UDP datagrams using the public consumer capture.
+ * @return void.
+ */
+static void hold_udp_receive(kc_redp2p_consumer_t *consumer,
+    const void *data, size_t size, void *context) {
+    public_consumer_result *result = context;
+    if (size != 3) {
+        atomic_store(&result->failed, 1);
+        return;
+    }
+    public_receive(consumer, data, size, context);
+}
+
+/**
+ * Wait for both exact echoes while the signaling response remains held.
+ * @return Nonzero on success.
+ */
+static int hold_echoes(hold_fixture *fixture, public_consumer_result *a,
+    public_consumer_result *b) {
+    uint64_t deadline = fixture_now() + HOLD_IO_MS;
+    while (fixture_now() < deadline &&
+        atomic_load(&fixture->state) == HOLD_PENDING) {
+        if (atomic_load(&a->failed) || atomic_load(&b->failed) ||
+            atomic_load(&a->disconnected) || atomic_load(&b->disconnected))
+            return 0;
+        unsigned na = atomic_load(&a->size), nb = atomic_load(&b->size);
+        if (na > 6 || nb > 6) return 0;
+        if (na == 6 && nb == 6)
+            return !memcmp(a->bytes, "onered", 6) &&
+                !memcmp(b->bytes, "twosky", 6) &&
+                atomic_load(&fixture->state) == HOLD_PENDING;
+        pause_ms(5);
+    }
+    return 0;
+}
+
+/**
+ * Verify established public channels remain responsive during a held poll.
+ * @return Nonzero on success.
+ */
+static int public_hold_check(int mode) {
+    const char *trusted[] = {"127.0.0.1"};
+    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    hold_fixture fixture = {0};
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_consumer_t *one = NULL, *two = NULL;
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    public_publisher_result publisher = {0};
+    public_consumer_result a = {0}, b = {0};
+    char address[64];
+    uint16_t port;
+    int ok = 0;
+    const char *phase = "HTTPS terminator setup";
+    atomic_init(&fixture.state, HOLD_IDLE);
+    opt.public_url = "https://localhost";
+    opt.trusted_proxies = trusted;
+    opt.trusted_proxy_count = 1;
+    proxy.tls = &identity;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &fixture.backend.port) ||
+        redp2p_listener_open(&terminator, &port, &proxy, hold_forward,
+            &fixture)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    p.index = c.index = address;
+    p.id = c.id = "HeldPoll";
+    p.protocol = c.protocol = mode;
+    p.max_clients = 2;
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.disconnect = public_disconnect;
+    p.error = public_pub_error;
+    p.userdata = &publisher;
+    c.receive = mode == KC_REDP2P_UDP ? hold_udp_receive : public_receive;
+    c.disconnect = public_consumer_disconnect;
+    c.error = public_con_error;
+    c.userdata = &a;
+    phase = "establish two channels";
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
+        !use_store("consumer") || kc_redp2p_consumer_open(&one, &c))
+        goto done;
+    c.userdata = &b;
+    if (kc_redp2p_consumer_open(&two, &c) ||
+        !public_count(&publisher.connected, 2)) goto done;
+    phase = "verify traffic before holding poll";
+    if (kc_redp2p_consumer_send(one, "one", 3) ||
+        kc_redp2p_consumer_send(two, "two", 3) ||
+        !public_bytes(&a, "one") || !public_bytes(&b, "two") ||
+        atomic_load(&publisher.failed)) goto done;
+    phase = "wait for held poll response";
+    atomic_store(&fixture.state, HOLD_ARMED);
+    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
+    while (atomic_load(&fixture.state) == HOLD_ARMED &&
+        fixture_now() < deadline) pause_ms(5);
+    if (atomic_load(&fixture.state) != HOLD_PENDING) goto done;
+    phase = "exchange on both channels while poll is held";
+    if (kc_redp2p_consumer_send(one, "red", 3) ||
+        kc_redp2p_consumer_send(two, "sky", 3) ||
+        !hold_echoes(&fixture, &a, &b)) goto done;
+    ok = !atomic_load(&publisher.failed) &&
+        atomic_load(&publisher.connected) == 2 &&
+        !atomic_load(&publisher.disconnected) &&
+        atomic_load(&fixture.state) == HOLD_PENDING;
+done:
+    if (!ok)
+        fprintf(stderr, "held poll failure: %s (state=%d, bytes=%u/%u)\n",
+            phase, atomic_load(&fixture.state), atomic_load(&a.size),
+            atomic_load(&b.size));
+    atomic_store(&fixture.state, HOLD_RELEASED);
+    kc_redp2p_consumer_close(two);
+    kc_redp2p_consumer_close(one);
+    kc_redp2p_publisher_close(pub);
+    redp2p_listener_close(terminator);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Verify both TCP channels deliver ordered echoes during a held poll.
+ * @return Nonzero on success.
+ */
+static int public_hold_tcp_case(void) {
+    return public_hold_check(KC_REDP2P_TCP);
+}
+
+/**
+ * Verify both UDP channels deliver exact datagrams during a held poll.
+ * @return Nonzero on success.
+ */
+static int public_hold_udp_case(void) {
+    return public_hold_check(KC_REDP2P_UDP);
+}
+
 typedef struct {
     public_publisher_result result;
     kc_redp2p_publisher_t *publisher;
@@ -7207,6 +7384,8 @@ int main(int argc, char **argv) {
         {"CLI: independent UDP processes with external HTTPS", process_udp_case},
         {"JavaScript adapter: TCP channel, EOF and opaque identity", script_tcp_case},
         {"JavaScript adapter: UDP channel and independent close", script_udp_case},
+        {"public: established TCP channels during held index poll", public_hold_tcp_case},
+        {"public: established UDP channels during held index poll", public_hold_udp_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
