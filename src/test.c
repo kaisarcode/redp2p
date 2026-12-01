@@ -1831,7 +1831,8 @@ static int index_client_case(int proxied) {
     size_t length, count;
     const uint8_t post[] = {1, 17, 18, 19};
     const uint8_t take = 2, cancel = 3;
-    int ok = 0;
+    int ok = 0, status = 0;
+    const char *phase = "index setup";
     opt.password = "client-pass";
     opt.pow_effort = 2;
     if (proxied) {
@@ -1842,78 +1843,110 @@ static int index_client_case(int proxied) {
     } else opt.tls = &identity;
     if (!reply || !use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &backend.port)) goto done;
+    phase = "HTTPS terminator setup";
     port = backend.port;
     if (proxied && redp2p_listener_open(&terminator, &port, &proxy,
         forward_request, &backend)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, 5000) ||
-        !use_store("client") || kc_pact_init(&trust) ||
-        fixture_socket(&dp, &reg) ||
-        redp2p_index_enroll(&target, trust, &reg, "", "wrong", &pub)
-            != KC_REDP2P_EAUTH ||
-        redp2p_index_enroll(&target, trust, &reg, "", "client-pass", &pub) ||
-        redp2p_index_request(&target, REDP2P_OP_LIST, 0, 10, NULL, 0, reply) ||
-        reply->status != REDP2P_WIRE_OK || reply->size ||
-        fixture_map(&target, &pub, &dp, &reg) ||
-        redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT, "",
-            NULL, 0, &body, &length) || length != 4 ||
+    phase = "client setup";
+    if ((status = redp2p_index_target_init(&target, address, 5000)) ||
+        !use_store("client") || (status = kc_pact_init(&trust)) ||
+        (status = fixture_socket(&dp, &reg))) goto done;
+    phase = "reject incorrect index password";
+    status = redp2p_index_enroll(&target, trust, &reg, "", "wrong", &pub);
+    if (status != KC_REDP2P_EAUTH) goto done;
+    phase = "publisher enrollment";
+    if ((status = redp2p_index_enroll(&target, trust, &reg, "",
+        "client-pass", &pub))) goto done;
+    phase = "list inactive publication";
+    if ((status = redp2p_index_request(&target, REDP2P_OP_LIST, 0, 10,
+        NULL, 0, reply)) || reply->status != REDP2P_WIRE_OK || reply->size)
+        goto done;
+    phase = "publisher mapping";
+    if ((status = fixture_map(&target, &pub, &dp, &reg))) goto done;
+    phase = "publisher heartbeat";
+    if ((status = redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT,
+        "", NULL, 0, &body, &length)) || length != 4 ||
         memcmp(body, (const uint8_t[]){0, 1, 212, 192}, 4)) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 11, &id, 1, reply) ||
+    phase = "publication lookup";
+    if ((status = redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 11,
+        &id, 1, reply)) ||
         reply->status != REDP2P_WIRE_OK ||
         redp2p_payload_decode(&field, 1, reply->body, reply->size, &count) ||
         count != 1 || field.id != 1 ||
         redp2p_registration_decode(&found, field.value, field.size) ||
-        strcmp(found.id, reg.id) || found.mode != reg.mode ||
-        redp2p_index_enroll(&target, trust, &reg, connection, NULL, &con) ||
-        fixture_map(&target, &con, &dc, &reg)) goto done;
+        strcmp(found.id, reg.id) || found.mode != reg.mode) goto done;
+    phase = "consumer enrollment";
+    if ((status = redp2p_index_enroll(&target, trust, &reg, connection,
+        NULL, &con))) goto done;
+    phase = "consumer mapping";
+    if ((status = fixture_map(&target, &con, &dc, &reg))) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &pub, REDP2P_OP_PUNCH_POLL, "",
-        NULL, 0, &body, &length) ||
+    phase = "punch poll";
+    if ((status = redp2p_index_command(&target, &pub, REDP2P_OP_PUNCH_POLL,
+        "", NULL, 0, &body, &length)) ||
         redp2p_payload_decode(&field, 1, body, length, &count) ||
         count != 1 || field.size != strlen(connection) ||
         memcmp(field.value, connection, field.size)) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, connection,
-        post, sizeof(post), &body, &length) || length) goto done;
+    phase = "post signaling";
+    if ((status = redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING,
+        connection, post, sizeof(post), &body, &length)) || length) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, connection,
-        &take, 1, &body, &length) || length != sizeof(post) - 1 ||
+    phase = "take signaling";
+    if ((status = redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING,
+        connection, &take, 1, &body, &length)) || length != sizeof(post) - 1 ||
         memcmp(body, post + 1, length)) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, connection,
-        &take, 1, &body, &length) != KC_REDP2P_NOT_FOUND || length) goto done;
+    phase = "empty signaling queue";
+    status = redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING,
+        connection, &take, 1, &body, &length);
+    if (status != KC_REDP2P_NOT_FOUND || length) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, connection,
-        &cancel, 1, &body, &length) || length) goto done;
+    phase = "cancel signaling";
+    if ((status = redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING,
+        connection, &cancel, 1, &body, &length)) || length) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_index_command(&target, &pub, REDP2P_OP_DEREGISTER, "",
-        NULL, 0, &body, &length) || length ||
-        redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 12, &id, 1, reply) ||
-        reply->status != REDP2P_WIRE_NOT_FOUND) goto done;
+    phase = "deregister publication";
+    if ((status = redp2p_index_command(&target, &pub, REDP2P_OP_DEREGISTER,
+        "", NULL, 0, &body, &length)) || length) goto done;
+    phase = "lookup deregistered publication";
+    if ((status = redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 12,
+        &id, 1, reply)) || reply->status != REDP2P_WIRE_NOT_FOUND) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, 5000) ||
-        redp2p_index_request(&target, REDP2P_OP_LIST, 0, 13, NULL, 0, reply)
-            != KC_REDP2P_EVERIFY) goto done;
+    phase = "reject mismatched TLS hostname";
+    if ((status = redp2p_index_target_init(&target, address, 5000))) goto done;
+    status = redp2p_index_request(&target, REDP2P_OP_LIST, 0, 13, NULL, 0,
+        reply);
+    if (status != KC_REDP2P_EVERIFY) goto done;
     snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, 5000)) goto done;
+    phase = "reject untrusted TLS certificate";
+    if ((status = redp2p_index_target_init(&target, address, 5000))) goto done;
     redp2p_test_trust(0);
-    int untrusted = redp2p_index_request(&target, REDP2P_OP_LIST,
+    status = redp2p_index_request(&target, REDP2P_OP_LIST,
         0, 14, NULL, 0, reply);
     redp2p_test_trust(1);
-    if (untrusted != KC_REDP2P_EVERIFY) goto done;
+    if (status != KC_REDP2P_EVERIFY) goto done;
     ok = 1;
 done:
     kc_pact_free(body);
-    if (redp2p_index_grant_close(&pub)) ok = 0;
-    if (redp2p_index_grant_close(&con)) ok = 0;
+    if (!ok) fprintf(stderr, "HTTPS client failure (%s): %s (status %d)\n",
+        proxied ? "proxy" : "native", phase, status);
+    int pub_close = redp2p_index_grant_close(&pub);
+    int con_close = redp2p_index_grant_close(&con);
+    if (pub_close || con_close) {
+        fprintf(stderr, "HTTPS client grant cleanup failure: %d, %d\n",
+            pub_close, con_close);
+        ok = 0;
+    }
     redp2p_direct_close(dp);
     redp2p_direct_close(dc);
     kc_pact_close(trust);
