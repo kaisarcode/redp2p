@@ -1001,3 +1001,17 @@ and connection identifier. Established routes are not migrated by this
 operation. The readiness query allows the owning runtime to gate
 application callbacks; the application itself decides which protected
 messages constitute proof of admission and when to send sensitive data.
+
+## Reliable stream composition
+
+Each established TCP connection is paired with one private stream using
+librstrm's public API. The stream worker copies emitted datagrams and
+ordered receive, EOF and drain events into a bounded queue. The owning
+runtime services that queue and sends each output datagram as one protected
+payload on the matching connection. Only authenticated incoming payloads
+for that connection are passed to librstrm input. Output saturation may
+lose datagrams, which reliability recovers; receive-event overflow is
+terminal rather than silently losing ordered bytes. Worker errors are
+latched for the owner. Shutdown preserves the reverse direction and uses
+the library's shutdown-complete query. Close the stream before releasing
+its borrowed connection. UDP connections do not instantiate a stream.

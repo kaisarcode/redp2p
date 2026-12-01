@@ -183,7 +183,7 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## 6. Transport and public runtimes
 
-- [ ] Compose librstrm per TCP connection using its public callbacks and API.
+- [x] Compose librstrm per TCP connection using its public callbacks and API.
 - [ ] Handle backpressure, ordered byte delivery, EOF and directional shutdown
     through libnetl's public options, callbacks and peer operations.
 - [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
@@ -233,6 +233,22 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Reliable stream composition
+
+Added the private stream component using the pinned librstrm 1.0.1 public
+API. Each established TCP connection owns one reliable stream and feeds
+its authenticated payload datagrams into that stream. The worker copies
+outgoing datagrams and ordered receive, EOF and drain events into a bounded
+queue; only the serialized connection owner protects and sends datagrams
+or delivers notifications. Temporary output saturation is datagram loss,
+which librstrm retransmits. Ordered receive overflow and worker failures
+are terminal. Shutdown and shutdown-complete use librstrm directly; close
+joins the worker before releasing the queue and borrowed connection.
+The TCP controller integration case exercises ordered bytes and reverse
+traffic after directional EOF over actual private-STUN-established sockets.
+Public handles, configurable queue limits and libnetl TCP integration
+remain subsequent tasks. The 59-case suite awaits local validation.
 
 ### Application-owned admission
 

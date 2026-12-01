@@ -23,8 +23,9 @@ authenticated route revalidation is complete. Existing private channel
 exposure satisfies the application-independent trust contract. Stage 5
 security and isolation coverage is complete using the validated suite.
 Application-owned admission before sensitive data transmission is verified.
-Stage 5 is complete. Continue with Stage 6, beginning with librstrm
-composition per TCP connection.
+Stage 5 is complete. Stage 6 reliable stream composition is implemented;
+local validation of 59 cases is pending. Continue with libnetl lifecycle
+and backpressure integration.
 
 ## Repository and scope
 
@@ -32,7 +33,7 @@ composition per TCP connection.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [8e26dd39](https://gitlab.com/kaisarcode/redp2p/-/commit/8e26dd39a33f2ef09be066bc8272e2918560c7a3).
-- Current source: `slave`, private index direct connectivity integration.
+- Current source: `slave`, private TCP reliable stream composition.
     User confirmed local validation at `8e26dd39` (58-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 6 in TASKS.md, one task per increment. Check each
@@ -178,7 +179,7 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | Pending. |
+| 6. Transport and public runtimes | Reliable stream composition complete; local validation pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
 
@@ -344,7 +345,8 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 58 named cases in Linux and Wine (56 without entropy wrappers).
+declares 59 named cases in Linux and Wine (57 without entropy wrappers).
+Local validation of the stream increment is pending.
 The user confirmed local validation of 58 cases at `8e26dd39` by
 requesting continuation. Separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.

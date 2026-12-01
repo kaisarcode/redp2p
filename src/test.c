@@ -23,6 +23,7 @@
 #include "record.h"
 #include "route.h"
 #include "connection.h"
+#include "stream.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -3132,11 +3133,94 @@ static uint64_t connection_now(void) {
 #endif
 }
 
+typedef struct {
+    redp2p_stream *stream;
+    const char *id;
+    size_t size;
+    uint8_t bytes[32];
+    int failure;
+    int eof;
+} stream_result;
+
+/**
+ * Forward one protected payload to its owning reliable stream.
+ * @return void.
+ */
+static void stream_input(const char *id, uint8_t kind, const void *data,
+    size_t size, void *context) {
+    stream_result *result = context;
+    if (strcmp(id, result->id) || kind != REDP2P_RECORD_PAYLOAD ||
+        redp2p_stream_input(result->stream, data, size))
+        result->failure = 1;
+}
+
+/**
+ * Collect ordered bytes and the following EOF on the runtime owner.
+ * @return void.
+ */
+static void stream_receive(unsigned event, const void *data, size_t size,
+    void *context) {
+    stream_result *result = context;
+    if (event == REDP2P_STREAM_DATA) {
+        if (result->eof || size > sizeof(result->bytes) - result->size)
+            result->failure = 1;
+        else {
+            memcpy(result->bytes + result->size, data, size);
+            result->size += size;
+        }
+    } else if (event == REDP2P_STREAM_EOF) ++result->eof;
+}
+
+/**
+ * Exercise reliable bytes and directional EOF on authenticated TCP paths.
+ * @return Nonzero on success.
+ */
+static int stream_check(redp2p_connection *p, redp2p_connection *c) {
+    stream_result a = {0}, b = {0};
+    a.id = p->id;
+    b.id = c->id;
+    int ok = 0, replied = 0;
+    if (redp2p_stream_open(&a.stream, p) ||
+        redp2p_stream_open(&b.stream, c) ||
+        redp2p_stream_send(b.stream, "one", 3) ||
+        redp2p_stream_send(b.stream, "two", 3) ||
+        redp2p_stream_shutdown(b.stream) ||
+        redp2p_stream_send(b.stream, "x", 1) != KC_REDP2P_ECLOSED)
+        goto done;
+    for (unsigned i = 0; i < 400; ++i) {
+        uint64_t now = connection_now();
+        if (redp2p_sessions_service(p->sessions, now, stream_input, &a) ||
+            redp2p_sessions_service(c->sessions, now, stream_input, &b) ||
+            redp2p_stream_service(a.stream, stream_receive, &a) ||
+            redp2p_stream_service(b.stream, stream_receive, &b) ||
+            a.failure || b.failure) goto done;
+        if (a.eof && !replied) {
+            if (a.eof != 1 || a.size != 6 ||
+                memcmp(a.bytes, "onetwo", 6) ||
+                redp2p_stream_send(a.stream, "reply", 5) ||
+                redp2p_stream_shutdown(a.stream)) goto done;
+            replied = 1;
+        }
+        if (replied && b.eof &&
+            redp2p_stream_shutdown_complete(a.stream) &&
+            redp2p_stream_shutdown_complete(b.stream)) {
+            ok = b.eof == 1 && b.size == 5 &&
+                !memcmp(b.bytes, "reply", 5);
+            break;
+        }
+        pause_ms(10);
+    }
+done:
+    redp2p_stream_close(a.stream);
+    redp2p_stream_close(b.stream);
+    return ok;
+}
+
 /**
  * Exercise complete rendezvous and path establishment on actual sockets.
  * @return Nonzero on success.
  */
-static int connection_check(int scenario) {
+static int connection_check(int scenario, int mode) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
@@ -3146,7 +3230,7 @@ static int connection_check(int scenario) {
     redp2p_publication pub = {0};
     redp2p_connection p = {0}, c = {0}, duplicate = {0};
     redp2p_index_target target;
-    redp2p_registration rp = {"Controller", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration rp = {"Controller", mode, 1, 0, {{0}}};
     redp2p_registration rc = rp;
     redp2p_pending_batch batch;
     redp2p_udp_endpoint host, pe, ce;
@@ -3177,7 +3261,7 @@ static int connection_check(int scenario) {
     rp = pub.registration;
     rc.mode = 0;
     if (redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc) ||
-        c.local.mode != KC_REDP2P_UDP || redp2p_connection_ready(&c))
+        c.local.mode != mode || redp2p_connection_ready(&c))
         goto done;
     rc = c.local;
     if (redp2p_connection_update(&c, &rc) ||
@@ -3276,8 +3360,12 @@ static int connection_check(int scenario) {
         redp2p_direct_mapping(dc, &ce) != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_endpoint(ps, p.id, connection_now(), &pe) ||
         redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
-        pe.port != rc.port || ce.port != rp.port ||
-        redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, "proof", 5))
+        pe.port != rc.port || ce.port != rp.port) goto done;
+    if (mode == KC_REDP2P_TCP) {
+        ok = stream_check(&p, &c);
+        goto done;
+    }
+    if (redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, "proof", 5))
         goto done;
     for (unsigned i = 0; i < 200 && !received.count; ++i) {
         if (redp2p_sessions_service(ps, connection_now(),
@@ -3323,7 +3411,7 @@ done:
  * @return Nonzero on success.
  */
 static int connection_case(void) {
-    return connection_check(0);
+    return connection_check(0, KC_REDP2P_UDP);
 }
 
 /**
@@ -3331,7 +3419,7 @@ static int connection_case(void) {
  * @return Nonzero on success.
  */
 static int connection_timeout_case(void) {
-    return connection_check(1);
+    return connection_check(1, KC_REDP2P_UDP);
 }
 
 /**
@@ -3339,7 +3427,7 @@ static int connection_timeout_case(void) {
  * @return Nonzero on success.
  */
 static int connection_refresh_case(void) {
-    return connection_check(2);
+    return connection_check(2, KC_REDP2P_UDP);
 }
 
 /**
@@ -3347,7 +3435,15 @@ static int connection_refresh_case(void) {
  * @return Nonzero on success.
  */
 static int connection_mapping_case(void) {
-    return connection_check(3);
+    return connection_check(3, KC_REDP2P_UDP);
+}
+
+/**
+ * Verify reliable stream composition over the actual authenticated route.
+ * @return Nonzero on success.
+ */
+static int connection_stream_case(void) {
+    return connection_check(0, KC_REDP2P_TCP);
 }
 
 #ifdef REDP2P_TEST_ENTROPY_WRAP
@@ -5171,6 +5267,7 @@ int main(void) {
         {"connection: expiry revokes owned credentials", connection_timeout_case},
         {"connection: obsolete candidate cancellation", connection_refresh_case},
         {"connection: revoked pending consumer mapping", connection_mapping_case},
+        {"TCP: reliable stream on authenticated connection", connection_stream_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

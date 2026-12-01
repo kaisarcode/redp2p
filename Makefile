@@ -332,7 +332,7 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/registration.h src/index-client.h src/publication.h \
 		src/rendezvous.h src/transport.h src/candidate.h src/session.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h src/rate.h \
-		src/entropy.h \
+		src/entropy.h src/stream.h \
 		$(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
