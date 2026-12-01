@@ -6772,7 +6772,8 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
     } else {
         if (!use_store(publishing ? "publisher" : "consumer"))
             return KC_REDP2P_EAUTH;
-        snprintf(address, sizeof(address), "127.0.0.1:%u", index_port);
+        snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+            index_port);
         tls.host = "localhost";
         tls.ca = test_ca;
         tls.ca_size = sizeof(test_ca) - 1;

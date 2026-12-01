@@ -207,7 +207,17 @@ async function direct(redp2p, protocol) {
         const id = protocol === "tcp" ? "ScriptTcp" : "ScriptUdp";
         const publisher = await redp2p.publish({
             index: authority, id, protocol, maxQueuedBytes: 32,
+
+            /**
+             * Record a publisher runtime error.
+             * @return void.
+             */
             onError(error) { errors.push(error); },
+
+            /**
+             * Retain the client and echo its received data.
+             * @return void.
+             */
             onConnect(client) {
                 clients.push(client);
                 client.onReceive(data => client.send(data));
@@ -219,15 +229,45 @@ async function direct(redp2p, protocol) {
         assert.deepEqual(await index.list(), [id]);
         const one = await redp2p.consume({
             index: authority, id, maxQueuedBytes: 32,
+
+            /**
+             * Accumulate bytes received by the first consumer.
+             * @return void.
+             */
             onReceive(data) { first.push(...data); },
+
+            /**
+             * Record directional end of stream.
+             * @return void.
+             */
             onRemoteEof() { firstEof = true; },
+
+            /**
+             * Record the first consumer's final notification.
+             * @return void.
+             */
             onDisconnect() { firstClosed = true; },
+
+            /**
+             * Record a first consumer runtime error.
+             * @return void.
+             */
             onError(error) { errors.push(error); }
         });
         roles.push(one);
         const two = await redp2p.consume({
             index: authority, id, protocol,
+
+            /**
+             * Accumulate bytes received by the second consumer.
+             * @return void.
+             */
             onReceive(data) { second.push(...data); },
+
+            /**
+             * Record a second consumer runtime error.
+             * @return void.
+             */
             onError(error) { errors.push(error); }
         });
         roles.push(two);
