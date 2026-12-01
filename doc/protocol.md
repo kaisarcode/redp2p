@@ -642,3 +642,23 @@ the peer credential. Closing the enrollment revokes that credential.
 The record codec does not itself authenticate the source address, generate
 path challenge tokens, or authorize application traffic. The runtime must
 apply those checks before delivering any payload or transport control.
+
+## Authenticated direct path
+
+The route verifier borrows a ready peer credential and the same bound
+UDP socket used for provisional probes. Its owner selects an advertised
+or observed candidate and queues a protected challenge with a fresh
+16-byte token from the operating system. Keep at most sixteen outstanding
+checks, one per canonical destination. Each expires after one second or
+the original pending deadline, whichever is sooner. Failure to obtain
+entropy aborts the operation without sending a token.
+
+A protected challenge is answered at its observed source, but does not
+select that source as the route. Only a protected response matching a
+live challenge and its exact numeric address and port selects the path.
+Reject payload and close before verification, and reject records from
+other sources once a path is selected. Rejected source or path semantics
+do not advance the inbound replay window. An established route remains
+valid after the pending deadline; route teardown does not reset peer
+sequence state. The runtime owns candidate scheduling, dispatch,
+credential revocation and application-level admission.

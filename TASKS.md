@@ -133,12 +133,13 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## 5. Secure channels
 
-- [ ] Implement implicit invite, join and confirm through authorized signaling.
-- [ ] Bind enrollment and confirmation to the intended connection.
-- [ ] Enforce invitation expiry, single use and cleanup of abandoned state.
-- [ ] Implement authenticated peer record framing and session/direction binding.
-- [ ] Implement replay rejection, bounded framing and secure entropy failure.
-- [ ] Protect payload and transport-control records.
+- [x] Implement implicit invite, join and confirm through authorized signaling.
+- [x] Bind enrollment and confirmation to the intended connection.
+- [x] Enforce invitation expiry, single use and cleanup of abandoned state.
+- [x] Implement authenticated peer record framing and session/direction binding.
+- [x] Implement replay rejection and bounded peer record framing.
+- [ ] Verify secure path challenge generation and entropy failure behavior.
+- [x] Protect payload and transport-control records.
 - [ ] Integrate rendezvous with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
 - [ ] Expose established channels without application-specific trust policy.
@@ -689,3 +690,29 @@ empty payload, size bounds and sequence exhaustion. The suite declares 38
 cases. The preceding 37-case checkpoint has not been explicitly validated
 by the user; all new acceptance items remain open until local validation.
 Source-bound authenticated route checks and their entropy policy follow.
+
+### Authenticated direct route checks
+
+The user confirmed the preceding enrollment and record checkpoint at
+`84b70cf` and requested continuing. The 38-case checkpoint is accepted
+on user confirmation; no separate output was supplied.
+
+Added route.c/.h as a private per-peer path verifier over a borrowed
+UDP transport and the already enrolled credential. Queue a fresh
+128-bit OS-random challenge for an explicit candidate. Limit outstanding
+checks to sixteen, retain one live challenge per endpoint, and expire
+each after one second or the original enrollment deadline, whichever
+comes first. A response establishes a route only when its protected
+token and canonical numeric source match that live check. A challenge
+alone never selects a route. Reject payload and close until the selected
+endpoint is verified, and reject records from other endpoints afterward.
+Discard replay mutations when source or path semantics reject a record.
+No weak entropy fallback; no public API changes.
+
+Added an artifact case with two actual UDP sockets and enrolled peers,
+pre-route payload rejection, wrong-source response, expiry, fresh
+challenge, mutual verification and wrong-source/replayed payload.
+The suite declares 39 cases. KCS, build and tests remain pending for
+this increment. The next increment composes the verifier with pending
+session dispatch and candidate scheduling; public role admission and
+runtime integration remain open.

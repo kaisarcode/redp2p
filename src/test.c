@@ -19,6 +19,7 @@
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
+#include "route.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -2115,6 +2116,138 @@ done:
     return ok;
 }
 
+typedef struct {
+    redp2p_udp_endpoint source;
+    size_t size;
+    uint8_t wire[2048];
+} route_packet;
+
+/**
+ * Capture a complete protected datagram on the test's owning runtime.
+ * @return void.
+ */
+static void capture_route(const redp2p_udp_endpoint *source,
+    const void *wire, size_t size, void *context) {
+    route_packet *packet = context;
+    if (size <= sizeof(packet->wire) && !packet->size) {
+        packet->source = *source;
+        packet->size = size;
+        memcpy(packet->wire, wire, size);
+    }
+}
+
+/**
+ * Wait for one actual local UDP datagram with a bounded poll.
+ * @return Nonzero on success.
+ */
+static int route_receive(redp2p_direct *direct, route_packet *packet) {
+    memset(packet, 0, sizeof(*packet));
+    for (unsigned i = 0; i < 200; ++i) {
+        if (redp2p_direct_service(direct, capture_route, packet)) return 0;
+        if (packet->size) return 1;
+        pause_ms(10);
+    }
+    return 0;
+}
+
+/**
+ * Exercise protected challenge traffic and exact-source payload admission.
+ * @return Nonzero on success.
+ */
+static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
+    redp2p_direct *da = NULL, *db = NULL;
+    redp2p_route ra = {0}, rb = {0};
+    redp2p_registration reg = {"Route", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint host, ea, eb, wrong, selected;
+    route_packet packet;
+    uint64_t now = a->expires_at - 5000;
+    uint8_t kind = 0;
+    void *body = NULL, *wire = NULL;
+    size_t length = 0, size = 0;
+    const uint8_t payload[] = {3, 0, 4};
+    int ok = 0;
+    if (redp2p_direct_open(&da, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(da, &reg) || !reg.count ||
+        redp2p_candidate_endpoint(&reg.candidates[0], &ea) ||
+        redp2p_direct_open(&db, ea.host, 0, NULL, 0) ||
+        redp2p_direct_local(db, &eb) ||
+        redp2p_route_open(&ra, da, a, now) ||
+        redp2p_route_open(&rb, db, b, now) ||
+        redp2p_route_endpoint(&ra, &selected) != KC_REDP2P_NOT_FOUND ||
+        redp2p_route_send(&ra, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload)) != KC_REDP2P_EAUTH ||
+        redp2p_record_seal(b, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload), &wire, &size) ||
+        redp2p_route_input(&ra, &eb, wire, size, now,
+            &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        body || kind || length || a->received) goto done;
+    free(wire);
+    wire = NULL;
+    if (redp2p_route_probe(&ra, &eb, now) ||
+        redp2p_route_probe(&ra, &eb, now) != KC_REDP2P_EBUSY ||
+        !route_receive(db, &packet) || packet.source.port != ea.port ||
+        redp2p_route_input(&rb, &packet.source, packet.wire,
+            packet.size, now, &kind, &body, &length)
+            != KC_REDP2P_NOT_FOUND || body || kind || length ||
+        redp2p_route_endpoint(&rb, &selected) != KC_REDP2P_NOT_FOUND ||
+        !route_receive(da, &packet)) goto done;
+    wrong = packet.source;
+    wrong.port = wrong.port == 65535 ? 65534 : wrong.port + 1;
+    if (redp2p_route_input(&ra, &wrong, packet.wire, packet.size, now,
+            &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        redp2p_route_endpoint(&ra, &selected) != KC_REDP2P_NOT_FOUND ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now + REDP2P_ROUTE_CHALLENGE_MS, &kind, &body, &length)
+            != KC_REDP2P_EAUTH ||
+        redp2p_route_endpoint(&ra, &selected) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    now += REDP2P_ROUTE_CHALLENGE_MS;
+    if (redp2p_route_probe(&ra, &eb, now) ||
+        !route_receive(db, &packet) ||
+        redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        !route_receive(da, &packet) ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        redp2p_route_endpoint(&ra, &selected) || selected.port != eb.port ||
+        strcmp(selected.host, eb.host) ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        redp2p_route_probe(&rb, &ea, now) ||
+        !route_receive(da, &packet) ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        !route_receive(db, &packet) ||
+        redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        redp2p_route_endpoint(&rb, &host) || host.port != ea.port ||
+        redp2p_route_send(&ra, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload)) || !route_receive(db, &packet)) goto done;
+    wrong = packet.source;
+    wrong.port = wrong.port == 65535 ? 65534 : wrong.port + 1;
+    if (redp2p_route_input(&rb, &wrong, packet.wire, packet.size, now,
+            &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        body || kind || length ||
+        redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) ||
+        kind != REDP2P_RECORD_PAYLOAD || length != sizeof(payload) ||
+        memcmp(body, payload, length)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+        now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        body || kind || length) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    free(wire);
+    redp2p_route_close(&ra);
+    redp2p_route_close(&rb);
+    redp2p_direct_close(da);
+    redp2p_direct_close(db);
+    return ok;
+}
+
 /**
  * Exercise real scoped enrollment, cross-confirmation and local expiry.
  * @return Nonzero on success.
@@ -2208,6 +2341,7 @@ static int enrollment_case(int scenario) {
         redp2p_enrollment_service(&pa) ||
         redp2p_enrollment_service(&ca) ||
         !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
+    if (scenario == 4 && !routes_check(&pa, &ca)) goto done;
     if (scenario == 3) {
         if (redp2p_rendezvous_close(&a) || redp2p_rendezvous_close(&b) ||
             !records_check(&pa, &ca, &cb)) goto done;
@@ -2263,6 +2397,14 @@ static int enrollment_expiry_case(void) {
  */
 static int peer_records_case(void) {
     return enrollment_case(3);
+}
+
+/**
+ * Verify mutual UDP reachability and authenticated source admission.
+ * @return Nonzero on success.
+ */
+static int peer_route_case(void) {
+    return enrollment_case(4);
 }
 
 typedef struct {
@@ -2848,6 +2990,7 @@ int main(void) {
         {"peer enrollment: cross-connection confirmation", enrollment_cross_case},
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
         {"peer records: authenticated framing and replay window", peer_records_case},
+        {"peer route: expiring challenges and source binding", peer_route_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

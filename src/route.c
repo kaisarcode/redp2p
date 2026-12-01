@@ -1,0 +1,237 @@
+/**
+ * route.c - Authenticated direct peer paths.
+ * Summary: Bind protected challenge responses to their UDP destinations.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#include "route.h"
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#else
+#include <stdio.h>
+#endif
+
+/**
+ * Obtain a fresh challenge from the operating system.
+ * @return Status.
+ */
+static int random_token(uint8_t token[REDP2P_RECORD_TOKEN]) {
+#ifdef _WIN32
+    if (BCryptGenRandom(NULL, token, REDP2P_RECORD_TOKEN,
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return KC_REDP2P_ENET;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return KC_REDP2P_ENET;
+    size_t n = fread(token, 1, REDP2P_RECORD_TOKEN, f);
+    fclose(f);
+    if (n != REDP2P_RECORD_TOKEN) return KC_REDP2P_ENET;
+#endif
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Compare numeric endpoints already in canonical form.
+ * @return Nonzero for the same endpoint.
+ */
+static int same(const redp2p_udp_endpoint *a,
+    const redp2p_udp_endpoint *b) {
+    return a->port == b->port && !strcmp(a->host, b->host);
+}
+
+/**
+ * Validate and canonicalize an eligible endpoint on the socket family.
+ * @return Status.
+ */
+static int canonical(redp2p_route *route, const redp2p_udp_endpoint *in,
+    redp2p_udp_endpoint *out) {
+    redp2p_candidate_paths paths = {0};
+    redp2p_udp_endpoint local;
+    int rc = redp2p_candidates_observe(&paths, in);
+    if (rc) return rc;
+    rc = redp2p_direct_local(route->direct, &local);
+    if (rc) return rc;
+    *out = paths.observed[0];
+    if (!!strchr(local.host, ':') != !!strchr(out->host, ':'))
+        return KC_REDP2P_EINVAL;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Check whether the borrowed credential remains usable.
+ * @return Status.
+ */
+static int live(const redp2p_route *route) {
+    return route && route->direct && redp2p_enrollment_ready(route->peer) ?
+        KC_REDP2P_OK : KC_REDP2P_ECLOSED;
+}
+
+/**
+ * Protect and queue one datagram on the existing shared socket.
+ * @return Status.
+ */
+static int send_record(redp2p_route *route,
+    const redp2p_udp_endpoint *destination, uint8_t kind,
+    const void *body, size_t length) {
+    void *wire = NULL;
+    size_t size = 0;
+    int rc = redp2p_record_seal(route->peer, kind, body, length,
+        &wire, &size);
+    if (!rc) rc = redp2p_direct_send(route->direct, destination, wire, size);
+    free(wire);
+    return rc;
+}
+
+/**
+ * Initialize a pending route without trusting any candidate.
+ * @return Status.
+ */
+int redp2p_route_open(redp2p_route *route, redp2p_direct *direct,
+    redp2p_enrollment *peer, uint64_t now) {
+    if (!route || route->direct || !direct ||
+        !redp2p_enrollment_ready(peer)) return KC_REDP2P_EINVAL;
+    if (now >= peer->expires_at) return KC_REDP2P_ETIMEOUT;
+    memset(route, 0, sizeof(*route));
+    route->direct = direct;
+    route->peer = peer;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Queue an independent expiring challenge to one candidate.
+ * @return Status.
+ */
+int redp2p_route_probe(redp2p_route *route,
+    const redp2p_udp_endpoint *destination, uint64_t now) {
+    int rc = live(route);
+    if (rc) return rc;
+    if (route->endpoint.port) return KC_REDP2P_EEXIST;
+    if (now >= route->peer->expires_at) return KC_REDP2P_ETIMEOUT;
+    redp2p_route_check next = {0};
+    rc = canonical(route, destination, &next.endpoint);
+    if (rc) return rc;
+    size_t slot = REDP2P_ROUTE_LIMIT;
+    for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i) {
+        redp2p_route_check *check = &route->checks[i];
+        if (check->expires > now) {
+            if (same(&check->endpoint, &next.endpoint))
+                return KC_REDP2P_EBUSY;
+        } else if (slot == REDP2P_ROUTE_LIMIT) slot = i;
+    }
+    if (slot == REDP2P_ROUTE_LIMIT) return KC_REDP2P_EFULL;
+    rc = random_token(next.token);
+    if (rc) return rc;
+    uint64_t left = route->peer->expires_at - now;
+    next.expires = now + (left < REDP2P_ROUTE_CHALLENGE_MS ?
+        left : REDP2P_ROUTE_CHALLENGE_MS);
+    rc = send_record(route, &next.endpoint, REDP2P_RECORD_CHALLENGE,
+        next.token, sizeof(next.token));
+    if (!rc) route->checks[slot] = next;
+    return rc;
+}
+
+/**
+ * Check a response against the exact destination and its live token.
+ * @return Status.
+ */
+static int response(redp2p_route *route,
+    const redp2p_udp_endpoint *source, const void *token, uint64_t now) {
+    if (route->endpoint.port) return KC_REDP2P_EAUTH;
+    for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i) {
+        redp2p_route_check *check = &route->checks[i];
+        if (check->expires > now && same(&check->endpoint, source) &&
+            !memcmp(check->token, token, REDP2P_RECORD_TOKEN)) {
+            route->endpoint = *source;
+            memset(route->checks, 0, sizeof(route->checks));
+            return KC_REDP2P_OK;
+        }
+    }
+    return KC_REDP2P_EAUTH;
+}
+
+/**
+ * Authenticate traffic and require return reachability before delivery.
+ * @return Status.
+ */
+int redp2p_route_input(redp2p_route *route,
+    const redp2p_udp_endpoint *source, const void *wire, size_t size,
+    uint64_t now, uint8_t *kind, void **body, size_t *length) {
+    if (!kind || !body || !length) return KC_REDP2P_EINVAL;
+    *kind = 0;
+    *body = NULL;
+    *length = 0;
+    int rc = live(route);
+    if (rc) return rc;
+    if (!route->endpoint.port && now >= route->peer->expires_at)
+        return KC_REDP2P_ETIMEOUT;
+    redp2p_udp_endpoint endpoint;
+    rc = canonical(route, source, &endpoint);
+    if (rc) return rc;
+    if (route->endpoint.port && !same(&route->endpoint, &endpoint))
+        return KC_REDP2P_EAUTH;
+    uint64_t received = route->peer->received, replay = route->peer->replay;
+    uint8_t type = 0;
+    void *plain = NULL;
+    size_t n = 0;
+    rc = redp2p_record_read(route->peer, wire, size, &type, &plain, &n);
+    if (rc) return rc;
+    if (type == REDP2P_RECORD_CHALLENGE)
+        rc = send_record(route, &endpoint, REDP2P_RECORD_RESPONSE, plain, n);
+    else if (type == REDP2P_RECORD_RESPONSE)
+        rc = response(route, &endpoint, plain, now);
+    else if (route->endpoint.port) {
+        *kind = type;
+        *body = plain;
+        *length = n;
+        return KC_REDP2P_OK;
+    } else rc = KC_REDP2P_EAUTH;
+    kc_pact_free(plain);
+    if (rc) {
+        route->peer->received = received;
+        route->peer->replay = replay;
+        return rc;
+    }
+    return KC_REDP2P_NOT_FOUND;
+}
+
+/**
+ * Return only a path that passed the authenticated response check.
+ * @return Status.
+ */
+int redp2p_route_endpoint(const redp2p_route *route,
+    redp2p_udp_endpoint *out) {
+    if (!out) return KC_REDP2P_EINVAL;
+    memset(out, 0, sizeof(*out));
+    int rc = live(route);
+    if (rc) return rc;
+    if (!route->endpoint.port) return KC_REDP2P_NOT_FOUND;
+    *out = route->endpoint;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Send only permitted application or close records to the verified path.
+ * @return Status.
+ */
+int redp2p_route_send(redp2p_route *route, uint8_t kind,
+    const void *body, size_t length) {
+    int rc = live(route);
+    if (rc) return rc;
+    if (!route->endpoint.port) return KC_REDP2P_EAUTH;
+    if (kind != REDP2P_RECORD_PAYLOAD && kind != REDP2P_RECORD_CLOSE)
+        return KC_REDP2P_EINVAL;
+    return send_record(route, &route->endpoint, kind, body, length);
+}
+
+/**
+ * Discard route state without changing borrowed resource ownership.
+ * @return void.
+ */
+void redp2p_route_close(redp2p_route *route) {
+    if (route) memset(route, 0, sizeof(*route));
+}

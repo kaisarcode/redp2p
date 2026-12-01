@@ -4,9 +4,9 @@ Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
 The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
 have been implemented and validated by the user. The scoped Pact index
-confirmation migration and regression are validated. The released Pact
-1.1.0 resolves the peer join ownership blocker; integration validation
-remains pending.
+confirmation migration and regression are validated. The user confirmed
+private enrollment and authenticated records at `84b70cf`. Authenticated
+route verification is implemented; local validation remains pending.
 
 ## Repository and scope
 
@@ -107,6 +107,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `session.c/.h` | Pending session dispatch, probes and provisional routes. |
 | `enrollment.c/.h` | Scoped peer invitation, confirmation, ack and cleanup. |
 | `record.c/.h` | Authenticated peer records and bounded replay window. |
+| `route.c/.h` | Expiring endpoint checks and authenticated path admission. |
 | `redp2p.c` | CLI: idx, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
@@ -144,7 +145,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Private enrollment and peer records implemented; validation pending. |
+| 5. Secure channels | Enrollment and records validated; route verification pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -208,12 +209,13 @@ are included in libpact v1.1.0 at
 `cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. The user published the tag
 and master, and both refs have been verified. The manifest now pins
 v1.1.0 and the latest published patch releases of the other eight
-libraries. Private peer enrollment is implemented in enrollment.c/.h. Validate
-its three new regression cases and the updated dependency matrix.
-Private peer record framing and a 64-record replay window are now
-implemented. Validate all 38 cases. The next source increment is
-source-bound authenticated candidate checks with secure random tokens.
-Enrollment and records are not yet wired into the public role runtime.
+libraries. The user confirmed the 38-case enrollment and record checkpoint
+at `84b70cf`. Private route verification now uses a bounded table of
+OS-random challenges and exact-source response checks. Validate all 39
+cases. Next, compose route verification with authorized pending session
+dispatch and candidate scheduling. The verifier borrows the enrolled
+credential and socket; it neither revokes nor closes them. Public role
+runtime integration remains pending.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -290,7 +292,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 38 named cases.
+declares 39 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
