@@ -118,9 +118,9 @@ index URL host and zero advertised port uses the actual UDP port. The
 index must open both listeners or fail and release partial state.
 The index-owned UDP listener and borrowed responder are implemented;
 no separate process or manual STUN startup is needed. UDP input is
-bounded and authenticated before responder dispatch; credentials are not
-yet issued. The endpoint is retained for the pending sealed authorization
-response. Closing the index joins both transport workers before freeing
+bounded and authenticated before responder dispatch; credentials are
+issued through sealed grant-bound HashWX challenge and authorize handlers.
+The sealed authorization reply includes the advertised host and port. Closing the index joins both transport workers before freeing
 responder and registry state.
 
 1. Register with zero candidates or request rendezvous. Reserve bounded
@@ -306,8 +306,9 @@ Lookup, list, polling, rendezvous and signaling require a current eligible
 grant; pending work additionally requires an eligible publisher. Maintenance
 clears activation on invalid mapping without resetting pending delivery or
 extending any deadline. Successful cached work responses are withheld if
-any referenced grant is no longer eligible. STUN credential issuance and
-UDP Binding evidence remain pending; the gate fails closed until then.
+any referenced grant is no longer eligible. STUN credential issuance is implemented.
+UDP replay, rate limits and Binding evidence remain pending; the activation
+gate fails closed until evidence is produced.
 The historical implemented request table describes
 the pre-STUN revision.
 

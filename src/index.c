@@ -23,6 +23,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <bcrypt.h>
 #else
 #include <pthread.h>
 #include <time.h>
@@ -34,6 +35,10 @@
 #define PENDING_MS 30000u
 #define CHALLENGE_MS 60000u
 #define PASSWORD_LIMIT 255u
+#define STUN_CHALLENGES 256u
+#define STUN_ENTITY_MAX 512u
+#define STUN_CHALLENGE_MS 30000u
+#define STUN_CREDENTIAL_MS 120000u
 
 typedef struct {
     char id[KC_REDP2P_ID_MAX + 1];
@@ -68,6 +73,10 @@ typedef struct grant {
     uint8_t stun_key[32];
     uint64_t stun_generation;
     uint64_t stun_deadline;
+    buffer stun_challenge;
+    uint64_t stun_challenge_deadline;
+    uint64_t stun_challenge_sequence;
+    uint8_t stun_purpose;
     uint64_t mapping_deadline;
     redp2p_candidate mapped;
     int activated;
@@ -94,6 +103,8 @@ typedef struct {
     uint8_t operation;
     uint8_t status;
     int gated;
+    uint64_t stun_generation;
+    uint64_t stun_challenge_sequence;
     size_t connection_count;
     char connections[4][KC_REDP2P_ID_MAX + 1];
     buffer request;
@@ -126,6 +137,8 @@ struct kc_redp2p_index {
     size_t reserved;
     unsigned lease;
     unsigned effort;
+    unsigned stun_effort;
+    unsigned stun_credential_ms;
     char password[PASSWORD_LIMIT + 1];
     reservation *vips;
     size_t vip_count;
@@ -264,6 +277,52 @@ static void remember(kc_redp2p_index_t *idx, const cached *item) {
 }
 
 /**
+ * Discard cached STUN replies that refer to superseded grant state.
+ * @return void.
+ */
+static void forget_stun_challenge(kc_redp2p_index_t *idx, const grant *g) {
+    for (size_t i = 0; i < 64; ++i) {
+        cached *item = &idx->cache[i];
+        if (strcmp(item->remote, g->remote)) continue;
+        if (item->operation == REDP2P_OP_STUN_CHALLENGE)
+            evict(idx, item);
+    }
+}
+
+/**
+ * Release the pending proof challenge without changing the issued generation.
+ * @return void.
+ */
+static void clear_challenge(kc_redp2p_index_t *idx, grant *g) {
+    kc_pow_free(g->stun_challenge.bytes);
+    g->stun_challenge = (buffer){0};
+    g->stun_challenge_deadline = 0;
+    g->stun_challenge_sequence = 0;
+    g->stun_purpose = 0;
+    forget_stun_challenge(idx, g);
+}
+
+/**
+ * Retire a credential and its mapping without resetting the generation.
+ * @return void.
+ */
+static void clear_credential(kc_redp2p_index_t *idx, grant *g) {
+    erase(g->stun_key, sizeof(g->stun_key));
+    memset(g->stun_username, 0, sizeof(g->stun_username));
+    g->stun_deadline = 0;
+    g->mapping_deadline = 0;
+    g->mapped = (redp2p_candidate){0};
+    g->active = 0;
+    for (size_t i = 0; i < 64; ++i) {
+        cached *item = &idx->cache[i];
+        if (!strcmp(item->remote, g->remote) &&
+            (item->operation == REDP2P_OP_STUN_AUTHORIZE ||
+                item->operation == REDP2P_OP_ACTIVATE || item->gated))
+            evict(idx, item);
+    }
+}
+
+/**
  * Remove a grant and its cached responses, retaining revocation failures.
  * @return Nonzero when the record was removed.
  */
@@ -271,6 +330,8 @@ static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
     grant *g = *link;
     g->active = 0;
     g->deadline = 0;
+    clear_challenge(idx, g);
+    clear_credential(idx, g);
     if (g->remote[0] && kc_pact_revoke(idx->trust, g->remote)) {
         atomic_store(&idx->error_status, KC_REDP2P_EAUTH);
         return 0;
@@ -340,6 +401,10 @@ static int eligible(const grant *g, uint64_t now) {
  */
 static void prune(kc_redp2p_index_t *idx, uint64_t now) {
     for (grant *g = idx->grants; g; g = g->next) {
+        if (g->stun_challenge.bytes && g->stun_challenge_deadline <= now)
+            clear_challenge(idx, g);
+        if (g->stun_deadline && g->stun_deadline <= now)
+            clear_credential(idx, g);
         if (g->active && !activated(g, now)) g->active = 0;
         if (g->owner && g->owner->deadline <= now) {
             g->deadline = 0;
@@ -649,7 +714,193 @@ typedef struct {
     int close;
     int renew;
     int activate;
+    buffer stun_challenge;
+    uint64_t stun_generation;
+    uint64_t stun_deadline;
+    uint8_t stun_purpose;
+    char stun_username[33];
+    uint8_t stun_key[32];
+    int issue_stun;
+    int authorize_stun;
 } mutation;
+
+/**
+ * Read one unsigned integer from a validated big-endian field.
+ * @return Integer value.
+ */
+static uint64_t field_number(const redp2p_field *field) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < field->size; ++i)
+        value = (value << 8) | field->value[i];
+    return value;
+}
+
+/**
+ * Serialize one bounded unsigned integer in big-endian order.
+ * @return void.
+ */
+static void number_bytes(uint8_t *out, size_t size, uint64_t value) {
+    while (size) {
+        out[--size] = (uint8_t)value;
+        value >>= 8;
+    }
+}
+
+/**
+ * Obtain independent credential bytes from operating-system entropy.
+ * @return Public status.
+ */
+static int stun_random(uint8_t *out, size_t size) {
+#ifdef _WIN32
+    return BCryptGenRandom(NULL, out, (ULONG)size,
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG) ? KC_REDP2P_ENET : KC_REDP2P_OK;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return KC_REDP2P_ENET;
+    size_t n = fread(out, 1, size, f);
+    fclose(f);
+    return n == size ? KC_REDP2P_OK : KC_REDP2P_ENET;
+#endif
+}
+
+/**
+ * Bound a STUN lifetime to its owning grant.
+ * @return Absolute monotonic deadline.
+ */
+static uint64_t stun_expiry(const grant *g, uint64_t now, unsigned duration) {
+    uint64_t deadline = now + duration;
+    return deadline < g->deadline ? deadline : g->deadline;
+}
+
+/**
+ * Check the requested issuance purpose against the last issued generation.
+ * @return Nonzero for a valid next generation.
+ */
+static int stun_purpose_valid(const grant *g, uint8_t purpose) {
+    return g->stun_generation != UINT64_MAX &&
+        purpose == (g->stun_generation ? 2 : 1);
+}
+
+/**
+ * Validate one complete opaque proof-of-work entity.
+ * @return Nonzero for a bounded, complete entity.
+ */
+static int pow_entity(const redp2p_field *f) {
+    size_t expected;
+    return f->type == REDP2P_FIELD_BYTES && f->size &&
+        f->size <= STUN_ENTITY_MAX &&
+        !kc_pow_size(f->value, f->size, &expected) && expected == f->size;
+}
+
+/**
+ * Prepare a new grant-bound challenge with mandatory positive HashWX effort.
+ * @return Public status.
+ */
+static int prepare_stun_challenge(kc_redp2p_index_t *idx, mutation *m,
+    const uint8_t *body, size_t length, uint8_t *reply, size_t *size) {
+    grant *g = m->actor;
+    redp2p_field field;
+    size_t count, outstanding = 0;
+    uint64_t now = now_ms();
+    if (redp2p_payload_decode(&field, 1, body, length, &count) ||
+        count != 1 || field.id != 1 || field.type != REDP2P_FIELD_U8)
+        return KC_REDP2P_EPROTO;
+    if (g->deadline <= now || !stun_purpose_valid(g, field.value[0]))
+        return KC_REDP2P_EAUTH;
+    for (grant *p = idx->grants; p; p = p->next)
+        if (p != g && p->stun_challenge.bytes) ++outstanding;
+    if (outstanding >= STUN_CHALLENGES) return KC_REDP2P_EFULL;
+    if (kc_pow_challenge_with_backend(KC_POW_BACKEND_HASHWX,
+        idx->stun_effort, &m->stun_challenge.bytes, &m->stun_challenge.size))
+        return KC_REDP2P_ENET;
+    if (!m->stun_challenge.size || m->stun_challenge.size > STUN_ENTITY_MAX)
+        return KC_REDP2P_EPROTO;
+    m->stun_generation = g->stun_generation + 1;
+    m->stun_purpose = field.value[0];
+    m->stun_deadline = stun_expiry(g, now, STUN_CHALLENGE_MS);
+    uint8_t generation[8], duration[4];
+    number_bytes(generation, sizeof(generation), m->stun_generation);
+    number_bytes(duration, sizeof(duration), m->stun_deadline - now);
+    redp2p_field fields[] = {
+        {1, REDP2P_FIELD_U64, generation, sizeof(generation)},
+        {2, REDP2P_FIELD_BYTES, m->stun_challenge.bytes,
+            m->stun_challenge.size},
+        {3, REDP2P_FIELD_U32, duration, sizeof(duration)}
+    };
+    int rc = redp2p_payload_encode(reply, SIGNAL_LIMIT, fields, 3, size);
+    if (!rc) m->issue_stun = 1;
+    return rc;
+}
+
+/**
+ * Verify the proof and prepare an independent temporary STUN credential.
+ * @return Public status.
+ */
+static int prepare_stun_authorize(kc_redp2p_index_t *idx, mutation *m,
+    const uint8_t *body, size_t length, uint8_t *reply, size_t *size) {
+    grant *g = m->actor;
+    redp2p_field f[4];
+    size_t count;
+    uint64_t now = now_ms();
+    if (redp2p_payload_decode(f, 4, body, length, &count) || count != 4 ||
+        f[0].id != 1 || f[0].type != REDP2P_FIELD_U8 ||
+        f[1].id != 2 || f[1].type != REDP2P_FIELD_U64 ||
+        f[2].id != 3 || !pow_entity(&f[2]) ||
+        f[3].id != 4 || !pow_entity(&f[3])) return KC_REDP2P_EPROTO;
+    if (g->deadline <= now || !g->stun_challenge.bytes ||
+        g->stun_challenge_deadline <= now ||
+        !stun_purpose_valid(g, f[0].value[0]) ||
+        g->stun_purpose != f[0].value[0] ||
+        field_number(&f[1]) != g->stun_generation + 1 ||
+        f[2].size != g->stun_challenge.size ||
+        memcmp(f[2].value, g->stun_challenge.bytes, f[2].size) ||
+        kc_pow_verify(f[2].value, f[2].size, f[3].value, f[3].size))
+        return KC_REDP2P_EAUTH;
+    uint8_t random[16];
+    static const char hex[] = "0123456789abcdef";
+    int rc = stun_random(random, sizeof(random));
+    if (!rc) rc = stun_random(m->stun_key, sizeof(m->stun_key));
+    if (!rc) {
+        for (size_t i = 0; i < sizeof(random); ++i) {
+            m->stun_username[i * 2] = hex[random[i] >> 4];
+            m->stun_username[i * 2 + 1] = hex[random[i] & 15];
+        }
+    }
+    erase(random, sizeof(random));
+    if (rc) return rc;
+    for (grant *p = idx->grants; p; p = p->next)
+        if (p->stun_deadline > now &&
+            !strcmp(p->stun_username, m->stun_username))
+            return KC_REDP2P_EAUTH;
+    m->stun_generation = g->stun_generation + 1;
+    m->stun_deadline = stun_expiry(g, now, idx->stun_credential_ms);
+    uint8_t generation[8], duration[4], port[2];
+    number_bytes(generation, sizeof(generation), m->stun_generation);
+    number_bytes(duration, sizeof(duration), m->stun_deadline - now);
+    number_bytes(port, sizeof(port), idx->stun_public_port);
+    redp2p_field fields[] = {
+        {1, REDP2P_FIELD_U64, generation, sizeof(generation)},
+        {2, REDP2P_FIELD_BYTES, (const uint8_t *)m->stun_username, 32},
+        {3, REDP2P_FIELD_BYTES, m->stun_key, sizeof(m->stun_key)},
+        {4, REDP2P_FIELD_BYTES, (const uint8_t *)idx->stun_public_host,
+            strlen(idx->stun_public_host)},
+        {5, REDP2P_FIELD_U16, port, sizeof(port)},
+        {6, REDP2P_FIELD_U32, duration, sizeof(duration)}
+    };
+    rc = redp2p_payload_encode(reply, SIGNAL_LIMIT, fields, 6, size);
+    if (!rc) m->authorize_stun = 1;
+    return rc;
+}
+
+/**
+ * Release temporary mutation allocations and secret bytes.
+ * @return void.
+ */
+static void mutation_clear(mutation *m) {
+    free(m->post.bytes);
+    kc_pow_free(m->stun_challenge.bytes);
+    erase(m->stun_key, sizeof(m->stun_key));
+}
 
 /**
  * Decode one activation request and prepare a grant-scoped transition.
@@ -697,6 +948,12 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
     int consumer = !!g->connection[0];
     if (consumer && strcmp(g->connection, r->connection)) return KC_REDP2P_EAUTH;
     switch (r->operation) {
+        case REDP2P_OP_STUN_CHALLENGE:
+            if (!consumer && r->connection[0]) return KC_REDP2P_EAUTH;
+            return prepare_stun_challenge(idx, m, body, length, reply, size);
+        case REDP2P_OP_STUN_AUTHORIZE:
+            if (!consumer && r->connection[0]) return KC_REDP2P_EAUTH;
+            return prepare_stun_authorize(idx, m, body, length, reply, size);
         case REDP2P_OP_ACTIVATE:
             if (!consumer && r->connection[0]) return KC_REDP2P_EAUTH;
             return activation(idx, m, body, length, reply, size);
@@ -781,6 +1038,23 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
  * @return void.
  */
 static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
+    grant *g = m->actor;
+    if (m->issue_stun) {
+        clear_challenge(idx, g);
+        g->stun_challenge = m->stun_challenge;
+        m->stun_challenge = (buffer){0};
+        g->stun_challenge_deadline = m->stun_deadline;
+        g->stun_challenge_sequence = g->sequence;
+        g->stun_purpose = m->stun_purpose;
+    }
+    if (m->authorize_stun) {
+        clear_challenge(idx, g);
+        clear_credential(idx, g);
+        memcpy(g->stun_username, m->stun_username, sizeof(g->stun_username));
+        memcpy(g->stun_key, m->stun_key, sizeof(g->stun_key));
+        g->stun_generation = m->stun_generation;
+        g->stun_deadline = m->stun_deadline;
+    }
     if (m->renew) {
         m->actor->registration = m->update;
         m->actor->deadline = now + idx->lease;
@@ -810,10 +1084,18 @@ static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
  * @return Nonzero when the response may still be delivered.
  */
 static int cache_eligible(kc_redp2p_index_t *idx, const cached *item) {
-    if (!item->gated) return 1;
+    if (!item->gated && !item->stun_generation &&
+        !item->stun_challenge_sequence) return 1;
     grant *g = idx->grants;
     uint64_t now = now_ms();
     while (g && strcmp(g->remote, item->remote)) g = g->next;
+    if (!g || g->deadline <= now) return 0;
+    if (item->stun_challenge_sequence)
+        return g->stun_challenge.bytes && g->stun_challenge_deadline > now &&
+            g->stun_challenge_sequence == item->stun_challenge_sequence;
+    if (item->stun_generation && (g->stun_generation != item->stun_generation ||
+        g->stun_deadline <= now)) return 0;
+    if (!item->gated) return 1;
     if (!eligible(g, now)) return 0;
     for (size_t i = 0; i < item->connection_count; ++i) {
         grant *p = find_grant(idx, g->registration.id, item->connections[i]);
@@ -869,12 +1151,14 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     int status = fresh ? prepare(idx, &m, &record, body, length, result,
         &result_size) : KC_REDP2P_EAUTH;
     kc_pact_free(body);
+    if (status) result_size = 0;
     redp2p_protocol_status_from_public(status, &record.status);
     record.sender = g->local;
     record.recipient = g->remote;
     buffer sealed = {0};
     rc = redp2p_control_seal(idx->trust, &record, result, result_size,
         &sealed.bytes, &sealed.size);
+    erase(result, sizeof(result));
     if (!rc) {
         redp2p_field field = {1, REDP2P_FIELD_BYTES, sealed.bytes, sealed.size};
         size_t limit = cap < RESPONSE_LIMIT ? cap : RESPONSE_LIMIT;
@@ -882,7 +1166,7 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     }
     kc_pact_free(sealed.bytes);
     if (rc || !fresh) {
-        free(m.post.bytes);
+        mutation_clear(&m);
         return rc ? rc : status;
     }
     cached item = {0};
@@ -897,7 +1181,7 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
         *size = 0;
         free(item.request.bytes);
         free(item.response.bytes);
-        free(m.post.bytes);
+        mutation_clear(&m);
         return rc;
     }
     memcpy(item.request.bytes, req->payload, req->payload_size);
@@ -909,6 +1193,14 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     item.correlation = req->sequence;
     item.nonce = record.nonce;
     item.status = record.status;
+    if (!status && m.issue_stun)
+        item.stun_challenge_sequence = record.sequence;
+    if (!status && m.authorize_stun)
+        item.stun_generation = m.stun_generation;
+    if (!status && m.activate) {
+        item.stun_generation = g->stun_generation;
+        item.gated = 1;
+    }
     if (!status && req->operation == REDP2P_OP_PUNCH_POLL) {
         item.gated = 1;
         item.connection_count = m.poll_count;
@@ -923,7 +1215,7 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     item.expires = now + PENDING_MS;
     g->sequence = record.sequence;
     if (!status) apply(idx, &m, now);
-    free(m.post.bytes);
+    mutation_clear(&m);
     remember(idx, &item);
     return status;
 }
@@ -1195,6 +1487,7 @@ static void destroy(kc_redp2p_index_t *idx) {
             idx->grants = g->next;
             free(g->mail[0].bytes);
             free(g->mail[1].bytes);
+            kc_pow_free(g->stun_challenge.bytes);
             erase(g->stun_key, sizeof(g->stun_key));
             free(g);
         }
@@ -1252,7 +1545,12 @@ static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o)
     idx->max_pending = o->max_pending ? o->max_pending : 4096;
     idx->reserved = o->reserved_seats ? o->reserved_seats : o->vip_count;
     idx->effort = o->pow_effort;
-    if (idx->effort && !kc_pow_backend_available(KC_POW_BACKEND_HASHWX))
+    idx->stun_effort = o->stun_pow_effort ? o->stun_pow_effort : 64;
+    idx->stun_credential_ms = o->stun_credential_ms ?
+        o->stun_credential_ms : STUN_CREDENTIAL_MS;
+    if (idx->stun_effort < 2 || idx->stun_credential_ms < 15000 ||
+        idx->stun_credential_ms > 600000 ||
+        !kc_pow_backend_available(KC_POW_BACKEND_HASHWX))
         return KC_REDP2P_EINVAL;
     idx->lease = o->lease_ms ? o->lease_ms : 120000;
     idx->error = o->error;

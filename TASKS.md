@@ -91,9 +91,9 @@ when a reported failure requires a correction.
 - [x] Implement scoped pending request retrieval and enrollment signaling.
 - [x] Compose index UDP listener and borrowed libstun server; resolve the
     configured public endpoint and own the responder lifecycle.
-- [ ] Advertise the public endpoint through the sealed stun_authorize response
+- [x] Advertise the public endpoint through the sealed stun_authorize response
     when issuing a grant-scoped credential.
-- [ ] Implement grant-scoped positive HashWX STUN challenge and credential
+- [x] Implement grant-scoped positive HashWX STUN challenge and credential
     issuance/renewal with OS entropy and exact sealed retries.
 - [ ] Enforce HMAC-SHA256, silent discard, transaction/source replay policy,
     bounded per-IP/credential/global traffic and capacity.
@@ -232,6 +232,18 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN credential checkpoint
+
+Sealed challenge and authorize handlers issue bounded grant-specific HashWX
+proofs and independent OS-random credentials. The sealed reply contains
+username, key, generation, advertised host/port and remaining lifetime.
+Policy is enforced independently of registration PoW. Rotation and expiry
+invalidate mapping and cached credentials; proof consumption and issuance
+commit after the sealed result is allocated. The UDP listener lifecycle
+passed locally at `404ac245`; 28 of 49 native cases passed, 21 failed, Wine
+not reached. New credential code is pending local validation. UDP replay,
+traffic limits and mapping evidence remain open, followed by client integration.
 
 ### Private STUN listener checkpoint
 
