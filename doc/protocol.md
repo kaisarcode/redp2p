@@ -684,3 +684,32 @@ terminal protection errors do not terminate unrelated sessions. The
 table borrows enrollment state, and removal releases the route without
 revoking the relationship or closing the shared socket. The runtime must
 serialize access and keep application admission separate from path proof.
+
+## Connection establishment controller
+
+The private connection controller composes the existing index and UDP
+components without owning the shared transport. The consumer discovers
+the publisher, creates its authorized pending rendezvous, and reserves a
+session slot. The publisher reserves an ID delivered by authenticated
+polling before consuming its mailbox. The consumer posts its candidate
+snapshot, the publisher consumes it and posts its own, and both progress
+to the enrollment exchange. The publisher's invitation can only occupy
+the mailbox once the candidate record has been consumed.
+
+The owner supplies the publisher's original local deadline at poll
+receipt, capped by the connection timeout and 30 seconds. The index
+retains its independent authoritative pending deadline. Consumer
+establishment uses the original rendezvous deadline. The controller
+paces signaling separately from the shared UDP service; the latter
+schedules authenticated checks once enrollment is attached. Send is
+available only after a verified endpoint exists. The consumer retires
+its index credential at establishment; the publisher retains the shared
+publication grant for other connections. A cancellation or failure
+detaches the session before revoking its owned peer credential. Failed
+local revocation remains retryable; remote cancellation is best effort
+and bounded by a short cleanup timeout.
+
+The controller captures the initial local candidate snapshot. Refresh
+or migration during establishment requires the later runtime to
+coordinate candidate changes without mixing mailbox phases. The owner
+also controls receive admission, transport framing and callback lifetime.

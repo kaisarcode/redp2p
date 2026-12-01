@@ -754,3 +754,29 @@ sections where applicable, with one descriptive row per option. Existing
 command syntax and argument handling remain unchanged. Extended the CLI
 case to exercise short and long help/version aliases. The 40-case suite
 and the prior secure-dispatch checkpoint remain pending local validation.
+
+### Private connection lifecycle
+
+Composed connection.c/.h with the existing rendezvous, publication,
+candidate, enrollment and session contracts. A consumer discovers and
+reserves its slot; a publisher reserves a polled ID before consuming its
+mailbox. Candidate exchange precedes enrollment. Each service step
+performs at most one signaling exchange, with a 50 ms pacing interval.
+All pending phases share the original local deadline; the publisher
+deadline begins at poll receipt, and the index retains its own earlier
+authoritative pending expiry. No invitation renewal or TTL setting.
+Once enrolled, the connection waits for a verified route before send.
+The consumer retires its index relationship after route establishment;
+the publisher keeps its shared publication grant. Local revocation
+failures retain ownership for retry. Remote cancellation errors are
+retained separately from local credential cleanup.
+
+Added an artifact case with verified TLS, real candidate snapshots,
+independent credential stores and actual UDP sockets. It exercises
+implicit mode selection, duplicate reservation rejection, pre-route
+send rejection, complete enrollment, route establishment, consumer
+index retirement, protected transfer and independent cleanup. The
+suite declares 41 cases. The preceding secure-dispatch and help
+checkpoint has no explicit test confirmation. KCS, build and tests
+remain pending. Mid-enrollment candidate refresh, entropy failure
+injection, failure/admission coverage and public runtimes remain open.

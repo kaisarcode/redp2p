@@ -15,7 +15,7 @@ local validation remains pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [c58cbae](https://gitlab.com/kaisarcode/redp2p/-/commit/c58cbaefa93e24824984aabd36555cd2ffae2a3d).
-- Current source: slave, secure session dispatch and CLI help;
+- Current source: slave, private connection controller and CLI help;
     validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
@@ -111,6 +111,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `enrollment.c/.h` | Scoped peer invitation, confirmation, ack and cleanup. |
 | `record.c/.h` | Authenticated peer records and bounded replay window. |
 | `route.c/.h` | Expiring endpoint checks and authenticated path admission. |
+| `connection.c/.h` | Scoped rendezvous, candidate exchange and peer establishment. |
 | `redp2p.c` | CLI: idx, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
@@ -148,7 +149,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Route verification validated; secure dispatch pending validation. |
+| 5. Secure channels | Private connection lifecycle implemented; validation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -216,10 +217,13 @@ libraries. The user confirmed the 39-case route verification checkpoint
 at `c58cbae`. The session table now attaches ready enrollment by exact
 connection, publication and role, schedules protected candidate probes,
 dispatches only verified peer traffic, and retains selected routes after
-the pending deadline. Validate all 40 cases. The owner retains credential
-ownership and serializes session access. Next, compose the rendezvous,
-candidate exchange and enrollment lifecycle into a bounded private
-connection controller. Public role runtime integration remains pending.
+the pending deadline. The private connection controller now reserves an
+authorized slot, exchanges candidate snapshots, enrolls the peer, and
+waits for an authenticated route before exposing send. It owns peer and
+consumer index credentials, but borrows the session table and publication.
+Validate all 41 cases. Pending snapshot refresh during enrollment,
+OS entropy failure tests and public application admission remain open.
+Next, complete failure and admission coverage before public runtimes.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -300,7 +304,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 40 named cases.
+declares 41 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.

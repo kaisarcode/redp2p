@@ -1,0 +1,75 @@
+/**
+ * connection.h - Private peer establishment controller.
+ * Summary: Compose signaling, enrollment and authenticated UDP sessions.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_CONNECTION_H
+#define REDP2P_CONNECTION_H
+
+#include "publication.h"
+#include "session.h"
+
+typedef struct {
+    redp2p_sessions *sessions;
+    redp2p_publication *publication;
+    redp2p_rendezvous pending;
+    redp2p_enrollment peer;
+    redp2p_registration local;
+    char id[33];
+    char grant_uid[KC_PACT_UID_SIZE + 1];
+    uint64_t expires_at;
+    uint64_t next_at;
+    unsigned phase;
+    int slot;
+    int failure;
+    int retirement;
+} redp2p_connection;
+
+/**
+ * Discover and request a consumer channel using the local UDP snapshot.
+ * Mode zero selects the discovered mode. Initialize state to zero.
+ * Borrow the session table and trust; never move an active controller.
+ * @return Status; close the state even after a failed open.
+ */
+int redp2p_connection_consumer_open(redp2p_connection *connection,
+    redp2p_sessions *sessions, const redp2p_index_target *target,
+    kc_pact_t *trust, const redp2p_registration *local);
+
+/**
+ * Reserve a publisher slot for an authorized ID returned by polling.
+ * The supplied deadline begins at receipt of the pending request.
+ * Borrow publication until establishment or cleanup; do not move state.
+ * @return Status; a rejected reservation leaves mailbox ownership unchanged.
+ */
+int redp2p_connection_publisher_open(redp2p_connection *connection,
+    redp2p_sessions *sessions, redp2p_publication *publication,
+    const char *id, uint64_t deadline);
+
+/**
+ * Advance the connection by at most one signaling operation per call.
+ * Drive the shared session table separately. Serialize all calls.
+ * @return OK when established, NOT_FOUND while pending, or terminal error.
+ */
+int redp2p_connection_service(redp2p_connection *connection);
+
+/**
+ * Send a protected record only after establishment.
+ * The caller owns application admission and transport semantics.
+ * @return Status.
+ */
+int redp2p_connection_send(redp2p_connection *connection, uint8_t kind,
+    const void *body, size_t length);
+
+/**
+ * Remove the session and revoke owned peer and index credentials.
+ * Retry close if a failed local revocation retains state.
+ * Does not close the borrowed table, publication or transport.
+ * @return Status.
+ */
+int redp2p_connection_close(redp2p_connection *connection);
+
+#endif

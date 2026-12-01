@@ -20,6 +20,7 @@
 #include "enrollment.h"
 #include "record.h"
 #include "route.h"
+#include "connection.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -2391,6 +2392,124 @@ done:
 }
 
 /**
+ * Read the same monotonic clock used by the connection controller.
+ * @return Milliseconds.
+ */
+static uint64_t connection_now(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+/**
+ * Exercise complete rendezvous and path establishment on actual sockets.
+ * @return Nonzero on success.
+ */
+static int connection_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *publisher = NULL, *consumer = NULL;
+    redp2p_direct *dp = NULL, *dc = NULL;
+    redp2p_sessions *ps = NULL, *cs = NULL;
+    redp2p_publication pub = {0};
+    redp2p_connection p = {0}, c = {0}, duplicate = {0};
+    redp2p_index_target target;
+    redp2p_registration rp = {"Controller", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration rc = rp;
+    redp2p_pending_batch batch;
+    redp2p_udp_endpoint host, pe, ce;
+    secure_result received = {0};
+    char address[64];
+    uint16_t port;
+    const uint8_t payload[] = {1, 0, 2};
+    int ok = 0, ready = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 30000) ||
+        redp2p_direct_open(&dp, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(dp, &rp) || !rp.count ||
+        redp2p_candidate_endpoint(&rp.candidates[0], &host) ||
+        redp2p_direct_open(&dc, host.host, 0, NULL, 0) ||
+        redp2p_candidates_collect(dc, &rc) || !rc.count ||
+        redp2p_sessions_open(&ps, dp, REDP2P_SESSION_PUBLISHER, 2) ||
+        redp2p_sessions_open(&cs, dc, REDP2P_SESSION_CONSUMER, 1) ||
+        !use_store("publisher") || kc_pact_init(&publisher) ||
+        redp2p_publication_open(&pub, &target, publisher, &rp, NULL) ||
+        !use_store("consumer") || kc_pact_init(&consumer)) goto done;
+    rc.mode = 0;
+    if (redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc) ||
+        c.local.mode != KC_REDP2P_UDP ||
+        redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload)) != KC_REDP2P_ECLOSED) goto done;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count != 1 ||
+        strcmp(batch.ids[0], c.id) ||
+        redp2p_connection_publisher_open(&p, ps, &pub, batch.ids[0],
+            c.expires_at) ||
+        redp2p_connection_publisher_open(&duplicate, ps, &pub, batch.ids[0],
+            c.expires_at) != KC_REDP2P_EEXIST ||
+        p.expires_at != c.expires_at) goto done;
+    for (unsigned i = 0; i < 400; ++i) {
+        int a = redp2p_connection_service(&p);
+        int b = redp2p_connection_service(&c);
+        uint64_t now = connection_now();
+        if ((a && a != KC_REDP2P_NOT_FOUND) ||
+            (b && b != KC_REDP2P_NOT_FOUND) ||
+            redp2p_sessions_service(ps, now, capture_secure, &received) ||
+            redp2p_sessions_service(cs, now, NULL, NULL) ||
+            received.count) goto done;
+        if (!a && !b) {
+            ready = 1;
+            break;
+        }
+        pause_ms(10);
+    }
+    if (!ready || c.pending.grant.remote || p.publication ||
+        c.retirement || !p.peer.remote || !c.peer.remote ||
+        redp2p_sessions_endpoint(ps, p.id, connection_now(), &pe) ||
+        redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
+        pe.port != rc.port || ce.port != rp.port ||
+        redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload))) goto done;
+    for (unsigned i = 0; i < 200 && !received.count; ++i) {
+        if (redp2p_sessions_service(ps, connection_now(),
+            capture_secure, &received)) goto done;
+        pause_ms(10);
+    }
+    if (received.count != 1 || strcmp(received.connection, p.id) ||
+        received.kind != REDP2P_RECORD_PAYLOAD ||
+        received.length != sizeof(payload) ||
+        memcmp(received.body, payload, sizeof(payload)) ||
+        redp2p_connection_close(&p) ||
+        redp2p_connection_close(&c) ||
+        !publication_visible(&target, &rp)) goto done;
+    ok = 1;
+done:
+    if (redp2p_connection_close(&duplicate)) ok = 0;
+    if (redp2p_connection_close(&p)) ok = 0;
+    if (redp2p_connection_close(&c)) ok = 0;
+    redp2p_sessions_close(ps);
+    redp2p_sessions_close(cs);
+    redp2p_direct_close(dp);
+    redp2p_direct_close(dc);
+    if (redp2p_publication_close(&pub)) ok = 0;
+    kc_pact_close(publisher);
+    kc_pact_close(consumer);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Exercise real scoped enrollment, cross-confirmation and local expiry.
  * @return Nonzero on success.
  */
@@ -3144,6 +3263,7 @@ int main(void) {
         {"peer records: authenticated framing and replay window", peer_records_case},
         {"peer route: expiring challenges and source binding", peer_route_case},
         {"sessions: authenticated concurrent path dispatch", secure_sessions_case},
+        {"connection: implicit rendezvous and authenticated establishment", connection_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
