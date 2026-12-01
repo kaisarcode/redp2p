@@ -565,3 +565,13 @@ expected UID under its store lock before mutating a relationship.
 Mismatches are rejected without consuming either invitation. The index
 then authenticates the existing publication and connection bind proof.
 The same scoped operation is required for future peer enrollment.
+
+### Peer join ownership
+
+Peer enrollment requires a join that creates a fresh local relationship.
+The pinned libpact 2.0.0 API may return an existing relationship on join,
+so revoking an abandoned enrollment could affect another connection.
+The independent libpact 3.0.0 change rejects occupied UIDs under the store
+lock without allocating outputs or modifying the existing relationship.
+The caller retains the first confirmation for signaling retries.
+Peer enrollment is pending validation and release of that dependency.

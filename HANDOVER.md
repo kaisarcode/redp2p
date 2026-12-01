@@ -210,6 +210,10 @@ fresh-only join under the store lock, with conflict on occupied UIDs and
 transport retries retaining the original confirmation. Do not add public
 operations. Complete the independent dependency validation and release
 before implementing peer enrollment, connection binding and cleanup.
+The libpact change is implemented at `5f39d46` on slave, with manifest
+version 3.0.0 and updated tests and changelog. No public function or
+signature was added. Validate and publish that version independently;
+REDP2P's v2.0.0 pin is unchanged.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
 publication updates and scoped candidate exchange. Local candidate
