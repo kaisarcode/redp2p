@@ -2165,6 +2165,48 @@ done:
 }
 
 /**
+ * Verify bridge CLI syntax and dispatch to verified HTTPS open.
+ * @return Nonzero on success.
+ */
+static int cli_bridge_case(void) {
+    char *pub_help[] = {(char *)cli(), (char *)"pub", (char *)"--help", NULL};
+    char *con_help[] = {(char *)cli(), (char *)"con", (char *)"-h", NULL};
+    const char *invalid[][6] = {
+        {"pub", "id@http://localhost", "--tcp", "8080", NULL, NULL},
+        {"con", "id@https://localhost", "--udp", "8080", NULL, NULL},
+        {"pub", "@localhost", "--tcp", "8080", NULL, NULL},
+        {"con", "id@localhost:0", "--udp", "8080", NULL, NULL},
+        {"pub", "id@localhost", "--tcp", "0", NULL, NULL},
+        {"con", "id@localhost", "--tcp", "65536", NULL, NULL},
+        {"pub", "id@localhost", "--tcp", "8080", "--udp", "8080"},
+        {"con", "id@localhost", NULL, NULL, NULL, NULL},
+        {"pub", "id@localhost", "--tcp", "8080", "--stun", "localhost"},
+        {"con", "id@localhost", "--udp", "8080", "--stun-user", "user"},
+        {"con", "id@localhost", "--tcp", "8080", "--insecure", NULL},
+        {"pub", "id@localhost", "--tcp", "8080", "--pow-backend", "sha256"}
+    };
+    uint16_t port = 0;
+    char address[64];
+    if (!run_cli(pub_help, 0) || !run_cli(con_help, 0)) return 0;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        char *args[8] = {(char *)cli()};
+        for (size_t j = 0; j < 6; ++j)
+            args[j + 1] = (char *)invalid[i][j];
+        if (!run_cli(args, 2)) return 0;
+    }
+    if (!free_port(&port)) return 0;
+    snprintf(address, sizeof(address), "%s:%u", "id@127.0.0.1",
+        (unsigned)port);
+    char *pub[] = {(char *)cli(), (char *)"pub", address,
+        (char *)"--tcp", (char *)"8080", (char *)"--timeout",
+        (char *)"1000", NULL};
+    char *con[] = {(char *)cli(), (char *)"con", address,
+        (char *)"--udp", (char *)"127.0.0.1:0", (char *)"--timeout",
+        (char *)"1000", NULL};
+    return run_cli(pub, 1) && run_cli(con, 1);
+}
+
+/**
  * Check bounded challenge issuance, malformed authenticated control records
  * and per-source connection rate limiting.
  * @return Nonzero on success.
@@ -6034,6 +6076,7 @@ int main(void) {
         {"index: lease expiry and credential revocation", expiry_case},
         {"index: atomic concurrent registration", concurrent_case},
         {"CLI: independent idx process and argument validation", cli_case},
+        {"CLI: bridge arguments and verified HTTPS dispatch", cli_bridge_case},
         {"client: implicit HTTPS authority and port", client_target_case},
         {"client: verified native HTTPS and Pact control", native_client_case},
         {"client: verified HTTPS through an HTTP proxy", proxy_client_case},

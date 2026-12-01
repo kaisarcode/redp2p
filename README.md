@@ -12,7 +12,7 @@ The index is implemented in the public library and the standalone
 externally terminated HTTPS through explicitly trusted proxies, admission
 policy, proof of work, Pact-authenticated control, rendezvous, leases and
 cleanup. The public publisher and consumer runtimes support direct peer
-channels and endpoint bridging. Their CLI commands are planned.
+channels and endpoint bridging through the pub and con CLI commands.
 See [implementation progress](TASKS.md) for tested behavior.
 
 ## Index command
@@ -49,7 +49,7 @@ terminator that forwards `X-Forwarded-Proto: https`. The proxy-to-index hop
 must be protected by the deployment; forwarded client addresses are accepted
 only from configured trusted proxies.
 
-## Planned publisher and consumer commands
+## Publisher and consumer commands
 
 ```sh
 redp2p pub myserv@example.com --tcp 8080
@@ -58,7 +58,19 @@ redp2p con myserv@example.com --tcp 9000
 
 The address is `id@host[:port]`, using verified HTTPS and port 443 by default.
 A local TCP or UDP endpoint accepts `PORT` or `HOST:PORT`; a bare port uses
-loopback. These commands are not implemented yet.
+loopback. Use exactly one of `--tcp` or `--udp`. The publisher connects
+to the local service; the consumer listens locally and opens independent
+channels for local peers. Consumer port zero selects an available port.
+Use `--ca FILE` to trust a private CA, `--pass PASS` for publisher
+admission and `--timeout MS` for connection timeout. Native certificate
+verification remains enabled. STUN endpoints and credentials are obtained
+from the index, and HashWX is selected by the library.
+
+Each command prints `port=N` after successful open. It releases its bridge
+on SIGINT or SIGTERM. Association errors are reported without closing other
+channels; open failures and reported errors result in nonzero exit status.
+Invalid arguments return status 2. The library owns the entire bridge
+and channel lifecycle.
 
 ## Documentation
 

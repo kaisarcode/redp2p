@@ -212,13 +212,13 @@ Treat the user's instruction to continue as confirmation of validation.
 
 - [x] Extend idx with private STUN bind/advertised endpoint and positive PoW
     policy; preserve HTTP/HTTPS and native TLS identity rules.
-- [ ] Implement pub and con commands using the public library only, with
+- [x] Implement pub and con commands using the public library only, with
     `id@host[:port]`, implicit verified HTTPS and `--tcp` or `--udp` endpoints.
 - [x] Reject non-HTTPS index client transports and non-HashWX challenges in
     the shared client.
-- [ ] Verify pub/con argument handling preserves those client requirements
+- [x] Verify pub/con argument handling preserves those client requirements
     and needs no manual STUN endpoint or credentials.
-- [ ] Verify the CLI delegates endpoint bridging and channel lifetime to the
+- [x] Verify the CLI delegates endpoint bridging and channel lifetime to the
     public REDP2P API without direct networking or protocol composition.
 - [x] Implement help, version, argument validation and meaningful exit status.
 - [x] Test a separate idx process and HTTP request against its bound port.
@@ -267,6 +267,22 @@ options. Zero registration effort remains independent. HTTP/HTTPS and
 native certificate/key handling are unchanged. The existing process test
 covers valid settings and rejects invalid endpoint and policy arguments.
 Implementation is complete; local validation is pending.
+
+### Stage 7 publisher and consumer CLI
+
+Both commands parse the compact publication address and one local TCP or
+UDP endpoint. They pass the authority to the existing verified HTTPS
+client through the public bridge API. Optional CA, publisher admission
+password and connection timeout configure the existing public options.
+No client STUN, credentials, PoW backend or insecure TLS options exist.
+Source review confirms the CLI includes only the public REDP2P header
+and delegates bridge open, bound port and close to the library. The
+process test checks invalid authorities, endpoint bounds, exclusive modes,
+forbidden options and runtime failure after valid argument parsing.
+Shared client tests already cover native TLS verification and HashWX.
+Association errors are reported without stopping other associations.
+Stage 7 implementation and test coverage are complete; local validation
+is pending. Stage 8 owns separate-process application traffic tests.
 
 ### Stage 6 KCS correction
 

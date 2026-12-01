@@ -28,10 +28,11 @@ local TCP/UDP bridges are complete. The user confirmed KCS, all builds,
 native and Wine tests passed at `be1b8c72` after integrating librstrm
 v1.1.0. Stream completion uses the final disconnect callback, without
 a fixed drain timer. Final UDP delivery remains subject to the transport.
-Stage 7 starts with the index CLI exposing private STUN endpoint and
-authorization options through the existing public library. The process
-test covers these options. Local validation of this increment is pending.
-Next implement the public-library-only publisher and consumer CLI commands.
+Stage 7 is implemented: idx configures private STUN and authorization,
+and pub/con delegate to the public endpoint bridge API. Argument tests
+cover HTTPS-only syntax, endpoint bounds and forbidden options. Local
+validation is pending. Stage 8 starts with separate-process TCP/UDP
+integration tests and multiple independent consumers.
 
 ## Repository and scope
 
@@ -39,7 +40,7 @@ Next implement the public-library-only publisher and consumer CLI commands.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [be1b8c72](https://gitlab.com/kaisarcode/redp2p/-/commit/be1b8c7245ee5228057a631f154e61c435616767).
-- Current source: `slave`, Stage 7 index CLI.
+- Current source: `slave`, Stage 7 CLI complete.
     Check each completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
@@ -144,7 +145,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `record.c/.h` | Authenticated peer records and bounded replay window. |
 | `route.c/.h` | Expiring endpoint checks and authenticated path admission. |
 | `connection.c/.h` | Scoped rendezvous, candidate exchange and peer establishment. |
-| `redp2p.c` | CLI: idx, help, version. |
+| `redp2p.c` | CLI: idx, pub, con, help, version. |
 | `test.c` | Artifact and integration contract tests. |
 
 The index is implemented and exposes its public open, port, list and close
@@ -183,7 +184,7 @@ preempted. No direct peer relationship is created yet.
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
 | 6. Transport and public runtimes | Complete; user validated at be1b8c72. |
-| 7. CLI | idx STUN options implemented; local validation and pub/con pending. |
+| 7. CLI | Complete implementation; local validation pending. |
 | 8. Integration | Pending. |
 
 ### Direct connectivity
@@ -290,7 +291,7 @@ independent processes and multiple simultaneous consumers.
 
 ## CLI contract
 
-The implemented command is:
+The implemented index command is:
 
 ```sh
 redp2p idx 127.0.0.1:9876
@@ -298,22 +299,25 @@ redp2p idx 127.0.0.1:9876
 
 CLI help follows the KCLIB Usage, Commands and Options layout with
 aligned descriptions and implemented commands only. Use `redp2p --help`
-and `redp2p idx --help` for the respective syntax.
+and each command's `--help` for the respective syntax.
 
 Index options include `--url`, `--proxy`, `--cert`, `--key`,
 `--pass`, `--vip`, `--reserved`, `--max-pub`, `--max-pending`,
-`--max-request`, `--lease` and `--pow`. No pow-backend option.
+`--max-request`, `--lease`, `--pow`, `--stun-bind`, `--stun-public`,
+`--stun-pow` and `--stun-lease`. No pow-backend option.
 
-Planned, not implemented:
+Publisher and consumer commands:
 
 ```sh
 redp2p pub myserv@example.com --tcp 8080
 redp2p con myserv@example.com --tcp 9000
 ```
 
-Preserve the compact positional authority syntax. Support TCP and UDP local
-endpoints; a bare local service port means loopback. The network client
-always uses verified HTTPS regardless of the index backend configuration.
+The compact positional authority uses verified HTTPS with port 443 by
+default. TCP and UDP local endpoints accept a port or host and port.
+Bare local ports use loopback. The CLI delegates to the public bridge API.
+Optional CA, publisher password and timeout configure the existing
+library options. No client STUN configuration is required.
 
 ## Dependencies and build
 

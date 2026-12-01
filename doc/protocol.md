@@ -6,10 +6,10 @@ contracts of the
 [previous implementation](https://github.com/kaisarcode/libredp2p-bkp) as the
 behavioral reference. The public API is defined in `src/libredp2p.h`. The
 private binary envelope, bounded field codec, HTTP/TLS transport, index
-operations and authenticated rendezvous are implemented. Publisher and
-consumer public runtimes remain future work. The private STUN contract
-below supersedes the previously implemented optional STUN and activation
-behavior; the existing implementation is pending reconciliation.
+operations, authenticated rendezvous, public publisher and consumer
+runtimes and endpoint bridges are implemented. The CLI configures the
+public index and bridge operations; it does not implement networking.
+The private STUN contract replaces the earlier optional STUN behavior.
 
 ## Topology
 

@@ -421,7 +421,8 @@ Publisher and consumer commands accept
 a compact `id@host[:port]` address, implicit verified HTTPS, trust configuration
 and no client STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
 also accepting `HOST:PORT` and bracketed IPv6. Bare local ports bind or connect
-to loopback. Use concise long options for additional configuration.
+to loopback. Use `--ca FILE` for a private trust anchor, `--pass PASS` for publisher
+admission and `--timeout MS` for connection timeout.
 The CLI passes the local service or listener configuration to the public
 REDP2P library. The library performs all endpoint bridging, independent
 connection management and protocol operations. The CLI is a thin wrapper

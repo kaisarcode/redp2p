@@ -80,8 +80,8 @@ static int endpoint(char *value, const char **out_host, uint16_t *out_port) {
     }
     if (separator == host) return 0;
     for (const char *p = host; p < separator; ++p)
-        if ((unsigned char)*p <= 32 || *p == '/' || *p == '[' || *p == ']')
-            return 0;
+        if ((unsigned char)*p <= 32 || *p == '/' || *p == '[' ||
+            *p == ']' || *p == '@' || *p == '?' || *p == '#') return 0;
     *separator = 0;
     *out_host = host;
     *out_port = (uint16_t)port;
@@ -117,11 +117,13 @@ static void *identity_file(const char *path, size_t *size) {
 static void usage(void) {
     puts("Usage: redp2p <command> [arguments] [options]");
     puts("\nCommands:");
-    puts("  idx [<host>:<port>]     Run the signaling index");
+    puts("  idx [<host>:<port>]  Run the signaling index");
+    puts("  pub <id>@<index>     Publish a local service");
+    puts("  con <id>@<index>     Consume a published service");
     puts("\nOptions:");
-    puts("  -h, --help              Show this help");
-    puts("  -v, --version           Show version");
-    puts("\nRun 'redp2p idx --help' for index options.");
+    puts("  -h, --help           Show this help");
+    puts("  -v, --version        Show version");
+    puts("\nRun 'redp2p <command> --help' for command options.");
 }
 
 /**
@@ -199,8 +201,7 @@ static int run_index(int argc, char **argv) {
         } else if (!strcmp(name, "--stun-public")) {
             if (!endpoint(value, &options.stun_public_host,
                 &options.stun_public_port)) goto done;
-        }
-        else if (!strcmp(name, "--proxy"))
+        } else if (!strcmp(name, "--proxy"))
             proxies[options.trusted_proxy_count++] = value;
         else if (!strcmp(name, "--vip")) {
             char *separator = strchr(value, ':');
@@ -265,8 +266,185 @@ done:
 }
 
 /**
- * Print CLI metadata or diagnose an unavailable operation.
- * @return Zero for help or version and two for invalid arguments.
+ * Validate the compact publication and HTTPS authority syntax.
+ * @return Nonzero for a valid publication address.
+ */
+static int publication_address(char *value, const char **id,
+    const char **index) {
+    char *at = strchr(value, '@');
+    if (!at || at == value || (size_t)(at - value) > KC_REDP2P_ID_MAX)
+        return 0;
+    for (const char *p = value; p < at; ++p)
+        if ((*p < 'a' || *p > 'z') && (*p < 'A' || *p > 'Z') &&
+            (*p < '0' || *p > '9')) return 0;
+    const char *host = at + 1, *end, *port = NULL;
+    int ipv6 = *host == '[';
+    if (ipv6) {
+        ++host;
+        end = strchr(host, ']');
+        if (!end || (end[1] && end[1] != ':')) return 0;
+        if (end[1]) port = end + 2;
+    } else {
+        end = strchr(host, ':');
+        if (end) port = end + 1;
+        else end = host + strlen(host);
+    }
+    if (end == host || end - host > 255) return 0;
+    for (const char *p = host; p < end; ++p)
+        if ((*p < 'a' || *p > 'z') && (*p < 'A' || *p > 'Z') &&
+            (*p < '0' || *p > '9') && *p != '.' && *p != '-' &&
+            (!ipv6 || *p != ':')) return 0;
+    size_t n;
+    if (port && (!numeric(port, UINT16_MAX, &n) || !n)) return 0;
+    *at = 0;
+    *id = value;
+    *index = at + 1;
+    return 1;
+}
+
+/**
+ * Parse a local service or listener endpoint with a loopback default.
+ * @return Nonzero for a valid local endpoint.
+ */
+static int local_endpoint(char *value, const char **host, uint16_t *port) {
+    size_t n;
+    if (numeric(value, UINT16_MAX, &n)) {
+        *host = NULL;
+        *port = (uint16_t)n;
+        return 1;
+    }
+    return endpoint(value, host, port);
+}
+
+/**
+ * Print the endpoint command's supported arguments.
+ * @return void.
+ */
+static void bridge_help(int publishing) {
+    printf("Usage: redp2p %s <id>@<host>[:<port>] [options]\n",
+        publishing ? "pub" : "con");
+    puts("\nOptions:");
+    puts("  --tcp <endpoint>  Local TCP endpoint");
+    puts("  --udp <endpoint>  Local UDP endpoint");
+    puts("  --ca <file>       Trusted TLS CA certificate file");
+    if (publishing)
+        puts("  --pass <pass>     Publication password");
+    puts("  --timeout <ms>    Connection timeout in milliseconds");
+    puts("  -h, --help        Show this help");
+    puts("\nChoose exactly one of --tcp or --udp.");
+    puts("Endpoints accept PORT or HOST:PORT; bare ports use loopback.");
+    puts("Index access uses verified HTTPS, with port 443 by default.");
+    if (!publishing) puts("Use local port 0 to select an available port.");
+}
+
+/**
+ * Report an association or runtime error without closing other channels.
+ * @return void.
+ */
+static void bridge_error(int status, void *context) {
+    const char *role = context;
+    fprintf(stderr, "redp2p %s: %s\n", role, kc_redp2p_strerror(status));
+    atomic_store(&listener_error, status);
+}
+
+/**
+ * Run a local service or listener using the public bridge contract.
+ * @return Zero on orderly shutdown, one on failure or two on invalid input.
+ */
+static int run_bridge(int argc, char **argv, int publishing) {
+    kc_redp2p_bridge_t *bridge = NULL;
+    kc_redp2p_bridge_options_t options = {0};
+    kc_redp2p_publisher_options_t pub = {0};
+    kc_redp2p_consumer_options_t con = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    const char *role = publishing ? "pub" : "con";
+    const char *id = NULL, *index = NULL, *ca = NULL, *pass = NULL;
+    unsigned timeout = 0;
+    int mode = 0, result = 2;
+    if (argc == 3 && (!strcmp(argv[2], "--help") ||
+        !strcmp(argv[2], "-h"))) {
+        bridge_help(publishing);
+        return 0;
+    }
+    if (argc < 3 || !publication_address(argv[2], &id, &index)) goto done;
+    for (int i = 3; i < argc; ++i) {
+        const char *name = argv[i];
+        if (++i >= argc) goto done;
+        char *value = argv[i];
+        if (!strcmp(name, "--tcp") || !strcmp(name, "--udp")) {
+            if (mode || !local_endpoint(value, &options.host,
+                &options.port)) goto done;
+            mode = !strcmp(name, "--tcp") ? KC_REDP2P_TCP : KC_REDP2P_UDP;
+        } else if (!strcmp(name, "--ca") && !ca && *value) ca = value;
+        else if (publishing && !strcmp(name, "--pass") && !pass && *value)
+            pass = value;
+        else if (!strcmp(name, "--timeout") && !timeout) {
+            size_t n;
+            if (!numeric(value, UINT_MAX, &n) || !n) goto done;
+            timeout = (unsigned)n;
+        } else goto done;
+    }
+    if (!mode || (publishing && !options.port)) goto done;
+    result = 1;
+    if (ca) {
+        tls.ca = identity_file(ca, &tls.ca_size);
+        if (!tls.ca) {
+            fprintf(stderr, "redp2p %s: cannot read TLS CA\n", role);
+            goto done;
+        }
+    }
+    if (publishing) {
+        pub.index = index;
+        pub.id = id;
+        pub.protocol = mode;
+        pub.password = pass;
+        pub.connect_timeout_ms = timeout;
+        pub.tls = ca ? &tls : NULL;
+        pub.error = bridge_error;
+        pub.userdata = (void *)role;
+        options.publisher = &pub;
+    } else {
+        con.index = index;
+        con.id = id;
+        con.protocol = mode;
+        con.connect_timeout_ms = timeout;
+        con.tls = ca ? &tls : NULL;
+        con.error = bridge_error;
+        con.userdata = (void *)role;
+        options.consumer = &con;
+    }
+    signal(SIGINT, stop);
+    signal(SIGTERM, stop);
+    int rc = kc_redp2p_bridge_open(&bridge, &options);
+    uint16_t port = options.port;
+    if (!rc && !publishing) rc = kc_redp2p_bridge_port(bridge, &port);
+    if (rc) {
+        fprintf(stderr, "redp2p %s: %s\n", role, kc_redp2p_strerror(rc));
+        goto done;
+    }
+    printf("port=%u\n", (unsigned)port);
+    fflush(stdout);
+    while (!stopped) {
+#ifdef _WIN32
+        Sleep(100);
+#else
+        struct timespec delay = {0, 100000000};
+        nanosleep(&delay, NULL);
+#endif
+    }
+    result = atomic_load(&listener_error) != 0;
+done:
+    if (result == 2)
+        fprintf(stderr, "redp2p %s: invalid options; see %s --help\n",
+            role, role);
+    kc_redp2p_bridge_close(bridge);
+    free((void *)tls.ca);
+    return result;
+}
+
+/**
+ * Dispatch one command or print global metadata.
+ * @return Zero for success, one on failure or two on invalid input.
  */
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))) {
@@ -278,6 +456,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "idx")) return run_index(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "pub")) return run_bridge(argc, argv, 1);
+    if (argc >= 2 && !strcmp(argv[1], "con")) return run_bridge(argc, argv, 0);
     fputs("redp2p: unsupported command; see --help\n", stderr);
     return 2;
 }
