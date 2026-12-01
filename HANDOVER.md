@@ -31,17 +31,18 @@ endpoint bridging belongs to the library, with a thin CLI wrapper.
 Stage 6 now owns the public bridge contract, publisher and consumer endpoint
 composition and direct library tests. UDP datagram semantics are complete;
 the 59-case suite was user-confirmed at `ba524a35`. A public runtime
-and bridge implementation checkpoint is now present. Continue with
-contract review and direct public runtime/bridge integration tests.
+and bridge implementation is now present. Stage 6 implementation and
+coverage are complete with 63 named tests; local build and validation are
+pending. Continue with Stage 7 only after correcting any reported failures.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [dca10db6](https://gitlab.com/kaisarcode/redp2p/-/commit/dca10db67a17afc33e1c3a4f7ad701e6eda00e71).
+- Validated source checkpoint: [ba524a35](https://gitlab.com/kaisarcode/redp2p/-/commit/ba524a3515adcbf5f0df1b97e50e3eae031d10fb).
 - Current source: `slave`, public runtime and bridge implementation.
-    User confirmed continuation after `dca10db6` (59-case suite).
+    User confirmed continuation after `ba524a35` (59-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 6 in TASKS.md, one task per increment. Check each
     completed task immediately and record local validation separately.
@@ -186,7 +187,7 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | TCP composition and UDP semantics complete; resource limits next. |
+| 6. Transport and public runtimes | Implementation and test coverage complete; local validation pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
 
@@ -354,8 +355,8 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 59 named cases in Linux and Wine (57 without entropy wrappers).
-Local validation of the updated UDP integration case is pending.
+declares 63 named cases in Linux and Wine (61 without entropy wrappers).
+Local validation of the public runtime and bridge cases is pending.
 The user confirmed local validation of 58 cases at `8e26dd39` by
 requesting continuation. Separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.

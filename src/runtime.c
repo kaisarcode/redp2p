@@ -78,6 +78,7 @@ struct kc_redp2p_client {
     int shutdown_sent;
     int remote_eof;
     int local_shutdown;
+    int local_blocked;
     int local_ended;
     int graceful;
     int reason;
@@ -327,6 +328,18 @@ static void service_receive(kc_netl_peer_t *peer, const void *data,
 }
 
 /**
+ * Resume local service output when its rejected write fits.
+ * @return void.
+ */
+static void service_drain(kc_netl_peer_t *peer, void *context) {
+    (void)peer;
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    c->local_blocked = 0;
+    unlock(c->owner);
+}
+
+/**
  * Record local service EOF after its previously received bytes.
  * @return void.
  */
@@ -402,6 +415,18 @@ static void listener_receive(kc_netl_peer_t *peer, const void *data,
 }
 
 /**
+ * Resume one listener peer after its output queue drains.
+ * @return void.
+ */
+static void listener_drain(kc_netl_peer_t *peer, void *context) {
+    runtime *r = context;
+    lock(r);
+    kc_redp2p_client_t *c = local_find(r, peer);
+    if (c) c->local_blocked = 0;
+    unlock(r);
+}
+
+/**
  * Record a local listener peer's directional EOF.
  * @return void.
  */
@@ -471,6 +496,7 @@ static int service_open(kc_redp2p_client_t *c) {
     o.tcp_mode = KC_NETL_TCP_CONNECT;
     o.connect = service_connect;
     o.remote_eof = service_eof;
+    o.drain = service_drain;
     o.disconnect_ex = service_disconnect;
     o.max_total_queued_bytes = o.max_queued_bytes;
     return net_status(kc_netl_open(&c->local, &o, service_receive, NULL,
@@ -487,6 +513,7 @@ static int listener_open(runtime *r) {
     o.udp_mode = KC_NETL_UDP_BIND;
     o.connect = listener_connect;
     o.remote_eof = listener_eof;
+    o.drain = listener_drain;
     o.disconnect_ex = listener_disconnect;
     int rc = net_status(kc_netl_open(&r->listener, &o, listener_receive,
         NULL, listener_error, r));
@@ -733,7 +760,7 @@ static int local_output(kc_redp2p_client_t *c) {
         int had_data = p != NULL;
         int rc = KC_REDP2P_OK;
         if (c->stream) {
-            if (!c->peer) {
+            if (!c->peer || c->local_blocked) {
                 unlock(r);
                 return KC_REDP2P_OK;
             }
@@ -743,6 +770,7 @@ static int local_output(kc_redp2p_client_t *c) {
                 if (n > r->limit) n = r->limit;
                 rc = net_status(kc_netl_peer_send(c->peer,
                     p->data + p->offset, n));
+                if (rc == KC_REDP2P_EBUSY) c->local_blocked = 1;
                 if (!rc) {
                     p->offset += n;
                     if (p->offset == p->size) pop(&c->incoming);
@@ -832,9 +860,12 @@ static void channel_close(runtime *r, size_t i, int reason) {
         kc_netl_peer_abort(c->peer);
     unlock(r);
     if (c->admitted && !c->graceful &&
-        reason != KC_REDP2P_REASON_REMOTE_CLOSE)
-        (void)redp2p_connection_send(&c->connection, REDP2P_RECORD_CLOSE,
-            NULL, 0);
+        reason != KC_REDP2P_REASON_REMOTE_CLOSE) {
+        int sent = redp2p_connection_send(&c->connection,
+            REDP2P_RECORD_CLOSE, NULL, 0);
+        if (!sent && !r->publishing)
+            for (unsigned n = 0; n < 10; ++n) pause_owner();
+    }
     kc_netl_close(c->local);
     redp2p_stream_close(c->stream);
     int rc = redp2p_connection_close(&c->connection);
@@ -909,6 +940,7 @@ static void release_runtime(runtime *r) {
         channel_close(r, i, r->failure ?
             KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
     if (r->publication.target) {
+        if (r->target.timeout > 1000) r->target.timeout = 1000;
         int rc = redp2p_publication_close(&r->publication);
         if (r->publication.grant.remote)
             rc = redp2p_publication_close(&r->publication);

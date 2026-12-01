@@ -187,25 +187,25 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Validate backpressure, ordered byte delivery, EOF and directional shutdown
     composition through libnetl's public options, callbacks and peer operations.
 - [x] Preserve UDP datagram boundaries and unreliable delivery semantics.
-- [ ] Implement bounded send/receive resources and transport error propagation.
-- [ ] Integrate the publication lifecycle with the running UDP transport and
+- [x] Implement bounded send/receive resources and transport error propagation.
+- [x] Integrate the publication lifecycle with the running UDP transport and
     public publisher handle; drive service from its owning runtime.
-- [ ] Integrate consumer rendezvous and established channels into the public
+- [x] Integrate consumer rendezvous and established channels into the public
     consumer handle; preserve synchronous open and application admission.
-- [ ] Keep the publisher active while accepting multiple consumers.
-- [ ] Implement orderly deregistration and failure cleanup.
-- [ ] Implement independent client response, close and publisher-wide shutdown.
-- [ ] Test TCP and UDP bidirectional transfer, packet loss and reordering,
+- [x] Keep the publisher active while accepting multiple consumers.
+- [x] Implement orderly deregistration and failure cleanup.
+- [x] Implement independent client response, close and publisher-wide shutdown.
+- [x] Test TCP and UDP bidirectional transfer, packet loss and reordering,
     backpressure, half-close, timeouts, isolation and close races.
-- [ ] Test concurrent consumers, renewal, replacement rejection, reconnection
+- [x] Test concurrent consumers, renewal, replacement rejection, reconnection
     and independence of client lifetimes.
-- [ ] Define the public local endpoint bridge API, ownership, readiness and
+- [x] Define the public local endpoint bridge API, ownership, readiness and
     failure contracts while retaining callback-based direct channels.
-- [ ] Implement library-owned publisher TCP/UDP service bridging, including
+- [x] Implement library-owned publisher TCP/UDP service bridging, including
     independent local service connections, bounded queues and half-close.
-- [ ] Implement library-owned consumer TCP/UDP listener bridging, including
+- [x] Implement library-owned consumer TCP/UDP listener bridging, including
     independent local peer associations, rendezvous and cleanup.
-- [ ] Test public endpoint bridges directly without the CLI, including
+- [x] Test public endpoint bridges directly without the CLI, including
     backpressure, directional EOF, datagram boundaries and concurrent peers.
 
 ## 7. CLI
@@ -251,8 +251,17 @@ publisher drives its shared publication and session table; each consumer
 association owns an independent direct socket and rendezvous. Local peer
 callbacks copy bytes and clear borrowed peer references; the owner advances
 protocol state and callbacks. Bridge readiness and close operations are
-available through the public API. Tests and final contract review follow;
-no local compilation or validation is claimed at this checkpoint.
+available through the public API. Added public native/Wine integration cases for TCP and UDP direct channels
+and library-owned bridges. The public tests exercise independent concurrent
+consumers, replacement rejection, reconnect, callback-close, directional EOF,
+queue limits and publisher-wide shutdown. The bridge tests drive real local
+TCP and UDP peers, separate service associations and local drain/EOF.
+The private TCP test deliberately loses protected traffic before dispatch;
+existing UDP, renewal, timeout and replay cases remain. Stage 6 implementation
+and coverage are complete; local compilation and validation of the 63-case
+suite are pending. Local TCP receive overflow is terminal because libnetl
+1.2.1 exposes no public receive-pause operation. UDP close is best effort;
+consumer close gives the network worker a bounded opportunity to send it.
 
 ### Unreliable datagram semantics
 

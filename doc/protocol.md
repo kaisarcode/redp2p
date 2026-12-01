@@ -1063,3 +1063,14 @@ assigned listener port, and the actual port is returned by the bridge port
 query. Local endpoints default to loopback. Bridge mode uses the role error
 callback but no direct application receive or admission callbacks. The CLI
 uses only the public bridge operations and never manages individual sockets.
+
+The runtime copies accepted outgoing bytes to bounded per-channel queues.
+Reliable streams additionally retain their own bounded protocol buffers.
+A drain notification allows retry after the rejected write fits. Local TCP
+output waits for libnetl's drain callback and retains the original bytes.
+Local TCP receive overflow terminates the affected association because the
+pinned libnetl API cannot pause reads; UDP overflow may lose datagrams.
+UDP close records are best effort on the unreliable transport. The owner
+joins its workers and releases network state while retaining owned public
+handles until their explicit close. The bridge API supports concurrent
+independent local peers and owns every endpoint it opens.
