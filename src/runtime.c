@@ -79,6 +79,7 @@ struct kc_redp2p_client {
     int remote_eof;
     int local_shutdown;
     int local_ended;
+    int graceful;
     int reason;
     int failure;
 };
@@ -99,6 +100,7 @@ struct runtime {
     kc_redp2p_client_t *clients[REDP2P_SESSION_LIMIT];
     void *ca;
     char *password;
+    char bind_host[256];
     char host[256];
     uint16_t port;
     size_t limit;
@@ -728,6 +730,7 @@ static int local_output(kc_redp2p_client_t *c) {
             return KC_REDP2P_OK;
         }
         packet *p = c->incoming.head;
+        int had_data = p != NULL;
         int rc = KC_REDP2P_OK;
         if (c->stream) {
             if (!c->peer) {
@@ -758,7 +761,7 @@ static int local_output(kc_redp2p_client_t *c) {
         unlock(r);
         if (rc == KC_REDP2P_EBUSY) return KC_REDP2P_OK;
         if (rc) return rc;
-        if (!p) break;
+        if (!had_data) break;
     }
     return KC_REDP2P_OK;
 }
@@ -794,8 +797,10 @@ static int channel_service(kc_redp2p_client_t *c) {
     if (!rc && c->stream && c->shutdown_sent && c->remote_eof &&
         redp2p_stream_shutdown_complete(c->stream)) {
         lock(r);
-        if (!r->bridging || (c->local_ended && !c->incoming.head))
+        if (!r->bridging || (c->local_ended && !c->incoming.head)) {
+            c->graceful = 1;
             c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+        }
         unlock(r);
     }
     return rc;
@@ -826,7 +831,8 @@ static void channel_close(runtime *r, size_t i, int reason) {
     if (r->bridging && c->peer && !r->publishing)
         kc_netl_peer_abort(c->peer);
     unlock(r);
-    if (c->admitted && reason != KC_REDP2P_REASON_REMOTE_CLOSE)
+    if (c->admitted && !c->graceful &&
+        reason != KC_REDP2P_REASON_REMOTE_CLOSE)
         (void)redp2p_connection_send(&c->connection, REDP2P_RECORD_CLOSE,
             NULL, 0);
     kc_netl_close(c->local);
@@ -890,28 +896,41 @@ static void publication_service(runtime *r) {
 }
 
 /**
- * Release every runtime-owned endpoint and configuration allocation.
+ * Stop network resources while preserving the caller-owned handle.
  * @return void.
  */
-static void destroy(runtime *r) {
-    if (!r) return;
+static void release_runtime(runtime *r) {
     lock(r);
     r->stop = 1;
     unlock(r);
     kc_netl_close(r->listener);
     r->listener = NULL;
     for (size_t i = 0; i < r->capacity; ++i)
-        channel_close(r, i, KC_REDP2P_REASON_LOCAL_CLOSE);
+        channel_close(r, i, r->failure ?
+            KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
     if (r->publication.target) {
         int rc = redp2p_publication_close(&r->publication);
         if (r->publication.grant.remote)
             rc = redp2p_publication_close(&r->publication);
         if (rc && rc != KC_REDP2P_EAUTH) report(r, rc);
         kc_pact_free(r->publication.grant.remote);
+        memset(&r->publication, 0, sizeof(r->publication));
     }
     redp2p_sessions_close(r->sessions);
+    r->sessions = NULL;
     redp2p_direct_close(r->direct);
+    r->direct = NULL;
     kc_pact_close(r->trust);
+    r->trust = NULL;
+}
+
+/**
+ * Release configuration and the caller-owned runtime allocation.
+ * @return void.
+ */
+static void destroy(runtime *r) {
+    if (!r) return;
+    release_runtime(r);
     if (r->password) {
         volatile char *p = r->password;
         for (size_t i = 0, n = strlen(r->password); i < n; ++i) p[i] = 0;
@@ -978,21 +997,21 @@ static void *worker(void *context) {
             if (!rc) rc = c->failure;
             if (!reason) reason = c->reason;
             unlock(r);
-            if (rc && !reason) reason = rc == KC_REDP2P_ETIMEOUT ?
-                KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
+            if (rc && !reason) {
+                reason = rc == KC_REDP2P_ETIMEOUT ?
+                    KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
+                if (r->bridging) report(r, rc);
+            }
             if (reason) channel_close(r, i, reason);
         }
         pause_owner();
     }
     lock(r);
     r->stop = 1;
-    int self = r->self_release;
     unlock(r);
-    for (size_t i = 0; i < r->capacity; ++i)
-        channel_close(r, i, r->failure ?
-            KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
+    release_runtime(r);
     lock(r);
-    self = r->self_release;
+    int self = r->self_release;
     unlock(r);
     if (self) {
 #ifdef _WIN32
@@ -1127,9 +1146,12 @@ static int consumer_open(runtime *r) {
     kc_redp2p_client_t *c = reserve(r);
     if (!c) return KC_REDP2P_ENOMEM;
     int rc = consumer_start(c);
-    while (!rc && !c->admitted) {
-        rc = channel_service(c);
-        if (!rc && !c->admitted) pause_owner();
+    while (!rc) {
+        rc = redp2p_connection_service(&c->connection);
+        if (!rc) return admit(c);
+        if (rc != KC_REDP2P_NOT_FOUND) break;
+        rc = redp2p_sessions_service(c->sessions, now_ms(), NULL, NULL);
+        if (!rc) pause_owner();
     }
     return rc;
 }
@@ -1144,12 +1166,21 @@ static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
     if (pub) {
         r->pub = *pub;
         r->capacity = pub->max_clients ? pub->max_clients : CLIENT_DEFAULT;
-        if (r->capacity > REDP2P_SESSION_LIMIT) return KC_REDP2P_EINVAL;
+        if (r->capacity > REDP2P_SESSION_LIMIT) {
+            r->capacity = 0;
+            return KC_REDP2P_EINVAL;
+        }
         return configure(r, pub->index, pub->id, pub->protocol, pub->tls,
             pub->password, pub->max_queued_bytes, pub->connect_timeout_ms);
     }
     r->con = *con;
     r->capacity = 1;
+    if (con->bind_host) {
+        if (strlen(con->bind_host) >= sizeof(r->bind_host))
+            return KC_REDP2P_EINVAL;
+        strcpy(r->bind_host, con->bind_host);
+        r->con.bind_host = r->bind_host;
+    }
     return configure(r, con->index, con->id, con->protocol, con->tls,
         NULL, con->max_queued_bytes, con->connect_timeout_ms);
 }
@@ -1329,7 +1360,10 @@ int kc_redp2p_bridge_open(kc_redp2p_bridge_t **out,
     if (!rc) {
         if (options->max_peers) r->capacity = options->max_peers;
         else if (!p) r->capacity = CLIENT_DEFAULT;
-        if (r->capacity > REDP2P_SESSION_LIMIT) rc = KC_REDP2P_EINVAL;
+        if (r->capacity > REDP2P_SESSION_LIMIT) {
+            r->capacity = 0;
+            rc = KC_REDP2P_EINVAL;
+        }
     }
     if (!rc && p) rc = publisher_start(r);
     if (!rc && c) {
