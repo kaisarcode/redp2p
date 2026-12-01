@@ -116,6 +116,8 @@ struct runtime {
     int launched;
     int failure;
     int index_error;
+    int progressing;
+    kc_redp2p_client_t *active_channel;
 #ifdef _WIN32
     CRITICAL_SECTION mutex;
     HANDLE worker;
@@ -619,6 +621,10 @@ static int admit(kc_redp2p_client_t *c) {
     if (!rc && r->bridging && r->publishing) rc = service_open(c);
     if (rc) return rc;
     lock(r);
+    if (r->stop || r->failure || c->reason || c->failure) {
+        unlock(r);
+        return KC_REDP2P_OK;
+    }
     c->admitted = 1;
     unlock(r);
     if (!r->bridging && r->publishing && r->pub.connect)
@@ -806,6 +812,10 @@ static int channel_service(kc_redp2p_client_t *c) {
         int rc = consumer_start(c);
         if (rc) return rc;
     }
+    lock(r);
+    int stopped = r->stop || r->failure || c->reason || c->failure;
+    unlock(r);
+    if (stopped) return KC_REDP2P_OK;
     if (!c->admitted) {
         int rc = redp2p_connection_service(&c->connection);
         if (rc && rc != KC_REDP2P_NOT_FOUND) return rc;
@@ -900,6 +910,10 @@ static void publication_service(runtime *r) {
     redp2p_pending_batch batch;
     if (r->publication.terminal) return;
     int rc = redp2p_publication_service(&r->publication, &batch);
+    lock(r);
+    int stopped = r->stop || r->failure;
+    unlock(r);
+    if (stopped) return;
     if (rc) {
         if (r->index_error != rc) report(r, rc);
         r->index_error = rc;
@@ -936,6 +950,8 @@ static void release_runtime(runtime *r) {
     lock(r);
     r->stop = 1;
     unlock(r);
+    r->target.progress = NULL;
+    r->target.progress_context = NULL;
     kc_netl_close(r->listener);
     r->listener = NULL;
     if (r->bridging && !r->publishing) {
@@ -987,6 +1003,75 @@ static void destroy(runtime *r) {
 }
 
 /**
+ * Service the publisher's shared socket on the owning runtime.
+ * @return Transport status.
+ */
+static int publisher_service(runtime *r) {
+    if (!r->publishing) return KC_REDP2P_OK;
+    int rc = redp2p_sessions_service(r->sessions, now_ms(),
+        publisher_input, r);
+    if (rc) {
+        lock(r);
+        r->failure = rc;
+        unlock(r);
+    }
+    return rc;
+}
+
+/**
+ * Advance channel I/O and retire finished channels on their sole owner.
+ * During signaling, exclude pending channels and the outer active channel.
+ * @return void.
+ */
+static void service_channels(runtime *r, int established_only) {
+    for (size_t i = 0; i < r->capacity; ++i) {
+        lock(r);
+        kc_redp2p_client_t *c = r->clients[i];
+        int stop = r->stop || r->failure;
+        int skip = !c || (established_only &&
+            (!c->admitted || c == r->active_channel));
+        int reason = c ? c->reason : 0;
+        int rc = c ? c->failure : 0;
+        if (!skip && !reason && !rc && r->bridging &&
+            r->registration.mode == KC_REDP2P_UDP &&
+            now_ms() - c->activity >= r->idle)
+            reason = KC_REDP2P_REASON_TIMEOUT;
+        unlock(r);
+        if (stop) break;
+        if (skip) continue;
+        if (!established_only) r->active_channel = c;
+        if (!reason && !rc) rc = channel_service(c);
+        lock(r);
+        if (!rc) rc = c->failure;
+        if (!reason) reason = c->reason;
+        unlock(r);
+        if (rc && !reason) {
+            reason = rc == KC_REDP2P_ETIMEOUT ?
+                KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
+            if (r->bridging) report(r, rc);
+        }
+        if (reason) channel_close(r, i, reason);
+        if (!established_only) r->active_channel = NULL;
+    }
+}
+
+/**
+ * Service only established channels while the outer signaling job waits.
+ * Grant state and pending connection transitions remain on the outer stack.
+ * @return void.
+ */
+static void signaling_progress(void *context) {
+    runtime *r = context;
+    lock(r);
+    int stopped = r->stop || r->failure;
+    unlock(r);
+    if (stopped || r->progressing) return;
+    r->progressing = 1;
+    if (!publisher_service(r)) service_channels(r, 1);
+    r->progressing = 0;
+}
+
+/**
  * Run the owning runtime, serializing channel state and callbacks.
  * @return Platform thread result.
  */
@@ -1007,6 +1092,8 @@ static void *worker(void *context) {
         if (launched) break;
         pause_owner();
     }
+    r->target.progress = signaling_progress;
+    r->target.progress_context = r;
     for (;;) {
         lock(r);
         int stop = r->stop, failure = r->failure;
@@ -1015,40 +1102,8 @@ static void *worker(void *context) {
             if (failure) report(r, failure);
             break;
         }
-        if (r->publishing) {
-            publication_service(r);
-            int rc = redp2p_sessions_service(r->sessions, now_ms(),
-                publisher_input, r);
-            if (rc) {
-                lock(r);
-                r->failure = rc;
-                unlock(r);
-                continue;
-            }
-        }
-        for (size_t i = 0; i < r->capacity; ++i) {
-            lock(r);
-            kc_redp2p_client_t *c = r->clients[i];
-            int reason = c ? c->reason : 0;
-            int rc = c ? c->failure : 0;
-            if (c && !reason && !rc && r->bridging &&
-                r->registration.mode == KC_REDP2P_UDP &&
-                now_ms() - c->activity >= r->idle)
-                reason = KC_REDP2P_REASON_TIMEOUT;
-            unlock(r);
-            if (!c) continue;
-            if (!reason && !rc) rc = channel_service(c);
-            lock(r);
-            if (!rc) rc = c->failure;
-            if (!reason) reason = c->reason;
-            unlock(r);
-            if (rc && !reason) {
-                reason = rc == KC_REDP2P_ETIMEOUT ?
-                    KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
-                if (r->bridging) report(r, rc);
-            }
-            if (reason) channel_close(r, i, reason);
-        }
+        if (r->publishing) publication_service(r);
+        if (!publisher_service(r)) service_channels(r, 0);
         pause_owner();
     }
     lock(r);

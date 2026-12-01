@@ -66,6 +66,30 @@ make all
 This builds all configured targets and requires all their toolchains.
 Cross-compilation does not itself execute the resulting software.
 
+## Linux x86_64 runtime baseline
+
+The reviewed Linux x86_64 artifacts require glibc 2.38. Use 2.38 as the
+provisional minimum for remediation validation; the supported minimum
+is confirmed only after inspecting and executing the new artifacts.
+The default Linux x86_64 GCC and its sysroot determine the runtime
+requirements of the CLI, shared library and composed dependency archives.
+Record the actual compiler version and sysroot for the validated build.
+
+Inspect the packaged CLI and shared library with:
+
+```sh
+readelf --version-info bin/linux/x86_64/redp2p
+readelf --version-info bin/linux/x86_64/libredp2p.so
+```
+
+Check that neither references a GLIBC version later than 2.38. If either
+does, rebuild all target objects and dependency archives with a compiler
+and sysroot compatible with the selected minimum. Execute the extracted
+CLI and a shared-library client on a glibc 2.38 runtime, and link and
+execute a static-library client with the flags below. Verify that the ZIP
+contains the inspected CLI, libraries and public headers. Record the
+runtime and build inputs in the remediation validation record.
+
 ## Link an application
 
 The static archive incorporates the required dependency objects.

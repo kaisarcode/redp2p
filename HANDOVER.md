@@ -8,13 +8,12 @@
 - Planning revision: `9e02e1ee2fb2b50ec1f9c87bf3013a52898270a2`.
 - Validated regression revision: `c4a0caad77ffe89feaca305a91abe0c3dae9bca5`.
 - Manifest version: `0.1.0`.
-- State: held-poll TCP and UDP regression cases implemented in src/test.c.
-    Runtime source remains unchanged. Baseline regression is confirmed.
-    The default suite temporarily excludes the two failing reproducers.
+- State: signaling isolation implemented, full 71-case suite restored,
+    consumer options contract and manifest corrected. Local validation
+    and additional recovery and shutdown coverage remain pending.
 
-Confirm the current branch head before making changes. The current tracking
-documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md). Update TASKS.md and
-this handover with each completed increment and subsequent validation result.
+Confirm the current branch head before changing files. The current
+tracking documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md).
 
 ## Preserved contracts
 
@@ -28,55 +27,41 @@ The manifest pins libb64 v1.0.1, libhttp v1.0.1, libkv v1.0.1,
 libnetl v1.2.1, libpact v1.1.0, libpow v1.0.1, librstrm v1.1.0,
 libstun v1.0.1 and libtls v1.0.2.
 
-## Findings and pending decisions
+## Signaling isolation
 
-- Blocking signaling delays established channel I/O in both native and
-    Wine. The worker and ownership design remains to be established from
-    the implementation.
-- Reviewed Linux x86_64 artifacts reference GLIBC_2.38. The supported minimum
-    runtime and corresponding toolchain remain to be selected.
-- The unused consumer password field requires documentation while preserving
-    the existing ABI.
-- The manifest repository URL requires correction.
+The private index client runs blocking HTTPS exchanges and proof solving
+in one joined job at a time. The runtime owner continues established
+peer I/O and callbacks while the job is active. STUN mapping waits use
+the same progress callback without moving socket ownership. The current
+pending channel is excluded from nested service. The owner serializes
+grant operations and consumes each completion before issuing another
+operation. There is no unbounded job queue or late independent completion.
+Initial direct consumer open remains synchronous. Runtime teardown stops
+progress and joins active work before releasing owned state.
 
-## Next increment
+## Pending work and validation
 
-Implement signaling isolation, following the next unchecked task in
-TASKS.md. Trace src/runtime.c, src/publication.c, src/connection.c and
-src/index-client.c. Preserve single ownership of channel state and UDP
-I/O, serialize grant requests and bound workers and queues. Preserve
-deadlines, cancellation and stale completion handling.
+Local validation at the baseline regression revision passed KCS and all
+21 build targets. Native and Wine each ran 71 cases: 69 passed and both
+new held-poll cases failed as expected, with state=2 and bytes=3/3.
 
-Restore the two held-poll cases to the default suite in the same commit
-that implements signaling isolation. Keep the regression cases unchanged. They require both channels to
-deliver distinct echoes within 2000 ms while a real authenticated poll
-response remains held by the HTTPS fixture. The fixture releases the
-response before cleanup and has a bounded 4500 ms watchdog.
+The new revision must pass both held-poll cases without any assertion
+changes. Add recovery and shutdown coverage for index interruption and
+pending rendezvous and verify existing admission and cleanup behavior.
 
-## Validation
+The consumer password field is reserved and ignored at its existing ABI
+offset. The manifest repository URL is canonical, with all other entries
+unchanged. The reviewed Linux x86_64 artifacts require glibc 2.38; this is
+the provisional baseline pending symbol and runtime verification described
+in [doc/build.md](doc/build.md). Verify the actual compiler and sysroot.
 
-Local validation at the regression revision recorded above passed KCS
-and all 21 build targets. Native and Wine each ran 71 tests: 69 passed
-and both new held-poll cases failed as expected. Both reported the
-channel exchange phase with state=2 and bytes=3/3. The baseline defect
-is confirmed. Final acceptance requires both regression cases to pass.
-
-Until the fix is implemented, the native Linux and Wine default suites
-run the original 69 cases. The runner retains the held-poll TCP and UDP
-reproducers as individually selectable cases 70 and 71. These cases still
-fail on the unchanged runtime. Their assertions have not been altered.
-The default suite selection change is pending local validation.
-
-The earlier review passed KCS and checked ZIP integrity. Its integration
-checks were blocked by loopback restrictions and Wine startup.
-
-The final remediation matrix is:
+Run the full remediation matrix:
 
 ```sh
 kcs . && make all && make test && make test wine && \
     make test js && make test wine js && make dist all
 ```
 
-Record actual results against the tested revision, distinguishing build
-success from runtime execution. Real-network deployment verification is
-also pending.
+Record actual results against the tested revision. Cross-compilation
+does not establish runtime compatibility. Real-network deployment
+verification and execution on the selected glibc runtime are pending.

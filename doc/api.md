@@ -68,8 +68,8 @@ Both `kc_redp2p_publisher_options_t` and
 
 The publisher adds `password` for index authentication, `max_clients` for concurrent
 clients (default 8, maximum 32) and `connect` for admission. The consumer
-structure also contains `password`, but the current consumer runtime
-does not use it for admission. Leave it unset.
+structure also contains `password` at its existing ABI offset. This field
+is reserved and ignored; callers must leave it unset.
 
 ## Index TLS configuration
 

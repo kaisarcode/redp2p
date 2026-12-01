@@ -361,7 +361,10 @@ int redp2p_candidates_activate(const redp2p_index_target *target,
         rc = redp2p_direct_service_mapping(direct);
         if (rc) break;
         rc = redp2p_direct_mapping(direct, &mapped);
-        if (rc == KC_REDP2P_NOT_FOUND) activation_pause();
+        if (rc == KC_REDP2P_NOT_FOUND) {
+            if (bounded.progress) bounded.progress(bounded.progress_context);
+            activation_pause();
+        }
     } while (rc == KC_REDP2P_NOT_FOUND);
     if (!rc) rc = redp2p_candidates_collect(direct, registration);
     if (!rc) {

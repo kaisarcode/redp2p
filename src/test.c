@@ -7299,8 +7299,6 @@ static int script_host(void) {
 
 /**
  * Execute the default suite, an individually selected case or the JS host.
- * The two confirmed held-poll reproducers remain individually selectable
- * until the signaling isolation fix restores them to the default suite.
  * @return Zero when every selected case passes.
  */
 int main(int argc, char **argv) {
@@ -7386,13 +7384,12 @@ int main(int argc, char **argv) {
         {"CLI: independent UDP processes with external HTTPS", process_udp_case},
         {"JavaScript adapter: TCP channel, EOF and opaque identity", script_tcp_case},
         {"JavaScript adapter: UDP channel and independent close", script_udp_case},
-        {"index: isolated credential stores released", cleanup},
         {"public: established TCP channels during held index poll", public_hold_tcp_case},
-        {"public: established UDP channels during held index poll", public_hold_udp_case}
+        {"public: established UDP channels during held index poll", public_hold_udp_case},
+        {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
-    size_t suite_count = count - 2;
-    size_t first = 0, end = suite_count, failed = 0;
+    size_t first = 0, end = count, failed = 0;
     if (argc == 2) {
         char *tail;
         unsigned long selected = strtoul(argv[1], &tail, 10);
@@ -7403,8 +7400,7 @@ int main(int argc, char **argv) {
     if (!setup()) return 1;
     for (size_t i = first; i < end; ++i) {
         int ok = cases[i].run();
-        printf("[%zu/%zu] [%s] %s\n", i + 1,
-            argc == 2 ? count : suite_count, ok ? "PASS" : "FAIL",
+        printf("[%zu/%zu] [%s] %s\n", i + 1, count, ok ? "PASS" : "FAIL",
             cases[i].name);
         if (!ok) ++failed;
     }

@@ -12,11 +12,11 @@ the tested revision. Keep failed acceptance checks open. Update
     coverage.
 - [x] Confirm the baseline reaches the held response and fails the channel
     assertion in native and Wine runs.
-- [ ] Isolate blocking index signaling from established channel I/O with
+- [x] Isolate blocking index signaling from established channel I/O with
     bounded workers and queues, serialized grant requests, single ownership
     of channel state and stale completion rejection. Restore both held-poll
     cases to the default suite in the same implementation commit.
-- [ ] Cover remaining publisher and consumer bridge index waits, including
+- [x] Cover remaining publisher and consumer bridge index waits, including
     new peers, cancellation, retirement and shutdown. Preserve synchronous
     initial direct consumer open and join workers before releasing state.
 - [ ] Add recovery and shutdown regression coverage for delayed responses,
@@ -36,13 +36,13 @@ the tested revision. Keep failed acceptance checks open. Update
 
 ## Consumer options contract
 
-- [ ] Document the consumer password field as reserved and ignored in the
-    public header and doc/api.md. Preserve its offset and verify publisher
-    authentication and consumer struct layout.
+- [x] Document the consumer password field as reserved and ignored in the
+    public header and doc/api.md. Preserve the existing struct layout.
+- [ ] Validate publisher authentication and the consumer options ABI.
 
 ## Repository metadata
 
-- [ ] Correct the repository URL in manifest.json and verify that the
+- [x] Correct the repository URL in manifest.json and verify that the
     manifest parses with unchanged version, license and dependency entries.
 
 ## Final validation
@@ -65,11 +65,14 @@ Local validation of `c4a0caad77ffe89feaca305a91abe0c3dae9bca5`:
     and bytes=3/3, confirming that established channel traffic stalls while
     the HTTPS response remains held.
 
-The two confirmed baseline reproducers are temporarily individual cases
-70 and 71 in the native Linux and Wine runners. The default suite runs 69
-cases, including cleanup. The assertions remain unchanged. Restore the
-full 71-case suite with the signaling isolation fix. The default suite
-selection change is pending local validation.
+The full suite is restored to 71 cases, including both held-poll
+regressions. The runtime now isolates HTTPS and proof work in a joined
+single-job worker per active runtime operation, servicing established
+channels on their original owner while each job or STUN mapping is pending.
+No grant, route, callback or UDP socket ownership is transferred.
+The consumer options contract and manifest URL are corrected. The glibc
+2.38 baseline is provisional until artifact and runtime verification.
+Local validation of these changes is pending.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration
 checks were blocked by loopback restrictions and Wine startup. Final

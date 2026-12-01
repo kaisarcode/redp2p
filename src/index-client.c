@@ -24,6 +24,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
+#include <pthread.h>
 #include <time.h>
 #endif
 
@@ -278,11 +279,96 @@ static void pause_worker(void) {
 #endif
 }
 
+typedef struct {
+    int (*run)(void *context);
+    void *context;
+    atomic_int done;
+    int status;
+} index_job;
+
+/**
+ * Execute one borrowed job without touching its owner's runtime state.
+ * @return Platform thread result.
+ */
+#ifdef _WIN32
+static DWORD WINAPI job_worker(void *context) {
+#else
+/**
+ * Execute one borrowed job without touching its owner's runtime state.
+ * @return Platform thread result.
+ */
+static void *job_worker(void *context) {
+#endif
+    index_job *job = context;
+    job->status = job->run(job->context);
+    atomic_store(&job->done, 1);
+    return 0;
+}
+
+/**
+ * Run one blocking operation while its caller services established channels.
+ * Join before exposing the completion or releasing any borrowed arguments.
+ * @return Operation status.
+ */
+static int run_job(const redp2p_index_target *target,
+    int (*run)(void *context), void *context) {
+    if (!target || !target->progress) return run(context);
+    index_job job = {.run = run, .context = context};
+    atomic_init(&job.done, 0);
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, job_worker, &job, 0, NULL);
+    if (!thread) return KC_REDP2P_ENOMEM;
+#else
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, job_worker, &job))
+        return KC_REDP2P_ENOMEM;
+#endif
+    while (!atomic_load(&job.done)) {
+        target->progress(target->progress_context);
+        pause_worker();
+    }
+#ifdef _WIN32
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+#else
+    pthread_join(thread, NULL);
+#endif
+    return job.status;
+}
+
+typedef struct {
+    const void *challenge;
+    size_t size;
+    void **proof;
+    size_t *proof_size;
+} proof_job;
+
+/**
+ * Solve a validated challenge without accessing the owner or grant.
+ * @return Public status.
+ */
+static int solve_job(void *context) {
+    proof_job *job = context;
+    return kc_pow_solve(job->challenge, job->size, job->proof,
+        job->proof_size) ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
+}
+
+/**
+ * Solve a proof while keeping the established-channel owner responsive.
+ * @return Public status.
+ */
+static int solve(const redp2p_index_target *target, const void *challenge,
+    size_t size, void **proof, size_t *proof_size) {
+    proof_job job = {challenge, size, proof, proof_size};
+    return run_job(target, solve_job, &job);
+}
+
 /**
  * Exchange a serialized request on one explicit outbound TCP interface.
  * @return Transport or protocol status.
  */
-static int exchange(index_exchange *x) {
+static int exchange(void *context) {
+    index_exchange *x = context;
     kc_netl_t *net = NULL;
     kc_netl_options_t options = {0};
     atomic_init(&x->done, 0);
@@ -364,7 +450,7 @@ int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
         x.request = request;
         x.request_size = request_size;
         x.reply = reply;
-        rc = exchange(&x);
+        rc = run_job(target, exchange, &x);
     }
     kc_http_free(request);
     if (rc) {
@@ -433,8 +519,9 @@ static int register_request(const redp2p_index_target *target,
             kc_pow_get_backend(challenge.value, challenge.size, &backend) ||
             backend != KC_POW_BACKEND_HASHWX)
             return KC_REDP2P_EAUTH;
-        if (kc_pow_solve(challenge.value, challenge.size, &proof, &proof_size))
-            return KC_REDP2P_EAUTH;
+        rc = solve(target, challenge.value, challenge.size, &proof,
+            &proof_size);
+        if (rc) return rc;
     }
     if (!password) password = "";
     redp2p_field intent[] = {bytes(1, wire, size),
@@ -736,9 +823,9 @@ int redp2p_index_stun_authorize(const redp2p_index_target *target,
         rc = KC_REDP2P_EPROTO;
         goto done;
     }
-    if (kc_pow_solve(f[1].value, f[1].size, &proof, &proof_size) ||
-        !proof_size || proof_size > 512) {
-        rc = KC_REDP2P_EAUTH;
+    rc = solve(target, f[1].value, f[1].size, &proof, &proof_size);
+    if (rc || !proof_size || proof_size > 512) {
+        if (!rc) rc = KC_REDP2P_EAUTH;
         goto done;
     }
     if (sent + ttl <= stun_now()) {

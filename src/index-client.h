@@ -18,6 +18,8 @@ typedef struct {
     char authority[264];
     uint16_t port;
     unsigned timeout;
+    void (*progress)(void *context);
+    void *progress_context;
 } redp2p_index_target;
 
 typedef struct {

@@ -5,7 +5,7 @@
   "author": "KaisarCode",
   "license": "LGPL-3.0-only",
   "website": "https://kaisarcode.com",
-  "repository": "https://gitlab.com/kaisarcode/redp2p.c",
+  "repository": "https://gitlab.com/kaisarcode/redp2p",
   "level": 1,
   "dependencies": {
     "libb64": {
