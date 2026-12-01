@@ -5,9 +5,9 @@ Contract, Protocol codec and affected stages 1-4. The public API declaration
 is revised and its implementation item checked. Local validation is recorded
 separately and remains pending. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
-The first Index gate task is implemented. Resume at the next open Index
-item: lookup/list/poll eligibility and suspension. Credential issuance and
-Binding evidence production remain pending; old activation flows fail closed.
+The first two Index gate tasks are implemented. Resume at the next open
+Index item: compose the index UDP listener and borrowed libstun server.
+Credential issuance and Binding evidence production remain pending.
 
 ## Repository and scope
 
@@ -15,10 +15,9 @@ Binding evidence production remain pending; old activation flows fail closed.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN activation gate; source
-    baseline `29b9d271`, design checkpoint `a3b81414`. Validation pending,
-    including the OS entropy failure regression. Native validation failed
-    with existing artifacts; rebuild before rerunning.
+- Current source: `slave`, private STUN eligibility gate; previous source
+    checkpoint `278d2f80`. User reported 26 native passes and 22 failures
+    at that checkpoint. Validation of the new increment remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

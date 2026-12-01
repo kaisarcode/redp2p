@@ -1187,6 +1187,7 @@ static int inactive_grant_case(void) {
         kc_redp2p_index_port(idx, &ep.port) ||
         enroll(ep, &pub, "", 0) ||
         kc_redp2p_index_list(idx, &entries, &count) || count || entries ||
+        request(ep, REDP2P_OP_LIST, 0, 8, NULL, 0, &x) || x.length ||
         request(ep, REDP2P_OP_LOOKUP, 0, 9, &id, 1, &x) !=
             KC_REDP2P_NOT_FOUND ||
         enroll(ep, &con, "", 0) != KC_REDP2P_NOT_FOUND ||
@@ -1196,7 +1197,9 @@ static int inactive_grant_case(void) {
             KC_REDP2P_EAUTH ||
         command(ep, &pub, "", REDP2P_OP_PUNCH_POLL, 3, NULL, 0, 1, &x) !=
             KC_REDP2P_EAUTH ||
-        command(ep, &pub, "", REDP2P_OP_DEREGISTER, 4, NULL, 0, 1, &x) ||
+        command(ep, &pub, "", REDP2P_OP_SIGNALING, con.connection, 4,
+            "\x01x", 2, 1, &x) != KC_REDP2P_NOT_FOUND ||
+        command(ep, &pub, "", REDP2P_OP_DEREGISTER, 5, NULL, 0, 1, &x) ||
         request(ep, REDP2P_OP_LOOKUP, 0, 10, &id, 1, &x) !=
             KC_REDP2P_NOT_FOUND) goto done;
     leave(&pub);
@@ -1232,8 +1235,8 @@ static int confirmation_case(void) {
         enroll_confirm(ep, &b, first) != KC_REDP2P_EAUTH ||
         enroll_confirm(ep, &a, first) ||
         enroll_confirm(ep, &b, second) ||
-        command(ep, &a, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x) ||
-        command(ep, &b, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x))
+        command(ep, &a, "", REDP2P_OP_DEREGISTER, 1, NULL, 0, 1, &x) ||
+        command(ep, &b, "", REDP2P_OP_DEREGISTER, 1, NULL, 0, 1, &x))
         goto done;
     ok = 1;
 done:

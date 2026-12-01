@@ -296,8 +296,13 @@ reject unsealed requests for them. The index activation gate validates
 current credential generation and mapping evidence; registration reserves
 zero-candidate inactive state, and heartbeat and sealed punch_req cannot
 activate it. Authenticated cancellation remains available while inactive.
-STUN credential issuance, UDP Binding evidence and suspension handling
-remain pending; the gate fails closed until they are implemented. The historical implemented request table describes
+Lookup, list, polling, rendezvous and signaling require a current eligible
+grant; pending work additionally requires an eligible publisher. Maintenance
+clears activation on invalid mapping without resetting pending delivery or
+extending any deadline. Successful cached work responses are withheld if
+any referenced grant is no longer eligible. STUN credential issuance and
+UDP Binding evidence remain pending; the gate fails closed until then.
+The historical implemented request table describes
 the pre-STUN revision.
 
 ### Handle lifetime and termination

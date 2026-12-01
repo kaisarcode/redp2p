@@ -87,6 +87,9 @@ typedef struct {
     uint32_t correlation;
     uint8_t operation;
     uint8_t status;
+    int gated;
+    size_t connection_count;
+    char connections[4][KC_REDP2P_ID_MAX + 1];
     buffer request;
     buffer response;
 } cached;
@@ -269,15 +272,64 @@ static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
 }
 
 /**
- * Retire expired publications together with all grants for their sessions.
+ * Check current authorization and mapping evidence for a confirmed grant.
+ * @return Nonzero when both deadlines and the observed endpoint are valid.
+ */
+static int mapping_current(const grant *g, uint64_t now) {
+    return g && g->local[0] && g->deadline > now && g->stun_generation &&
+        g->stun_deadline > now && g->mapping_deadline > now &&
+        g->mapped.type == REDP2P_REFLEXIVE && redp2p_candidate_valid(&g->mapped);
+}
+
+/**
+ * Validate a snapshot against the grant and its observed UDP endpoint.
+ * @return Nonzero for exactly one matching reflexive candidate.
+ */
+static int mapping_matches(const grant *g, const redp2p_registration *r) {
+    size_t reflexive = 0;
+    if (strcmp(r->id, g->registration.id) ||
+        r->mode != g->registration.mode) return 0;
+    for (size_t i = 0; i < r->count; ++i) {
+        const redp2p_candidate *candidate = &r->candidates[i];
+        if (candidate->type != REDP2P_REFLEXIVE) continue;
+        if (candidate->family != g->mapped.family ||
+            candidate->port != g->mapped.port ||
+            memcmp(candidate->address, g->mapped.address, 16)) return 0;
+        ++reflexive;
+    }
+    return reflexive == 1;
+}
+
+/**
+ * Check local activation independently of a pending slot's owner.
+ * @return Nonzero when the grant's current snapshot remains eligible.
+ */
+static int activated(const grant *g, uint64_t now) {
+    return g && g->active && mapping_current(g, now) &&
+        mapping_matches(g, &g->registration);
+}
+
+/**
+ * Require live activation of both participants for pending work.
+ * @return Nonzero for a visible publication or eligible pending slot.
+ */
+static int eligible(const grant *g, uint64_t now) {
+    return activated(g, now) &&
+        (!g->connection[0] || activated(g->owner, now));
+}
+
+/**
+ * Retire expired grants and suspend invalid activation without extending TTL.
  * @return void.
  */
 static void prune(kc_redp2p_index_t *idx, uint64_t now) {
-    for (grant *g = idx->grants; g; g = g->next)
+    for (grant *g = idx->grants; g; g = g->next) {
+        if (g->active && !activated(g, now)) g->active = 0;
         if (g->owner && g->owner->deadline <= now) {
             g->deadline = 0;
             g->owner = NULL;
         }
+    }
     grant **link = &idx->grants;
     while (*link) {
         if ((*link)->deadline <= now && remove_grant(idx, link)) continue;
@@ -483,7 +535,7 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     memcpy(id, f[0].value, f[0].size);
     memcpy(conn, f[1].value, f[1].size);
     grant *pub = find_grant(idx, id, "");
-    if (!pub || !pub->active) return KC_REDP2P_NOT_FOUND;
+    if (!eligible(pub, now_ms())) return KC_REDP2P_NOT_FOUND;
     int rc = admit_source(idx, source, pub);
     if (rc) return rc;
     if (find_grant(idx, id, conn)) return KC_REDP2P_EEXIST;
@@ -584,35 +636,6 @@ typedef struct {
 } mutation;
 
 /**
- * Check current authorization and mapping evidence for a confirmed grant.
- * @return Nonzero when both deadlines and the observed endpoint are valid.
- */
-static int mapping_current(const grant *g, uint64_t now) {
-    return g->local[0] && g->deadline > now && g->stun_generation &&
-        g->stun_deadline > now && g->mapping_deadline > now &&
-        g->mapped.type == REDP2P_REFLEXIVE && redp2p_candidate_valid(&g->mapped);
-}
-
-/**
- * Validate a snapshot against the grant and its observed UDP endpoint.
- * @return Nonzero for exactly one matching reflexive candidate.
- */
-static int mapping_matches(const grant *g, const redp2p_registration *r) {
-    size_t reflexive = 0;
-    if (strcmp(r->id, g->registration.id) ||
-        r->mode != g->registration.mode) return 0;
-    for (size_t i = 0; i < r->count; ++i) {
-        const redp2p_candidate *candidate = &r->candidates[i];
-        if (candidate->type != REDP2P_REFLEXIVE) continue;
-        if (candidate->family != g->mapped.family ||
-            candidate->port != g->mapped.port ||
-            memcmp(candidate->address, g->mapped.address, 16)) return 0;
-        ++reflexive;
-    }
-    return reflexive == 1;
-}
-
-/**
  * Decode one activation request and prepare a grant-scoped transition.
  * @return Authenticated operation status.
  */
@@ -633,8 +656,8 @@ static int activation(kc_redp2p_index_t *idx, mutation *m,
     if (!generation || generation != g->stun_generation ||
         !mapping_current(g, now) || !mapping_matches(g, &m->update))
         return KC_REDP2P_EAUTH;
-    if (g->owner && (!g->owner->active ||
-        !mapping_current(g->owner, now))) return KC_REDP2P_EAUTH;
+    if (g->connection[0] && !eligible(g->owner, now))
+        return KC_REDP2P_EAUTH;
     if (!g->connection[0] && !g->activated) m->renew = 1;
     uint32_t remaining = m->renew ? idx->lease :
         (uint32_t)(g->deadline - now);
@@ -681,12 +704,13 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
             if (!consumer || length) return KC_REDP2P_EPROTO;
             return KC_REDP2P_EAUTH;
         case REDP2P_OP_PUNCH_POLL: {
-            if (!g->active || consumer || r->connection[0] || length)
+            uint64_t now = now_ms();
+            if (!eligible(g, now) || consumer || r->connection[0] || length)
                 return KC_REDP2P_EAUTH;
             redp2p_field fields[4];
             for (grant *p = idx->grants; p && m->poll_count < 4; p = p->next) {
-                if (!p->active || !p->connection[0] || p->delivered ||
-                    strcmp(p->registration.id, r->publication)) continue;
+                if (p->owner != g || !p->connection[0] || p->delivered ||
+                    !eligible(p, now)) continue;
                 size_t i = m->poll_count++;
                 fields[i] = (redp2p_field){(uint8_t)(i + 1), REDP2P_FIELD_BYTES,
                     (const uint8_t *)p->connection, strlen(p->connection)};
@@ -706,9 +730,8 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
                 m->close = 1;
                 return KC_REDP2P_OK;
             }
-            if (!g->active || !p->active || !mapping_current(g, now_ms()) ||
-                !mapping_current(p, now_ms()) || !p->owner ||
-                !p->owner->active || !mapping_current(p->owner, now_ms()))
+            uint64_t now = now_ms();
+            if (!eligible(g, now) || !eligible(p, now))
                 return KC_REDP2P_EAUTH;
             if (body[0] == 1 && length > 1) {
                 if (length - 1 > SIGNAL_LIMIT) return KC_REDP2P_ETOOBIG;
@@ -767,6 +790,23 @@ static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
 }
 
 /**
+ * Check cached work against current grant eligibility before returning it.
+ * @return Nonzero when the response may still be delivered.
+ */
+static int cache_eligible(kc_redp2p_index_t *idx, const cached *item) {
+    if (!item->gated) return 1;
+    grant *g = idx->grants;
+    uint64_t now = now_ms();
+    while (g && strcmp(g->remote, item->remote)) g = g->next;
+    if (!eligible(g, now)) return 0;
+    for (size_t i = 0; i < item->connection_count; ++i) {
+        grant *p = find_grant(idx, g->registration.id, item->connections[i]);
+        if (!eligible(p, now) || (p != g && p->owner != g)) return 0;
+    }
+    return 1;
+}
+
+/**
  * Return an exact cached retry or authenticate, plan and commit a new request.
  * @return Public status; only a sealed reply conveys an operation result.
  */
@@ -780,6 +820,7 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
         if (!c->request.bytes || c->operation != req->operation ||
             c->correlation != req->sequence || c->request.size != req->payload_size ||
             memcmp(c->request.bytes, req->payload, c->request.size)) continue;
+        if (!cache_eligible(idx, c)) return KC_REDP2P_EAUTH;
         if (c->response.size > cap) return KC_REDP2P_EFULL;
         memcpy(reply, c->response.bytes, c->response.size);
         *size = c->response.size;
@@ -852,6 +893,16 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     item.correlation = req->sequence;
     item.nonce = record.nonce;
     item.status = record.status;
+    if (!status && req->operation == REDP2P_OP_PUNCH_POLL) {
+        item.gated = 1;
+        item.connection_count = m.poll_count;
+        for (size_t i = 0; i < m.poll_count; ++i)
+            strcpy(item.connections[i], m.polled[i]->connection);
+    } else if (!status && req->operation == REDP2P_OP_SIGNALING && !m.close) {
+        item.gated = 1;
+        item.connection_count = 1;
+        strcpy(item.connections[0], m.target->connection);
+    }
     uint64_t now = now_ms();
     item.expires = now + PENDING_MS;
     g->sequence = record.sequence;
@@ -867,13 +918,14 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
  */
 static int discover(kc_redp2p_index_t *idx, uint8_t op, const redp2p_field *f,
     size_t n, uint8_t *reply, size_t cap, size_t *size) {
+    uint64_t now = now_ms();
     if (op == REDP2P_OP_LOOKUP) {
         if (n != 1 || !layout(f, n, 1) || !identifier(f->value, f->size))
             return KC_REDP2P_EPROTO;
         char id[KC_REDP2P_ID_MAX + 1] = {0};
         memcpy(id, f->value, f->size);
         grant *g = find_grant(idx, id, "");
-        if (!g || !g->active) return KC_REDP2P_NOT_FOUND;
+        if (!eligible(g, now)) return KC_REDP2P_NOT_FOUND;
         uint8_t wire[REDP2P_INTENT_MAX];
         size_t length;
         int rc = redp2p_registration_encode(&g->registration, wire, sizeof(wire),
@@ -884,7 +936,7 @@ static int discover(kc_redp2p_index_t *idx, uint8_t op, const redp2p_field *f,
     if (n) return KC_REDP2P_EPROTO;
     size_t pos = 4;
     for (grant *g = idx->grants; g; g = g->next) {
-        if (!g->active || g->connection[0]) continue;
+        if (!eligible(g, now) || g->connection[0]) continue;
         size_t length = strlen(g->registration.id);
         if (pos + 1 + length > cap) return KC_REDP2P_EFULL;
         reply[pos++] = (uint8_t)length;
@@ -1096,14 +1148,15 @@ int kc_redp2p_index_list(kc_redp2p_index_t *idx, kc_redp2p_index_entry_t **out,
     *out = NULL;
     *count = 0;
     lock(idx);
-    prune(idx, now_ms());
+    uint64_t now = now_ms();
+    prune(idx, now);
     size_t n = 0;
     for (grant *g = idx->grants; g; g = g->next)
-        if (g->active && !g->connection[0]) ++n;
+        if (eligible(g, now) && !g->connection[0]) ++n;
     kc_redp2p_index_entry_t *ids = n ? calloc(n, sizeof(*ids)) : NULL;
     if (ids) {
         for (grant *g = idx->grants; g; g = g->next)
-            if (g->active && !g->connection[0])
+            if (eligible(g, now) && !g->connection[0])
                 strcpy(ids[(*count)++].id, g->registration.id);
         *out = ids;
     }

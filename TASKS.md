@@ -84,7 +84,7 @@ when a reported failure requires a correction.
 - [x] Implement private control credentials and monotonic sequences.
 - [x] Gate publication and rendezvous activity on private STUN authorization
     and activation; preserve authenticated heartbeat and deregistration.
-- [ ] Restrict lookup/list and publisher polling to activated grants; suspend
+- [x] Restrict lookup/list and publisher polling to activated grants; suspend
     new work on invalid publisher authorization or mapping.
 - [x] Implement per-source and per-publisher connection rate limiting.
 - [x] Enforce per-publisher/global pending limits and signaling byte bounds.
@@ -231,6 +231,22 @@ when a reported failure requires a correction.
 
 ## Evidence
 
+### Private STUN eligibility checkpoint
+
+Lookup, HTTP and public API lists, new rendezvous, polling and signaling
+now use the same eligibility predicate. It requires explicit activation,
+current authorization and matching mapping; pending work also requires an
+eligible owner. Maintenance suspends invalid local activation without
+resetting delivery state, extending TTL or freeing the reserved ID.
+Successful cached poll and signaling responses are withheld when their
+actor or referenced pending grants are no longer eligible. Exact retries
+never repeat the underlying mutation. Cancellation remains independent.
+Extended the inactive-grant case and changed the cross-confirmation case
+to verify both legitimate grants using authenticated deregistration,
+which does not depend on active mapping. The suite remains 48 cases.
+Local validation of this increment is pending. Next: compose the index
+UDP listener and borrowed libstun responder.
+
 ### Private STUN activation gate checkpoint
 
 The index requires zero initial candidates and a confirmed grant. Heartbeat
@@ -242,8 +258,10 @@ inactive-grant test exercises denial, visibility and cleanup. The credential
 issuer and UDP evidence producer remain pending; the gate fails closed.
 Existing positive rendezvous tests still use the old activation sequence
 and cannot pass until the private STUN path and test fixtures are migrated.
-The suite declares 48 cases on Linux/Wine (47 elsewhere). No local build
-or test execution is claimed. Next: lookup/list/poll eligibility and suspension.
+User reported 48 native cases at `278d2f80`: 26 passed and 22 failed.
+All codec tests, inactive-grant denial, HTTP/TLS framing and isolated store
+cleanup passed. Existing activation-dependent paths failed; Wine was not
+reached by the chained command. No per-target build logs were supplied.
 
 ### Private STUN codec checkpoint
 
