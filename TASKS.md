@@ -250,7 +250,11 @@ At `5b9734e7`, native validation passed 48 of 49 cases. The atomic
 concurrent registration case alone failed. Restore concurrent enrollment
 through the original trusted termination fixture and keep verified HTTPS
 for activation and heartbeat. Also verify that all confirmed reservations
-remain invisible before activation. Native rerun and Wine remain pending.
+remain invisible before activation. The user confirmed the final failing
+case passed at `0dac8ac3`, completing native validation of all 49 cases.
+Reduce artificial response-loss timeout from 3000 to 750 ms and delay
+from 4000 to 900 ms, retaining all exact retry and failure assertions.
+Validation of the shorter timing and Wine remains pending.
 
 ### Private STUN role activation checkpoint
 

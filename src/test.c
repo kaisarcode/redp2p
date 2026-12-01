@@ -1478,8 +1478,8 @@ static int forward_request(void *ctx, const char *source, int verified,
     return rc;
 }
 
-#define LOSS_TIMEOUT_MS 3000u
-#define LOSS_DELAY_MS 4000u
+#define LOSS_TIMEOUT_MS 750u
+#define LOSS_DELAY_MS 900u
 #define LOSS_RECORD_MAX 4096u
 
 typedef struct {
@@ -1517,7 +1517,7 @@ static void loss_arm(loss_fixture *fixture, uint8_t op, uint8_t flags,
  * @return Nonzero when the requested loss behavior was observed.
  */
 static int loss_check(loss_fixture *fixture, unsigned attempts) {
-    for (unsigned i = 0; i < 500 &&
+    for (unsigned i = 0; i < 100 &&
         atomic_load(&fixture->finished) < attempts; ++i) pause_ms(10);
     atomic_store(&fixture->armed, 0);
     return atomic_load(&fixture->attempts) == attempts &&

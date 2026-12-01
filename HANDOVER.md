@@ -18,10 +18,10 @@ Full STUN security and renewal validation remain open.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN integration and concurrent fixture
-    correction. Native validation at `5b9734e7`: 48 of 49 passed. Only
-    atomic concurrent registration failed. Native rerun and Wine remain
-    pending.
+- Current source: `slave`, private STUN integration and shorter response
+    loss fixture timing. User confirmed the final failing case passed at
+    `0dac8ac3`, completing native validation of all 49 cases. Validation
+    of the shorter timing and Wine remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
