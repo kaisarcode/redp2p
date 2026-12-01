@@ -12,8 +12,7 @@ terminated HTTPS through explicitly trusted proxies, private authenticated
 STUN, admission policy, proof of work, Pact-authenticated control,
 rendezvous, leases and cleanup. The public publisher and consumer
 runtimes support independent direct peer channels and endpoint bridging.
-The index never relays application traffic. See
-[implementation progress](TASKS.md) for validation evidence.
+The index never relays application traffic.
 
 ## Index command
 
@@ -71,8 +70,9 @@ verification remains enabled. STUN endpoints and credentials are obtained
 from the index, and HashWX is selected by the library.
 
 Each command prints `port=N` after successful open. It releases its bridge
-on an orderly shutdown signal. Association errors are reported without closing other
-channels; open failures and reported errors result in nonzero exit status.
+on an orderly shutdown signal. Association errors are reported without
+closing other channels; open failures and reported errors result in
+nonzero exit status.
 Invalid arguments return status 2. The library owns the entire bridge
 and channel lifecycle.
 

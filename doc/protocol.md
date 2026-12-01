@@ -1,15 +1,9 @@
 # REDP2P protocol and security requirements
 
-This document defines the requirements and the agreed design for the rewrite,
-and records which parts are implemented. Use the native behavior and security
-contracts of the
-[previous implementation](https://github.com/kaisarcode/libredp2p-bkp) as the
-behavioral reference. The public API is defined in `src/libredp2p.h`. The
-private binary envelope, bounded field codec, HTTP/TLS transport, index
-operations, authenticated rendezvous, public publisher and consumer
-runtimes and endpoint bridges are implemented. The CLI configures the
-public index and bridge operations; it does not implement networking.
-The private STUN contract replaces the earlier optional STUN behavior.
+This document defines the REDP2P protocol, topology, trust model and
+lifecycle contracts. The public API is defined in `src/libredp2p.h`.
+The CLI configures public index and bridge operations. The index supplies
+private authenticated STUN authorization and mapping configuration.
 
 ## Topology
 
@@ -45,8 +39,7 @@ arbitrary forwarded headers.
 
 ## Index security
 
-Preserve the relevant native security and lifecycle guarantees of the
-previous implementation:
+The index provides the following security and lifecycle guarantees:
 
 - Optional native TLS with server certificate and hostname verification.
 - External TLS termination with an independent HTTP listener.
@@ -72,7 +65,7 @@ not a control credential.
 
 ## Design decisions
 
-This section fixes the design before implementation. REDP2P owns policy,
+REDP2P owns policy,
 sequencing, replay handling and cleanup; each dependency supplies only its
 public, stated mechanism. The native JSON/HMAC and control-secret encryption
 format is not reproduced and no compatibility with it is claimed.
@@ -306,12 +299,10 @@ Lookup, list, polling, rendezvous and signaling require a current eligible
 grant; pending work additionally requires an eligible publisher. Maintenance
 clears activation on invalid mapping without resetting pending delivery or
 extending any deadline. Successful cached work responses are withheld if
-any referenced grant is no longer eligible. STUN credential issuance is implemented.
-UDP admission, replay/rate limits and Binding evidence are implemented.
-Shared client and private publication/rendezvous integration are present.
-Full native and Wine validation remains pending.
-The historical implemented request table describes
-the pre-STUN revision.
+any referenced grant is no longer eligible. Credential issuance,
+UDP admission, replay and rate limits, and Binding evidence are enforced
+by the index. The shared client and publication/rendezvous components
+use these operations for explicit activation.
 
 ### Handle lifetime and termination
 
@@ -502,7 +493,7 @@ challenges and no conversion is performed. HTTP status carries the
 transport-level outcome; the body status field carries the public REDP2P
 status.
 
-### Implemented index behavior (before private STUN)
+### Index HTTP framing and core request fields
 
 The index listener accepts one bounded HTTP/1.1 request per TCP connection,
 rejects conflicting, chunked, oversized and truncated framing, and closes the
@@ -516,7 +507,8 @@ configured proxy and it sends no forwarded headers. Everything else uses the
 socket peer address for source accounting and is unprotected unless it is a
 verified native TLS session.
 
-The implemented request fields are:
+The core request fields are listed below. Private STUN and activation
+fields are defined in the corresponding sections of this document.
 
 | Operation | Request fields | Reply |
 | --- | --- | --- |
@@ -741,11 +733,12 @@ the required level of trust.
 
 ## Validation
 
-Reconstruct the relevant native contract tests from the previous
-implementation. Cover index authorization and abuse controls, concurrent
-consumers, isolation of sessions, direct connectivity, TCP and UDP
-round trips, graceful stream shutdown, failure handling and resource
-cleanup. Include independent CLI process integration tests.
+The contract tests cover index authorization and abuse controls,
+concurrent consumers, isolation of sessions, direct connectivity, TCP
+and UDP round trips, graceful stream shutdown, failure handling and
+resource cleanup. Independent CLI process integration tests exercise
+native HTTPS and external HTTPS termination in Linux and Wine.
+See [build and validation](build.md).
 
 ## Registration intent encoding
 
@@ -802,8 +795,8 @@ A received probe never triggers a reply or adds a probe destination.
 
 Provisional selection prefers an observed source matching an advertised
 endpoint in probe order, then the first eligible observation. This is
-untrusted evidence only. Stage 5 must authenticate the route and reject
-replay before using it as a peer channel. No application bytes are
+untrusted evidence only. The secure route controller authenticates
+the route and rejects replay before using it as a peer channel. No application bytes are
 delivered by the pending-session module.
 
 ## Mapping maintenance
@@ -833,8 +826,8 @@ for staging through the publication heartbeat and scoped signaling.
 A failed host collection withdraws stale candidates and reports the error.
 A changed remote snapshot clears provisional observations, replaces targets
 and resumes probing without extending the pending deadline. A local change
-can invalidate all provisional routes on the same transport. Authenticated
-route recovery remains part of secure-channel integration.
+can invalidate all provisional routes on the same transport. The secure
+channel controller owns authenticated route recovery.
 
 ## Confirmation binding
 
@@ -843,7 +836,7 @@ The index passes the remote Pact UID assigned to the selected grant to
 expected UID under its store lock before mutating a relationship.
 Mismatches are rejected without consuming either invitation. The index
 then authenticates the existing publication and connection bind proof.
-The same scoped operation is required for future peer enrollment.
+Peer enrollment uses the same scoped confirmation operation.
 
 ### Peer join ownership
 
@@ -852,8 +845,7 @@ The pinned libpact 1.1.0 release rejects occupied UIDs under the store
 lock without allocating outputs or modifying the existing relationship.
 The caller retains the first confirmation for signaling retries.
 REDP2P owns invitation expiry and abandoned enrollment cleanup.
-The private enrollment implementation is described below; integration
-validation remains pending.
+The private enrollment exchange is described below.
 
 ## Peer enrollment exchange
 
