@@ -241,9 +241,15 @@ source-bound exact retransmission, activation without evidence rejection,
 credential isolation, rotation, revoked credential silence and independent
 surviving grant activation. The case uses bounded short receive waits and
 public libstun encoding and verification. Existing tests remain intact.
-The suite now declares 50 cases (49 without entropy wrappers). This
-increment needs native and Wine validation. STUN-specific rate/capacity,
-entropy failure and lost sealed responses remain open within this task.
+The user confirmed validation of the 50-case suite at `360eb633`.
+Added a bounded real UDP burst and per-credential transaction capacity
+case. It fills 32 distinct transactions, rejects a new transaction at
+capacity, preserves an exact cached response and verifies that rotation
+clears the capacity restriction. Pacing follows the production refill
+rate; no artificial long timeout or production policy change is used.
+The suite now declares 51 cases (50 without entropy wrappers).
+Validation of this increment remains pending. Source/global traffic
+limits, entropy failure and lost sealed responses remain open.
 
 ### Private STUN positive-path migration
 

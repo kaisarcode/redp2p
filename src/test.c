@@ -3600,6 +3600,29 @@ static int stun_test_packet(const redp2p_stun_credential *credential,
 }
 
 /**
+ * Receive one bounded STUN datagram without automatic retries.
+ * @return One for a reply, zero for silence, or minus one for an error.
+ */
+static int stun_test_receive(test_socket fd, size_t size,
+    uint8_t reply[512], size_t *length, unsigned wait_ms) {
+    *length = 0;
+    fd_set read_set;
+    FD_ZERO(&read_set);
+    FD_SET(fd, &read_set);
+    struct timeval timeout = {0, (long)wait_ms * 1000};
+#ifdef _WIN32
+    int ready = select(0, &read_set, NULL, NULL, &timeout);
+#else
+    int ready = select(fd + 1, &read_set, NULL, NULL, &timeout);
+#endif
+    if (ready <= 0) return ready;
+    int n = (int)recv(fd, (char *)reply, 512, 0);
+    if (n <= 0 || (size_t)n > size) return -1;
+    *length = (size_t)n;
+    return 1;
+}
+
+/**
  * Send one datagram and expect a reply or bounded silence without retries.
  * @return Nonzero for the expected transport outcome.
  */
@@ -3607,21 +3630,8 @@ static int stun_test_exchange(test_socket fd, const uint8_t *wire,
     size_t size, uint8_t reply[512], size_t *length, int expected) {
     *length = 0;
     if (send(fd, (const char *)wire, (int)size, 0) != (int)size) return 0;
-    fd_set read_set;
-    FD_ZERO(&read_set);
-    FD_SET(fd, &read_set);
-    struct timeval timeout = {0, expected ? 750000 : 150000};
-#ifdef _WIN32
-    int ready = select(0, &read_set, NULL, NULL, &timeout);
-#else
-    int ready = select(fd + 1, &read_set, NULL, NULL, &timeout);
-#endif
-    if (!expected) return ready == 0;
-    if (ready != 1) return 0;
-    int n = (int)recv(fd, (char *)reply, 512, 0);
-    if (n <= 0 || (size_t)n > size) return 0;
-    *length = (size_t)n;
-    return 1;
+    return stun_test_receive(fd, size, reply, length,
+        expected ? 750 : 150) == expected;
 }
 
 /**
@@ -3749,6 +3759,92 @@ done:
     if (redp2p_index_grant_close(&b)) ok = 0;
     if (sa != BAD_SOCKET) close_socket(sa);
     if (sb != BAD_SOCKET) close_socket(sb);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Exercise the credential burst, transaction capacity and rotation reset.
+ * @return Nonzero on success.
+ */
+static int index_stun_capacity_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant grant = {0};
+    redp2p_stun_credential credential = {0};
+    redp2p_registration reg = {"StunLimit", KC_REDP2P_UDP, 1, 0, {{0}}};
+    test_socket fd = BAD_SOCKET;
+    uint8_t wire[512], reply[512], cached[512], first[512];
+    size_t size, length, cached_size, first_size;
+    uint16_t port;
+    char address[64];
+    unsigned duration, replies = 0;
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    fd = stun_test_socket(&reg.port);
+    if (fd == BAD_SOCKET || !use_store("index") ||
+        fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
+        redp2p_index_stun_authorize(&target, &grant, &credential) ||
+        !stun_test_connect(fd, &credential) ||
+        !stun_test_packet(&credential, credential.key, 1, first,
+            &first_size) ||
+        !stun_test_exchange(fd, first, first_size, cached, &cached_size, 1) ||
+        !stun_test_mapping(&credential, first, cached, cached_size, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration)) goto done;
+    uint64_t start = fixture_now();
+    for (unsigned i = 0; i < 16; ++i)
+        if (send(fd, (const char *)first, (int)first_size, 0) !=
+            (int)first_size) goto done;
+    for (unsigned i = 0; i < 16; ++i) {
+        int rc = stun_test_receive(fd, first_size, reply, &length, 150);
+        if (!rc) break;
+        if (rc != 1 || length != cached_size ||
+            memcmp(reply, cached, length)) goto done;
+        ++replies;
+    }
+    uint64_t elapsed = fixture_now() - start;
+    if (!replies || replies == 16 || replies > 8 + elapsed / 250)
+        goto done;
+    for (unsigned i = 2; i <= 32; ++i) {
+        pause_ms(260);
+        if (!stun_test_packet(&credential, credential.key, (uint8_t)i,
+            wire, &size) ||
+            !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+            !stun_test_mapping(&credential, wire, reply, length, &reg))
+            goto done;
+    }
+    pause_ms(260);
+    if (!stun_test_packet(&credential, credential.key, 33, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0)) goto done;
+    pause_ms(260);
+    if (!stun_test_exchange(fd, first, first_size, reply, &length, 1) ||
+        length != cached_size || memcmp(reply, cached, length) ||
+        !publication_visible(&target, &reg) ||
+        redp2p_index_stun_authorize(&target, &grant, &credential) ||
+        grant.stun_generation != 2 ||
+        !stun_test_packet(&credential, credential.key, 33, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&credential, wire, reply, length, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !publication_visible(&target, &reg)) goto done;
+    ok = 1;
+done:
+    redp2p_index_stun_clear(&credential);
+    if (redp2p_index_grant_close(&grant)) ok = 0;
+    if (fd != BAD_SOCKET) close_socket(fd);
     kc_pact_close(trust);
     kc_redp2p_index_close(idx);
     return ok;
@@ -4304,6 +4400,7 @@ int main(void) {
         {"index: inactive grants reject implicit activation", inactive_grant_case},
         {"index: private STUN listener lifecycle", index_stun_lifecycle_case},
         {"index: private STUN isolation, replay and rotation", index_stun_security_case},
+        {"index: private STUN rate and transaction capacity", index_stun_capacity_case},
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},
