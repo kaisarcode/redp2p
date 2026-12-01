@@ -1,0 +1,229 @@
+# Lifecycle
+
+Publication, discovery and individual channel lifetimes are independent.
+The library owns network workers and protocol state. Applications own
+their public handles and callback context.
+
+## Handle lifetime and termination
+
+An owned handle returned by `*_open` remains valid until the application calls
+its matching `close`. Terminal transport events, timeouts, fatal errors and
+callbacks never free or invalidate an owned handle. Callback handles are
+borrowed: a publisher client remains valid until it is explicitly closed or
+its publisher closes it, and the final disconnect callback receives it while
+still valid.
+
+The application must serialize calls on one handle and synchronize `close`
+with those calls; the library does not make concurrent calls or a concurrent
+close safe. The library guarantees only that callbacks for one channel do not
+overlap. `close` is the sole operation that invalidates an owned handle, and
+the handle must not be used after it returns. Closing from a callback is
+allowed; the borrowed handle remains valid until that callback returns. No
+callback observes freed state.
+
+## Conceptual state machines
+
+These tables describe lifecycle phases, not public enum values.
+Index state separates confirmed Pact ownership, current STUN credential,
+fresh Binding evidence and activation. Pact confirmation grants control
+authority only. Reservations count against capacity until removal, including
+while inactive or suspended.
+
+| Publication | Meaning and next states |
+| --- | --- |
+| NEW | Options validated; no index state. Moves to REGISTERING. |
+| REGISTERING | ID and seat reserved with zero candidates; Pact enrollment pending. Moves to INACTIVE or FAILED. |
+| INACTIVE | Confirmed grant; obtain STUN authorization and mapping before the original reservation expires. Moves to ACTIVE on activate, or FAILED. |
+| ACTIVE | Activation accepted; lease and mapping current. May renew, suspend, recover or deregister. |
+| RENEWING | Heartbeat or STUN renewal in progress; discoverable only while activation remains valid. |
+| SUSPENDED | Grant and seat retained; no discovery, new rendezvous or polling. Restore valid mapping and activate before lease expiry, or recover. |
+| RECOVERING | Retry uncertain operations exactly; acquire a fresh grant only after the old ID is free. Moves through INACTIVE or FAILED on conflict. |
+| DEREGISTERING | Authenticated deletion even while inactive or suspended. Moves to CLOSED. |
+| FAILED / CLOSED | Final notifications complete; an owned handle stays valid until close. |
+
+First activation starts the publication lease. Subsequent activation does
+not extend it. Heartbeat before first activation is rejected. After initial
+activation an empty heartbeat may renew the lease even while suspended,
+but never reactivates the grant. Candidate-bearing heartbeats require
+current mapping evidence and cannot replace explicit activation.
+
+| Pending connection | Meaning and next states |
+| --- | --- |
+| RECEIVED | Rate, capacity and active-publication checks pass. Moves to RESERVED or CLOSED. |
+| RESERVED | Slot and ID reserved; consumer Pact enrollment incomplete. Moves to INACTIVE or EXPIRED. |
+| INACTIVE | Confirmed consumer grant; obtain authorization and mapping and activate before the original deadline. Moves to QUEUED or EXPIRED. |
+| QUEUED | Activated slot eligible for publisher polling. Moves to DELIVERED, CLOSED or EXPIRED. |
+| DELIVERED | Retrieved once by the owning publisher. Moves to AUTHORIZED, CLOSED or EXPIRED. |
+| AUTHORIZED | Scoped candidate exchange and peer enrollment. Retire the grant on establishment or failure. |
+| EXPIRED / CLOSED | Slot freed, control/STUN credentials and mailboxes revoked. |
+
+The pending phase is independent of current eligibility. Both grants must
+be active for polling and signaling posts/takes. A suspended publication
+hides its queued slots without resetting delivery state or deadlines.
+The publisher also gates pending admission and pauses index signaling
+while its local lease or STUN authorization is suspended or expired.
+Close blocks new work and retires the local STUN client before attempting
+authenticated deregistration. Remote cleanup failure is reported; grant
+expiry bounds residual index state. Failed local revocation is retryable.
+A consumer may restore eligibility with the same snapshot. A changed
+local mapping after posting a candidate snapshot cancels the attempt;
+a fresh rendezvous and ID are required. Reactivation never resets delivery
+or mailbox state. Authenticated cancellation is permitted in any confirmed
+phase, even while suspended, including by the owner.
+
+| Connection and channel | Meaning and next states |
+| --- | --- |
+| DISCOVERING | Lookup pending; consumer only. Moves to REQUESTING. |
+| REQUESTING | Reserve consumer slot and confirm index Pact grant. Moves to MAPPING or FAILED. |
+| MAPPING | Obtain private STUN authorization, map actual UDP socket and activate. Moves to WAITING or FAILED. |
+| WAITING | Exchange candidate snapshots through scoped signaling. Moves to ENROLLING or FAILED. |
+| ENROLLING | Peer Pact invite/join/confirm. Moves to PROBING or FAILED. |
+| PROBING | Bounded authenticated candidate checks. Moves to ESTABLISHED or FAILED. |
+| ESTABLISHED | Verified route; retire consumer grant. Application admission precedes receive callbacks. |
+| WRITE_SHUT | Local write direction closed; queued output preserved, receive remains. TCP only. |
+| READ_EOF | Remote EOF reported; local writes remain until shutdown or close. TCP only. |
+| CLOSED / FAILED | Final disconnect delivered before release; timeout, cancellation, transport failure or peer close. |
+
+`consumer_open` returns only from ESTABLISHED. Failure of one connection never
+changes the publication or another client. UDP channels have OPEN and CLOSED
+only; `shutdown_write` is rejected.
+
+Consumer discovery accepts the advertised publisher mode when the requested
+mode is zero; an explicit mode must match. Each pending consumer generates a
+fresh 128-bit random connection identifier encoded as 32 hexadecimal digits.
+The rendezvous layer uses a local monotonic deadline bounded by the configured
+connection timeout and the 30-second pending lifetime. It checks that deadline
+before and after network operations. The HTTPS transport has its own connection
+and response deadlines; blocking DNS and in-flight calls are not preempted by
+the rendezvous timer. Canceling a pending slot does not deregister its publisher.
+
+Signaling authorization is per participant. A consumer presents the live
+lookup result, its unguessable connection ID and its own Pact enrollment
+record for that connection, and may read or write only its own slot. The
+publisher presents an authenticated control credential for the target
+publication and may access only pending slots owned by that publication.
+Neither a public publication ID nor a connection ID alone authorizes
+signaling, and one consumer cannot drain, replace or confirm another
+consumer's session. Candidate records carried by signaling are data, not proof
+of UDP reachability.
+
+## Lease, timeout, retry, cancellation and cleanup
+
+- The default lease is 120 seconds. A successful authenticated heartbeat
+    returns the actual lease duration as four big-endian bytes. The publisher
+    schedules renewal every 15 seconds or at half a shorter lease. It uses
+    bounded retries and verified discovery before attempting recovery.
+    Host candidate changes are carried by the next accepted heartbeat.
+    A changed reflexive mapping requires explicit activation. The publisher
+    suspends local admission on mapping loss or expiry and renews private
+    authorization on the bound socket. Discovery is gated by the index's
+    credential and evidence lifetime. If both authorization responses are
+    lost and the generation cannot be reconciled, retire the confirmed
+    grant and verify availability before enrolling again.
+- A lost lease response moves the publisher to RECOVERING. Re-registration uses
+    the same ID only when the index confirms it is free; a conflict fails the
+    publisher without taking over another owner.
+- Pending requests have a 30-second TTL, are polled every 500 milliseconds and
+    are returned four at a time. Enrollment and candidate probes are also
+    bounded by `connect_timeout_ms`. Expired slots are pruned, connection IDs
+    are one-use and repeated signaling returns the stored result.
+- `close` cancels timers, pending calls and all clients. In-flight work
+    observes `KC_REDP2P_ECANCELED`; the final disconnect is delivered before
+    release. Callback-driven termination follows the same path.
+- A publisher restart never resumes an old credential. The index keeps
+    registration state in bounded memory, so an index restart invalidates
+    registrations; clients re-register explicitly and old control sequences
+    are rejected. No silent takeover or replay is allowed.
+- Expiry, deregistration and failure remove registrations, challenges, pending
+    slots, Pact records, streams, peers and timers. Allocation failure fails
+    closed without leaving partially installed state.
+
+Authenticated control and grant confirmation retry the exact encoded
+request at most once after a network error or timeout. The index returns
+the cached authenticated control response, so a destructive poll or
+mailbox read is not executed again. An initial invitation request is not
+automatically repeated: if its response is lost, no client grant is
+installed, and the unactivated reservation expires at the index. An
+operation may have committed even when both response attempts fail.
+Do not blindly retry a destructive operation with a new sequence.
+
+## Reliable stream composition
+
+Each established TCP connection is paired with one private stream using
+librstrm's public API. The stream worker copies emitted datagrams and
+ordered receive, EOF and disconnect events into a bounded queue. The owning
+runtime services that queue and sends each output datagram as one protected
+payload on the matching connection. Only authenticated incoming payloads
+for that connection are passed to librstrm input. Temporary transport
+rejection retains the original output event for retry. Event queue overflow
+and worker failures are terminal. Shutdown preserves the reverse direction.
+The final disconnect event follows earlier owner-side output and receive
+events. Close the stream before releasing its borrowed connection. UDP
+connections do not instantiate a stream.
+
+## Local TCP lifecycle
+
+The public REDP2P library owns local TCP/UDP endpoint bridging when used
+in bridge mode. Direct channel callbacks remain available for applications
+that handle bytes themselves. Configure libnetl directional mode and
+bounded queues.
+On EBUSY retain the unsent bytes and retry on drain; never resend bytes
+already accepted. Forward ordered receive data into the matching stream
+and propagate local remote-EOF to stream shutdown. Forward stream EOF to
+kc_netl_peer_shutdown_write only after preceding bytes have been queued.
+Keep the reverse direction open until its independent EOF. Use peer queue
+accounting, deadlines, disconnect_ex and abort for bounded lifecycle and
+failure handling. Do not retain a peer beyond its final disconnect callback.
+The publisher bridge opens a separate local service association per remote
+channel; the consumer bridge binds a local endpoint and opens independent
+remote channels per local TCP connection or UDP peer. The library owns
+association lifetime, backpressure, deadlines and cleanup. The CLI only
+configures and invokes public bridge operations. Readiness and ownership
+are defined in the public header.
+
+## UDP datagram delivery
+
+A UDP connection sends each application datagram as one protected payload
+record, including an empty payload. An oversized payload is rejected
+without fragmentation. Authenticated datagrams are delivered individually
+in arrival order if their sequence remains fresh within the replay window.
+Missing sequences do not delay later delivery. Duplicates and stale records
+are discarded, and neither retransmission nor ordered stream composition
+is performed for UDP. The owning runtime preserves the record boundary
+when invoking the public receive callback or forwarding to a local UDP
+endpoint.
+
+## Public endpoint bridge API
+
+`kc_redp2p_bridge_open` selects a publisher or consumer role through its
+options. The publisher owns a local service interface for each remote
+channel. The consumer binds a listener and reserves independent channel
+slots for TCP peers or UDP source endpoints. Consumer bridge readiness is
+verified discovery plus a bound listener; each local peer establishes its
+own authenticated channel afterward. The direct channel API retains its
+synchronous establishment contract. Consumer bridge port zero requests an
+assigned listener port, and the actual port is returned by the bridge port
+query. Local endpoints default to loopback. Bridge mode uses the role error
+callback but no direct application receive or admission callbacks. The CLI
+uses only the public bridge operations and never manages individual sockets.
+
+The runtime copies accepted outgoing bytes to bounded per-channel queues.
+Reliable streams additionally retain their own bounded protocol buffers.
+A drain notification allows retry after the rejected write fits. Local TCP
+output waits for libnetl's drain callback and retains the original bytes.
+Local TCP receive overflow terminates the affected association because the
+pinned libnetl API cannot pause reads; UDP overflow may lose datagrams.
+UDP close records are best effort on the unreliable transport. The owner
+joins its workers and releases network state while retaining owned public
+handles until their explicit close. The bridge API supports concurrent
+independent local peers and owns every endpoint it opens.
+
+The runtime completes a graceful TCP channel on the stream disconnect event,
+and, for endpoint bridges, after the local TCP association has also ended.
+No elapsed drain interval is used. The event follows acceptance of prior
+output by the owner transport; acceptance by libnetl is asynchronous and
+does not guarantee delivery of the final datagram to the remote endpoint.
+
+See the [API reference](../api.md) for public operations and status
+codes. The [connectivity guide](connectivity.md) explains mapping and
+path lifetimes in detail.

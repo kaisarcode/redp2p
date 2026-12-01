@@ -1,67 +1,142 @@
-# Build contract
+# Build and distribution
 
-The native build produces the REDP2P library, CLI and contract tests.
+Build REDP2P from its own project directory. The build produces a CLI,
+a self-contained static library, a platform shared library and the
+public header for each selected target.
 
-## Source conventions
+## Requirements
 
-Follow the current [Kaiman project](https://gitlab.com/kaisarcode/kaiman.c)
-and [KaisarCode Standards](https://gitlab.com/kaisarcode/kcs).
+Use Git, GNU Make, CMake 3.19 or later for dependency resolution,
+Ninja and the appropriate C compiler and archiver. Cross-builds require
+the selected platform SDKs and toolchains. ZIP packaging requires
+`zip`. Windows tests on Linux require Wine, winepath and the x86_64
+MinGW toolchain.
 
-Keep the public library header and implementation in `src/libredp2p.h`
-and `src/libredp2p.c`, the CLI in `src/redp2p.c`, and tests in
-`src/test.c`. Add responsibility-specific source files only as needed,
-using short lowercase names. Keep the CLI as a consumer of the library API.
+## Native build
 
-## Dependencies
+```sh
+make deps
+make
+```
 
-Compose the independent kclibs through their public contracts. Fetch them
-from their own repositories under `lib/kaisarcode/`. The manifest
-declares the exact direct dependencies and revisions.
-Use `make deps` to synchronize them explicitly.
+`make deps` synchronizes the exact Git revisions declared in
+[manifest.json](../manifest.json). Ordinary builds also resolve and
+compile the dependencies for the selected target.
 
-Use libtls for verified HTTPS clients and optional native index TLS.
-External TLS termination must work without index-side certificates.
-Enabled proof of work requires the HashWX backend of libpow; REDP2P
-never falls back to SHA-256.
+Dependency repositories live at their declared project-relative paths
+under `lib/kaisarcode/`. The resolver checks the origin and local changes
+before selecting a detached revision. It does not upgrade to newer tags
+automatically or overwrite unrelated local directories. Build
+intermediates are stored under `.build/`.
 
-Do not change upstream dependencies to accommodate REDP2P, reproduce their
-internal implementations or depend on their private representations.
+On x86_64 Linux, verify the executable:
 
-## Artifacts
+```sh
+./bin/linux/x86_64/redp2p --version
+```
 
-The build contract remains:
+## Targets
 
-- `make` builds the native target.
-- `make all` builds configured targets.
-- `make <platform>/<architecture>` builds one target.
-- `make test` tests existing native artifacts.
-- `make test wine` tests existing Windows artifacts through Wine.
-- `make dist all` packages the configured target artifacts.
+Build a specific target, for example:
 
-The Linux and Wine runners exercise the same 67 cases, including
-independent CLI processes with local TLS identity files and isolated
-Pact state. They cover TCP with native HTTPS and UDP with external
-HTTPS termination, verify exact application traffic, orderly process
-shutdown and resource cleanup. Both runners close a private standard
-input pipe with the CLI's `--exit-on-eof` option and require successful
-process exit. Neither runner requires an external STUN server.
+```sh
+make windows/x86_64
+```
 
-Use Make, CMake and Ninja. Keep the version in `manifest.json`.
-Place build intermediates under `.build/` and artifacts under
-`bin/<platform>/<architecture>/`.
+| Platform | Configured architectures |
+| --- | --- |
+| Linux | x86_64, i686, aarch64, armv7, armv7hf, riscv64, powerpc64le, mips, mipsel, mips64el, s390x, loongarch64 |
+| Windows | x86_64, i686 |
+| macOS | x86_64, aarch64 |
+| iOS | aarch64 |
+| iOS simulator (iossim) | aarch64, x86_64 |
+| Android | aarch64, armv7 |
 
-Publish a self-contained static library and platform shared library
-(`libredp2p.a`, `libredp2p.so`, `libredp2p.dylib` or
-`libredp2p.dll`, as applicable), incorporating the required dependency
-objects. Link the CLI statically against the composed library. Consumers
-must not need separate kclib archives, shared libraries or source trees.
-Platform system libraries remain permitted.
+Linux uses the corresponding GCC cross-compilers and Windows uses
+MinGW. Apple cross-builds use `OSXCROSS_ROOT` with the corresponding
+compiler, archiver and SDK; `IPHONEOS_SDK`, `IPHONESIMULATOR_SDK`
+and `IOS_DEPLOYMENT_TARGET` configure iOS builds. Android uses
+`ANDROID_HOME`, `NDK_VERSION`, `NDK_BIN` and the NDK toolchain.
+See [Makefile](../Makefile) for the exact tool names and defaults.
 
-## Validation
+```sh
+make all
+```
 
-The final refactor checkpoint at `8a174c96` was validated locally by the
-maintainer: KCS, all configured builds, 67 native tests, 67 Wine tests
-and distribution packaging passed. The completed task record is retained
-in [Git history](https://gitlab.com/kaisarcode/redp2p/-/blob/e8cec1638cd1d6b086447eb13deb6d890e9dd9a0/TASKS.md).
-These tests do not establish interoperability across every external NAT
-configuration.
+This builds all configured targets and requires all their toolchains.
+Cross-compilation does not itself execute the resulting software.
+
+## Link an application
+
+The static archive incorporates the required dependency objects.
+Consumers do not need separate kclib archives or headers.
+Use `libredp2p.h` and the artifact for the matching architecture.
+For a Linux x86_64 application source named `app.c`:
+
+```sh
+cc -std=c11 -Isrc app.c bin/linux/x86_64/libredp2p.a -pthread -ldl -lm -o app
+```
+
+Other targets need their own system libraries. Some 32-bit Linux
+targets also link `-latomic`. MinGW uses Winsock, crypt32, bcrypt,
+advapi32, iphlpapi and the math library. Apple builds link Security
+and CoreFoundation frameworks and the math library. Android uses
+its system loader and math library. The target-specific link flags
+are maintained in [Makefile](../Makefile).
+
+Shared-library consumers use `libredp2p.so`, `libredp2p.dylib` or
+`libredp2p.dll` as applicable. Windows also provides
+`libredp2p.dll.a` for import linking. Place the shared library where
+the operating system's loader can find it. The CLI links the
+composed static archive and does not require a separate REDP2P DLL.
+
+## Test
+
+Build the required artifacts first:
+
+```sh
+make
+make test
+make windows/x86_64
+make test wine
+```
+
+The Linux and Wine runners exercise the same contract cases, including
+actual independent index, publisher and consumer processes, native and
+externally terminated HTTPS, TCP and UDP application traffic, resource
+bounds, callback lifetime, orderly shutdown and credential cleanup.
+Tests use local fixtures and isolated Pact state; no external STUN
+server is required. Both runners exercise entropy failure with their
+configured test-only wrappers.
+
+Run `kcs .` for project authoring standards when the
+[KCS validator](https://gitlab.com/kaisarcode/kcs) is installed.
+
+The test matrix does not certify every external NAT topology or execute
+all cross-built targets. Validate the intended deployment separately.
+
+## Package
+
+After building, create a distribution for one target:
+
+```sh
+make dist linux/x86_64
+```
+
+Or package all existing target artifacts:
+
+```sh
+make dist all
+```
+
+The output is `dist/redp2p-PLATFORM-ARCH.zip`. Each archive contains a
+`redp2p/` directory with the CLI, header and static and shared libraries,
+plus the import archive on Windows. Apple mobile targets package the
+generated `redp2p.app` bundle; device installation requires the
+appropriate platform signing and deployment setup.
+
+Packaging uses existing artifacts and does not rebuild them. To remove
+generated binaries and intermediates, run `make clean`; dependency
+repositories and distribution archives remain.
+
+[Documentation](readme.md)

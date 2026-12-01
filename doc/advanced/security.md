@@ -1,0 +1,112 @@
+# Security
+
+REDP2P authenticates and encrypts established peer channels and protects
+the index control plane. This page explains the security boundary of the
+native library and CLI.
+
+## Trust model
+
+Verified HTTPS protects signaling between the client and its TLS
+termination point. With external termination, the proxy and its
+backend hop are part of the trusted deployment. The index coordinates
+the initial peer enrollment and must be trusted for that exchange.
+
+Pact authenticates the resulting scoped cryptographic relationship.
+It does not independently establish the remote application's real-world
+identity or rule out a malicious signaling intermediary during initial
+enrollment. Pact records do not provide forward secrecy against later
+compromise of the recipient's static key.
+
+Applications determine their own admission and identity requirements.
+A public feed may accept any established channel. A private application
+can authenticate its peer using an independently trusted secret or
+credential before exposing protected data. The publication ID is
+discovery information rather than an application access credential.
+
+## Signaling transport
+
+Native TLS requires a server certificate and matching key. Clients
+always verify HTTPS identity and never retry failed HTTPS as HTTP.
+An explicitly trusted proxy may report externally terminated HTTPS
+when the index public URL is HTTPS. Only a configured numeric socket
+peer may supply forwarding headers; the client address must be numeric.
+
+Plain HTTP supports unsealed challenge, lookup and list. Registration,
+rendezvous, heartbeats, polling, signaling, deregistration and private
+STUN control require protected signaling. Even over HTTPS, authenticated
+control frames are Pact-sealed and scoped to the confirmed relationship.
+
+## Admission and state
+
+The index checks the global password or the named VIP credential,
+reserved seats, total capacity and proof policy before allocating a
+publication. An existing ID cannot be replaced by another owner.
+Inactive reservations count against capacity until removed.
+
+Consumer slots are independent and subject to source, publisher and
+global limits. A consumer cannot read or replace another connection's
+mailbox. Publication and connection IDs alone do not authorize
+signaling. Lookup and list expose active public discovery records only.
+
+Registration proof uses HashWX when enabled. Private STUN always
+requires positive HashWX effort. Challenges are scoped, bounded,
+expiring and consumed once on successful authorization. Proof of work
+limits resource abuse; control authority is established separately
+through Pact enrollment.
+
+## Control authentication
+
+The index issues a one-use invitation over protected signaling.
+The peer joins and supplies a confirmation and sealed bind proof.
+Confirmation is bound to the expected UID; a mismatched confirmation
+does not consume another invitation.
+
+Sealed requests and responses bind operation, direction, status,
+correlation, sender and recipient UIDs, publication, connection,
+sequence, nonce and payload. The receiver rejects altered contexts,
+stale sequences and replay. Exact retry responses are cached within
+bounded state and checked for current eligibility. An expired or
+revoked credential cannot be restored by replaying a cached response.
+
+The [internal protocol reference](protocol.md) describes framing. The
+[connectivity guide](connectivity.md) describes private STUN activation,
+credential rotation, replay limits and authenticated path verification.
+
+## Direct peer protection
+
+A fresh peer relationship belongs to each connection. Candidate
+advertisements and provisional observations do not authorize payload.
+A protected challenge response must match the live token and its
+numeric UDP source before the route is selected.
+
+Records bind the connection, publication, direction and both UIDs.
+Each direction has its own sequence and a 64-record receive replay
+window. Duplicate or stale records and unauthorized sources are
+discarded. Sequence exhaustion does not wrap. TCP retransmissions use
+fresh protected records. Entropy failure aborts authentication rather
+than substituting predictable randomness.
+
+## Credential storage and cleanup
+
+Invitations are bearer secrets without a built-in Pact expiry. REDP2P
+bounds them by its own deadlines and revokes abandoned relationships.
+Normal close, expiry, cancellation and index restart retire scoped
+grant state. Failed remote cleanup is bounded by expiry; local
+revocation can fail and is retried where supported.
+
+The Pact store contains unencrypted keys. Protect process accounts,
+directory access, backups, swap and dumps. Revocation is local and
+does not guarantee physical erasure. See [deployment](../deployment.md)
+for store isolation and the
+[libpact contract](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.1.0/doc/integration.md)
+for storage restrictions.
+
+## Limits
+
+The index does not provide a relay, universal NAT traversal, application
+identity certification or anonymous access protection for every service.
+UDP may lose or reorder datagrams. TCP queues and protocol buffers
+are bounded; resource failure can terminate an association. Delivery of
+a final acknowledgment is subject to the underlying UDP path.
+
+[Architecture](architecture.md) | [Lifecycle](lifecycle.md)

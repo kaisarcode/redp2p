@@ -1,0 +1,357 @@
+# Internal protocol
+
+This is a maintainer reference for the native REDP2P implementation.
+It describes private binary formats and validation rules used by the
+current C library. These formats are not a public interoperability
+specification or a commitment to wire compatibility between releases.
+Use the [C API](../api.md) or [CLI](../cli.md) to integrate REDP2P.
+
+## Index signaling envelope
+
+All operations use HTTP/1.1 POST requests to `/v1/<operation>`, with bodies
+built by `kc_http_request` and responses by `kc_http_response`. One incremental
+`kc_http_parser_t` and, for native HTTPS, one `kc_tls_t` session serve each TCP
+connection.
+
+The envelope is exactly 12 octets before the payload. It is implemented by
+[protocol.c](../../src/protocol.c) and [protocol.h](../../src/protocol.h):
+
+| Offset | Size | Field | Exact rule |
+| --- | --- | --- | --- |
+| 0 | 1 | version | Must be 1. |
+| 1 | 1 | operation | One of the identifiers below. |
+| 2 | 1 | flags | Request: bit 0 is `CONTROL`, bits 1-7 zero. Response: zero. |
+| 3 | 1 | status | Request: 0 (`NONE`). Response: one of the status identifiers below. |
+| 4 | 4 | sequence | Unsigned 32-bit big-endian; echoed in the response. |
+| 8 | 4 | payload length | Unsigned 32-bit big-endian. |
+| 12 | n | payload | Exactly the declared number of octets. |
+
+The complete message is at most 65536 octets, so the payload is at most 65524
+octets. The decoder rejects a short header, an unknown version, an unknown
+operation, an undefined status, invalid flags, a declared length above the
+payload bound, an arithmetic overflow, any truncation and any trailing octet.
+
+| Operation | Identifier |
+| --- | --- |
+| challenge | 1 |
+| register | 2 |
+| lookup | 3 |
+| list | 4 |
+| heartbeat | 5 |
+| punch_req | 6 |
+| punch_poll | 7 |
+| signaling | 8 |
+| deregister | 9 |
+| stun_challenge | 10 |
+| stun_authorize | 11 |
+| activate | 12 |
+
+| Wire status | Public status | Wire status | Public status |
+| --- | --- | --- | --- |
+| 1 | OK | 9 | EPROTO |
+| 2 | NOT_FOUND | 10 | EBUSY |
+| 3 | EINVAL | 11 | ECLOSED |
+| 4 | ENOMEM | 12 | EEXIST |
+| 5 | EAUTH | 13 | ECANCELED |
+| 6 | EFULL | 14 | EVERIFY |
+| 7 | ETIMEOUT | 15 | ETOOBIG |
+| 8 | ENET | | |
+
+A payload is zero or more fields, at most 64. Each field has a nonzero one-octet
+identifier, a one-octet type, a two-octet big-endian value length and exactly
+that many value octets. Types 1-4 are unsigned integers of 1, 2, 4 and 8
+octets in big-endian order with matching declared lengths; type 5 is an opaque
+byte string of 0-65535 octets. Unknown types, zero identifiers, fixed-length
+mismatches, truncation and extra octets are rejected. Operation handlers
+validate field order and semantics; the codec only enforces these structural
+bounds. `kc_pow_size` and `kc_pact_size` determine complete opaque entities
+before verification or decryption.
+
+| Operation | Payload and effect |
+| --- | --- |
+| challenge | Requested operation and context; returns one opaque libpow challenge bound in index state. |
+| register | Registration intent, PoW solution and admission data; atomically checks policy and ID availability and starts enrollment. |
+| lookup | Publication ID; returns only a live public descriptor and candidates. |
+| list | No payload; returns live public IDs only. |
+| heartbeat | Sealed control frame with updated candidates; renews the lease and returns its duration as an unsigned 32-bit big-endian millisecond value inside the authenticated response. |
+| punch_req | Publication ID and new connection ID; admits one bounded pending slot. |
+| punch_poll | Sealed control frame; returns only pending work owned by that publisher. |
+| signaling | Connection ID and enrollment or candidate record; one-use exchange scoped to that connection. |
+| deregister | Sealed control frame; removes the publication and all associated state. |
+| stun_challenge | Sealed control frame; returns a grant-bound HashWX challenge. |
+| stun_authorize | Sealed control frame; consumes proof and issues or renews STUN credentials. |
+| activate | Sealed control frame; verifies mapping evidence and activates the grant with validated candidates. |
+
+Payload fields are validated before allocation: IDs follow the 1..63
+alphanumeric grammar, candidates use the registration codec, connection IDs
+are at most 63 characters and opaque blobs are capped by the request bound.
+Default limits preserve the native scale: a 65536-octet request including the
+envelope, 8 candidates, 4096 pending requests globally, 32 per publisher and 4
+items per poll. Proof effort is an expected nonce-attempt count passed to libpow without
+bit conversion. Zero registration effort disables registration challenges
+only. HTTP status carries the
+transport-level outcome; the body status field carries the public REDP2P
+status.
+
+## HTTP framing and request fields
+
+The index listener accepts one bounded HTTP/1.1 request per TCP connection,
+rejects conflicting, chunked, oversized and truncated framing, and closes the
+connection after the response. Native TLS is inserted between libnetl and
+libhttp only when a certificate and private key are configured. A listener with
+an `https://` public URL and no native TLS terminates externally forwarded
+HTTPS: `X-Forwarded-Proto: https` is required for protected operations and
+`X-Forwarded-For` is used only when the socket peer is a configured trusted
+proxy. A native TLS peer remains protected even when its address is also a
+configured proxy and it sends no forwarded headers. Everything else uses the
+socket peer address for source accounting and is unprotected unless it is a
+verified native TLS session.
+
+The core request fields are listed below. Private STUN and activation
+fields are defined in the corresponding sections of this document.
+
+| Operation | Request fields | Reply |
+| --- | --- | --- |
+| challenge | 1 operation ID, 2 registration intent | One opaque challenge entity. |
+| register | 1 intent, 2 password, 3 challenge entity, 4 proof | Remote Pact UID and one-use invitation. |
+| register confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
+| punch_req | 1 publication ID, 2 connection ID | Remote Pact UID and one-use invitation. |
+| punch_req confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
+| lookup | 1 publication ID | One live registration intent. |
+| list | none | Length-prefixed live publication IDs. |
+| control (heartbeat, punch_poll, signaling, deregister) | 1 sender UID, 2 recipient UID, 3 connection ID, 4 sealed control record | One sealed control record. |
+
+The bind proof is an authenticated control record with field id `8`, payload
+`bind`, request sequence and operation context. It is consumed before a grant
+becomes locally bound. A control record binds the request and response contexts as described
+in the control record section. Exact retries return the cached sealed response;
+a stale sequence, repeated nonce or altered context is rejected.
+
+Signaling uses a one-byte record prefix followed by the opaque message: type
+`1` posts into the target's mailbox, type `2` takes one message, and type `3`
+closes the scoped connection. Each participant has one bounded mailbox per
+connection, so neither side can read or replace the other's pending record.
+
+Native defaults are a 120-second lease, 30-second pending and replay lifetime,
+60-second challenge lifetime, at most eight outstanding challenges per source
+and 256 globally, four pending results per poll, 32 consumers per publisher,
+4096 pending requests globally, and a 64-entry, 65536-byte replay cache with
+4096 bytes per response. Plain HTTP rejects credential-bearing operations with
+`KC_REDP2P_EAUTH` before modifying state.
+
+## Sealed control records
+
+The actual layout is implemented in [control.c](../../src/control.c).
+The outer request fields are four byte-string fields in order: sender
+UID, recipient UID, connection ID and sealed entity. A publication
+control request uses an empty connection ID unless operating on a
+specific scoped connection. The receiver resolves the publication
+from the authenticated grant. The response carries one byte-string
+field containing the sealed entity.
+
+The canonical plaintext consists of these consecutive fields:
+
+| Field | Size |
+| --- | --- |
+| ASCII domain REDP2P-CTRL-v1 | 14 octets |
+| Operation | 1 octet |
+| Direction (1 request, 2 response) | 1 octet |
+| Wire status (0 request) | 1 octet |
+| Transport correlation | 4 octets, big-endian |
+| Sender UID | 36 octets |
+| Recipient UID | 36 octets |
+| Publication length and ID | 1 octet length, then ID |
+| Connection length and ID | 1 octet length, then ID |
+| Control sequence | 8 octets, big-endian, nonzero |
+| Nonce | 8 octets, big-endian |
+| Payload length | 4 octets, big-endian |
+| Payload | Declared length |
+
+The receiver validates the complete opaque Pact entity and exact
+plaintext context. Responses reverse the UIDs and bind the original
+sequence and nonce. The index scopes replay state to the grant and
+requires a fresh sequence for new operations. Exact retries are
+correlated with cached requests and sealed responses. The cache has
+64 entries and a total request/response byte bound of 65536; entries
+expire and are subject to current grant eligibility.
+
+## Private STUN control fields
+
+Operations stun_challenge (10), stun_authorize (11) and activate (12)
+require CONTROL, a confirmed grant and protected HTTPS. The outer fields
+remain sender UID, recipient UID, connection ID and sealed record. A
+publisher uses an empty connection ID; a consumer uses its own ID.
+The existing sealed response envelope and status values remain unchanged.
+Inner bodies use the existing field codec in exactly the listed order.
+Integers are big-endian. Reject unknown, duplicate, missing, out-of-order
+or trailing fields and invalid types or lengths. Non-success responses
+have empty inner bodies.
+
+| Operation | Request inner fields | Success response inner fields |
+| --- | --- | --- |
+| stun_challenge | 1 U8 purpose (1 issue, 2 renew) | 1 U64 generation, 2 bytes opaque challenge, 3 U32 remaining milliseconds |
+| stun_authorize | 1 U8 purpose, 2 U64 generation, 3 bytes opaque challenge, 4 bytes opaque proof | 1 U64 generation, 2 bytes username, 3 bytes key, 4 bytes host, 5 U16 port, 6 U32 remaining milliseconds |
+| activate | 1 U64 generation, 2 bytes registration snapshot | 1 U32 remaining grant milliseconds |
+
+Generation begins at 1 and increments on successful authorization, never
+wrapping. Issue requires no previous credential; renewal requires a
+previous issued generation, even if expired, while the grant remains live.
+Bind the challenge to the grant, purpose and next generation. At most one
+outstanding challenge per grant; a new challenge replaces the previous
+one. Exact retries reuse the original result. Verify exact opaque entity
+lengths with kc_pow_size; challenge and proof are each bounded to 512
+octets. Require KC_POW_BACKEND_HASHWX and a byte-identical stored challenge.
+Verify with kc_pow_verify and consume once at successful authorization.
+
+Use 16 OS-random octets encoded as 32 lowercase hexadecimal ASCII
+characters for USERNAME, without a terminator on the wire. Generate an
+independent 32-octet binary key for short-term KC_STUN_HMAC_SHA256.
+Resolve username uniqueness globally across live credentials; fail closed
+on collision or entropy failure. No realm, nonce negotiation or SHA1
+fallback. Advertised host is 1-255 ASCII octets, a DNS hostname or
+unbracketed numeric IPv4/IPv6 address without scheme, path, zone or NUL.
+Port is 1-65535. Resolve before Binding; verify the exact selected numeric
+response source endpoint.
+
+The existing registration intent encoding remains. Initial registration
+carries zero candidates and the actual nonzero local UDP port. Activation
+requires a valid snapshot with reserved ID and mode and exactly one
+reflexive candidate matching current Binding evidence. Host candidates
+retain existing destination and duplicate validation. Consumer snapshots
+use the target publication ID and mode. Empty or mismatched snapshots
+cannot activate. Initial confirmation, heartbeat and sealed punch_req
+cannot perform initial activation; only activate can. Signaling candidate
+snapshots must agree with the activated reflexive endpoint and role.
+
+## Registration intent encoding
+
+A publisher proposes its routing information as an exact binary message.
+The six initial octets contain version (1), mode (TCP 1 or UDP 2), UDP port
+(two octets, big-endian), ID length and candidate count. The ID consists of
+1 to 63 ASCII letters or digits. Up to eight candidates follow in probe
+order. Each contains kind (host 1 or server-reflexive 2), family (4 or 6),
+nonzero big-endian UDP port and four or sixteen network-order address bytes.
+
+The decoder rejects duplicate destinations, trailing bytes, loopback,
+unspecified, IPv4 multicast and class E, IPv6 multicast, IPv4-compatible
+and mapped IPv6, and IPv6 link-local addresses lacking a scope. Use native
+IPv4 encoding for an IPv4 candidate. Private LAN unicast addresses are valid.
+An index-observed candidate can only be derived locally from trusted source
+information. The declared UDP port and the source of a TCP request alone
+do not establish reachability. This message identifies an intent only.
+Admission, possession of the control credential and publication creation
+require additional authenticated operations.
+
+## Candidate signaling
+
+A candidate snapshot is a signaling record of type 1 (one octet), followed
+by the exact registration intent above. Its ID denotes the target
+publication for either sender, and its mode must match the selected
+publication mode. The port and candidate records describe the sender's
+own bound UDP transport. Both participants can post a snapshot to the
+other participant's scoped mailbox. The receiver checks the type, length,
+publication, mode and candidate validity before accepting the snapshot.
+The consumer respects its pending rendezvous deadline.
+
+UDP sources observed locally are not encoded as advertised candidates.
+An authorized pending session can retain up to eight distinct eligible
+numeric source endpoints as provisional evidence. The collection neither
+authenticates a source nor authorizes a reply. Only authenticated checks
+with replay protection can select a usable established path.
+
+## Provisional probes
+
+A probe is exactly 36 octets: magic 0x80, domain 0x52, version 1,
+sender role (publisher 1 or consumer 2), and the 32 ASCII lowercase
+hexadecimal connection-ID octets. It carries no application bytes.
+The receiver dispatches only to an existing pending session with
+matching connection ID, opposite role and unexpired deadline.
+A probe never authorizes a path or allocates an unknown session.
+
+## Confirmation binding
+
+The index passes the remote Pact UID assigned to the selected grant to
+`kc_pact_confirm(trust, uid, confirmation)`. The scoped API verifies the
+expected UID under its store lock before mutating a relationship.
+Mismatches are rejected without consuming either invitation. The index
+then authenticates the existing publication and connection bind proof.
+Peer enrollment uses the same scoped confirmation operation.
+
+### Peer join ownership
+
+Peer enrollment requires a join that creates a fresh local relationship.
+The pinned libpact release rejects occupied UIDs under the store
+lock without allocating outputs or modifying the existing relationship.
+The caller retains the first confirmation for signaling retries.
+REDP2P owns invitation expiry and abandoned enrollment cleanup.
+The private enrollment exchange is described below.
+
+## Peer enrollment exchange
+
+After both candidate snapshots are consumed, the owner initializes one
+enrollment per authorized pending connection. The publisher invites and
+the consumer joins. The signaling header contains the type byte, one
+publication-length byte, the publication identifier, and the exact 32
+lowercase hexadecimal connection bytes.
+
+- Type 2: invited endpoint UID (36 bytes) followed by the opaque code.
+- Type 3: inviter UID (36 bytes), two-byte big-endian confirmation length,
+    opaque confirmation, and Pact-sealed confirmation proof.
+- Type 4: Pact-sealed acknowledgment proof.
+
+The sealed proof contains the ASCII domain REDP2P-ENROLL-v1, the same
+canonical signaling header, sender UID and recipient UID. The publisher
+confirms against the remote UID it owns, validates the confirmation proof,
+then seals the acknowledgment for that remote UID. The consumer verifies
+the acknowledgment before reporting readiness. Exact framing, kind and
+context are checked before processing opaque Pact values. The index remains
+the trusted signaling intermediary. No private Pact encoding is inspected.
+
+The caller supplies the original monotonic pending deadline; enrollment
+caps it at 30 seconds from opening and never extends it. Check before
+and after mailbox operations, including before processing received data.
+Mailbox pressure retains the original outgoing record. Transport errors,
+malformed or unauthenticated records and expiry terminate the attempt,
+wipe buffered messages and revoke the owned peer credential. Closing
+revokes established or pending credentials; failed revocation retains
+ownership for retry. The owner separately retires the index relationship.
+Credential readiness precedes authenticated direct path verification.
+The [connectivity guide](connectivity.md) describes those checks.
+
+## Authenticated peer records
+
+The private record codec uses a distinct clear dispatch header: bytes
+0x81, 0x52, version 1, and the 32-byte connection identifier. The header
+only locates an already enrolled peer and never authorizes a route.
+
+The Pact-sealed plaintext contains the ASCII domain REDP2P-RECORD-v1,
+the complete dispatch header, sender role (publisher 1 or consumer 2),
+one publication-length byte and publication identifier, sender and
+recipient UIDs (36 bytes each), one record type byte, eight-byte
+big-endian sequence, four-byte big-endian payload length, and the payload.
+
+- Type 1: payload (UDP datagram or reliable stream transport segment).
+- Type 2: path challenge, exactly 16 bytes.
+- Type 3: path response, exactly 16 bytes.
+- Type 4: close, no payload.
+
+The maximum record payload is 65000 bytes and the complete datagram
+cannot exceed 65507 bytes. Verify the exact Pact entity and authenticated
+context, type and size before updating freshness state or returning
+plaintext. Each enrollment owns independent outbound sequence and inbound
+64-record sliding replay window. Sequence zero, duplicates and sequences
+outside the window are rejected. Out-of-order unseen records within the
+window are accepted. A successful seal consumes one sequence; a failed
+seal returns no datagram. Exhausted counters never wrap. Retransmitted
+transport segments must be sealed as new records.
+
+The ready peer retains a borrowed trust context independently of its
+index grant; the owner can retire the index rendezvous while retaining
+the peer credential. Closing the enrollment revokes that credential.
+The record codec does not itself authenticate the source address, generate
+path challenge tokens, or authorize application traffic. The runtime must
+apply those checks before delivering any payload or transport control.
+
+The public C API and the runtime own message and channel semantics.
+For operational and security details see [connectivity](connectivity.md),
+[lifecycle](lifecycle.md) and [security](security.md).
