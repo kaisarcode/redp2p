@@ -10,6 +10,7 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "runtime.h"
 #include "connection.h"
 #include "stream.h"
 #include "libnetl.h"
@@ -1377,6 +1378,29 @@ void kc_redp2p_client_close(kc_redp2p_client_t *client) {
         if (!present) return;
         pause_owner();
     }
+}
+
+/**
+ * Request client closure while the adapter pins callback lifetime.
+ * @return void.
+ */
+void redp2p_client_request_close(kc_redp2p_client_t *client) {
+    runtime *r = client->owner;
+    lock(r);
+    if (!client->reason) client->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+    unlock(r);
+}
+
+/**
+ * Read the negotiated mode before the adapter publishes the handle.
+ * @return Protocol or zero if the channel has already ended.
+ */
+int redp2p_consumer_protocol(kc_redp2p_consumer_t *consumer) {
+    runtime *r = consumer->owner;
+    lock(r);
+    int mode = r->clients[0] ? r->clients[0]->connection.local.mode : 0;
+    unlock(r);
+    return mode;
 }
 
 /**
