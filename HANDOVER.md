@@ -11,8 +11,8 @@
 - State: signaling isolation implemented, full 71-case suite restored,
     consumer options contract and manifest corrected. Recovery and
     shutdown coverage is implemented. The user confirmed the full local
-    validation matrix passed. Public deployment TCP and UDP echoes passed;
-    confirmation of independent peer networks remains pending.
+    validation matrix passed. Public deployment TCP and UDP echoes passed
+    across separate peer networks. All planned acceptance checks passed.
 
 Confirm the current branch head before changing files. The current
 tracking documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md).
@@ -109,6 +109,9 @@ consumer, so the user disabled it there and repeated both transports:
     identifier allowed the tests to proceed. The cause remains unknown.
 
 The second run confirms application exchanges without Tailscale on the
-consumer. Independent Internet uplinks and selected peer candidate
-addresses have not been verified. The deployed binary revision was
-not supplied.
+consumer. IPv4 egress checks on both peers returned distinct public
+addresses, and the publisher address matched the earlier VPS capture.
+The representative separate-network deployment acceptance check passed.
+The selected peer candidate addresses and deployed binary revision were
+not recorded. The transient discovery failure and generic error
+diagnostics remain documented observations.

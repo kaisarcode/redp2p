@@ -41,7 +41,7 @@ the tested revision. Keep failed acceptance checks open. Update
 - [x] Run KCS, all builds, native and Wine tests, JavaScript tests and all
     distribution targets using the matrix in PLAN.md. Record the revision,
     test counts, packaged runtimes and execution evidence.
-- [ ] Verify real TCP and UDP exchanges between two representative peer
+- [x] Verify real TCP and UDP exchanges between two representative peer
     networks using the intended index topology. Record network conditions
     and any path establishment failures.
 
@@ -75,12 +75,12 @@ were not supplied for this run.
 The consumer options declaration is identical to the reviewed source
 revision. Publisher password acceptance and rejection and password-free
 consumer enrollment are covered by the passing index client cases.
-The real deployment exchanges passed; confirmation of independent peer
-networks remains pending.
+The real deployment exchanges passed across distinct public IPv4 egress
+addresses with Tailscale disabled on the consumer.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration
 checks were blocked by loopback restrictions and Wine startup. Final
-remediation acceptance remains pending.
+remediation acceptance is complete.
 
 ## Deployment verification
 
@@ -117,6 +117,9 @@ consumer, so the user disabled it there and repeated both transports:
     identifier allowed the tests to proceed. The cause remains unknown.
 
 The second run confirms application exchanges without Tailscale on the
-consumer. Independent Internet uplinks and selected peer candidate
-addresses have not been verified. The deployed binary revision was
-not supplied.
+consumer. IPv4 egress checks on both peers returned distinct public
+addresses, and the publisher address matched the earlier VPS capture.
+The representative separate-network deployment acceptance check passed.
+The selected peer candidate addresses and deployed binary revision were
+not recorded. The transient discovery failure and generic error
+diagnostics remain documented observations.
