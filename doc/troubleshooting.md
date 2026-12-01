@@ -23,9 +23,9 @@ before the index prints its readiness line.
 
 Check the index authority, server certificate validity and certificate
 identity. For native TLS or external termination, the certificate must
-match the address used by the client. If it chains to a private CA,
-provide that CA file using `--ca` on both peers. The CLI has no insecure
-verification mode.
+match the index hostname and chain to a root trusted by the system.
+Correct the index certificate or the system trust configuration.
+Direct peer encryption is independent of the index certificate.
 
 ## Authentication failed
 

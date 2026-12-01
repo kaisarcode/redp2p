@@ -57,9 +57,7 @@ int main(void) {
 ```
 
 The library owns the service connections and all remote channel lifetime.
-The example uses the native trust store. To use a private CA, initialize
-`kc_redp2p_tls_options_t` with the CA bytes and length, then assign
-`publisher.tls` before opening.
+Index HTTPS verification is handled automatically by the library.
 
 For a consumer bridge, use a `kc_redp2p_consumer_options_t` in
 `options.consumer` instead of `options.publisher`. Set the desired

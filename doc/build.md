@@ -107,7 +107,13 @@ externally terminated HTTPS, TCP and UDP application traffic, resource
 bounds, callback lifetime, orderly shutdown and credential cleanup.
 Tests use local fixtures and isolated Pact state; no external STUN
 server is required. Both runners exercise entropy failure with their
-configured test-only wrappers.
+configured test-only wrappers. Their HTTPS fixtures link a test-only
+TLS wrapper that supplies an isolated root for local test servers
+without changing hostname verification. The CLI integration uses a
+fixture built from the same CLI source; production binaries never
+include the wrapper or fixture trust root. Tests also check that
+unmodified system trust rejects the fixture certificate and that
+a mismatched hostname is rejected.
 
 The JavaScript projection and native adapter have additional integration
 tests. With Node.js installed:

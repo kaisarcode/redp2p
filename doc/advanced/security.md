@@ -25,8 +25,10 @@ discovery information rather than an application access credential.
 
 ## Signaling transport
 
-Native TLS requires a server certificate and matching key. Clients
-always verify HTTPS identity and never retry failed HTTPS as HTTP.
+Native index TLS requires a server certificate and matching key.
+Peers automatically verify the index hostname using system trust
+and never retry failed HTTPS as HTTP. Pact protects direct peer
+channels independently of TLS.
 An explicitly trusted proxy may report externally terminated HTTPS
 when the index public URL is HTTPS. Only a configured numeric socket
 peer may supply forwarding headers; the client address must be numeric.

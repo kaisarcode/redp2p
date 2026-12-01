@@ -9,8 +9,7 @@ This guide configures native HTTPS. For reverse proxies, see
 
 Choose a DNS name that resolves to your index host. Obtain a TLS server
 certificate and matching private key for that name. The certificate
-must be trusted by the peers through their system trust store or a
-private CA file.
+must be trusted by the system trust store on the peer machines.
 
 Allow incoming TCP on the signaling port and UDP on the advertised STUN
 port. Both transports can use the same numeric port.
@@ -32,9 +31,6 @@ Peers use the authority `index.example.com:9876`:
 ```sh
 redp2p pub web@index.example.com:9876 --tcp 8080
 ```
-
-If the server certificate chains to a private CA, add `--ca ca.pem` to
-publisher and consumer commands. Hostname verification still applies.
 
 A local development index started with just `redp2p idx` opens HTTP
 and private UDP on loopback with an assigned TCP port. It can serve

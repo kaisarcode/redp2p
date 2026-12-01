@@ -47,7 +47,7 @@ match the publication.
 ## Admission and operation
 
 Supply `--pass` when the index requires a global or VIP registration
-credential. Supply `--ca ca.pem` when the index uses a private CA.
+credential.
 Registration and private STUN authorization renew automatically.
 
 Mapping or authorization loss can temporarily suspend discovery and new

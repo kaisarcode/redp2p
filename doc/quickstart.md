@@ -32,7 +32,6 @@ redp2p pub web@index.example.com --tcp 8080
 Wait for `port=8080`. The publication named `web` is active. Keep the
 process running.
 
-For an index using a private CA, add `--ca ca.pem` to both peer commands.
 If the index requires a publication password, add `--pass` with the
 appropriate credential to the publisher command.
 

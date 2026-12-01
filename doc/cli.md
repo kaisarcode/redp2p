@@ -78,15 +78,14 @@ described in [security](advanced/security.md).
 | --- | --- | --- |
 | `--tcp ENDPOINT` | pub, con | Select TCP stream service or listener. |
 | `--udp ENDPOINT` | pub, con | Select UDP datagram service or listener. |
-| `--ca FILE` | pub, con | CA certificate file for verified HTTPS. |
 | `--pass PASS` | pub | Publication admission credential. |
 | `--timeout MS` | pub, con | Positive establishment timeout; default and effective maximum 30000 milliseconds. |
 | `--exit-on-eof` | pub, con | Close when the supervisor's input pipe closes. |
 
 Exactly one transport option is required. Clients obtain the STUN
-endpoint and temporary credentials automatically. There are no CLI
-options to disable TLS verification, choose a different proof backend
-or manually configure client STUN.
+endpoint and temporary credentials automatically. HTTPS access to the
+index uses system trust and verifies its hostname. Direct peer traffic
+uses Pact protection.
 
 The publisher's endpoint is the service target. The consumer's endpoint
 is the local listener. A publisher connects to its service per channel;

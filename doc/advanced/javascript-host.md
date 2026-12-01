@@ -59,8 +59,8 @@ direct consumer. They must never be converted to native addresses.
 Open receives `{role, options}`. Roles are INDEX (1), PUBLISHER (2),
 CONSUMER (3) and BRIDGE (4), matching the native header. Convert
 `options` to the corresponding C options struct. Field names match
-the native fields; lengths and counts for arrays and TLS bytes are
-derived during marshalling. Leave callback fields and userdata
+the native fields; lengths and counts for arrays and index TLS bytes
+are derived during marshalling. Leave callback fields and userdata
 unset. For a bridge, convert the nested `publisher` or `consumer`
 descriptor and its endpoint options. Validate types, lengths,
 integer ranges and embedded NUL before calling C. The library copies

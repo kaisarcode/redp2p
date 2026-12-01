@@ -64,7 +64,6 @@ Both `kc_redp2p_publisher_options_t` and
 | `bind_host`, `bind_port` | Direct UDP transport bind; NULL is wildcard, zero requests an assigned port. |
 | `max_queued_bytes` | Per-channel output bound; default 1 MiB, maximum 64 MiB. |
 | `connect_timeout_ms` | Establishment timeout; default and effective maximum 30000 ms. |
-| `tls` | Optional HTTPS verification configuration. |
 | `error`, `userdata` | Asynchronous error callback and application context. |
 
 The publisher adds `password` for admission, `max_clients` for concurrent
@@ -72,15 +71,13 @@ clients (default 8, maximum 32) and `connect` for admission. The consumer
 structure also contains `password`, but the current consumer runtime
 does not use it for admission. Leave it unset.
 
-## TLS configuration
+## Index TLS configuration
 
-`kc_redp2p_tls_options_t` contains byte pointers and sizes.
-For an index, set `certificate`, `certificate_size`, `private_key`
-and `private_key_size` together. For publisher and consumer HTTPS
-verification, set `ca` and `ca_size` together for a custom CA. NULL CA
-uses the native trust store. The optional `host` overrides the identity
-to verify. It does not change the address used for the connection.
-Client configurations must not include server certificate or key fields.
+`kc_redp2p_tls_options_t` contains the index certificate and private key
+byte pointers and sizes. Set `certificate`, `certificate_size`,
+`private_key` and `private_key_size` together for native HTTPS.
+Publishers and consumers verify the index hostname against system trust
+automatically. Their direct peer channels use Pact protection.
 
 Configuration strings and byte buffers are copied during open.
 The application owns callback context throughout the handle lifetime.

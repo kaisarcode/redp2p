@@ -39,7 +39,7 @@ console.log(index.port, publications);
 await index.close();
 ```
 
-Certificate, private key and CA values accept UTF-8 PEM strings,
+Certificate and private key values accept UTF-8 PEM strings,
 ArrayBuffers or typed array views. The index starts both signaling and
 private STUN listeners. Port zero selects an available TCP port.
 
@@ -131,8 +131,7 @@ ETOOBIG. Await each send before issuing another write.
 ## Options
 
 The common peer options are `id`, `index`, `bindHost`, `bindPort`,
-`maxQueuedBytes`, `connectTimeoutMs` and `tls`. TLS clients accept
-`ca` and an optional verification `host`. Publishers add `password`
+`maxQueuedBytes` and `connectTimeoutMs`. Publishers add `password`
 and `maxClients`. Direct publishers accept `protocol`, `onConnect`
 and `onError`; direct consumers accept `protocol`, `onReceive`,
 `onRemoteEof`, `onDisconnect` and `onError`.

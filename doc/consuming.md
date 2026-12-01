@@ -49,10 +49,9 @@ redp2p con web@index.example.com --tcp 0
 
 Read the actual port from the readiness line.
 
-## TLS and timeout
+## Connection timeout
 
-Use `--ca ca.pem` to trust a private index CA. HTTPS verification remains
-enabled. Use `--timeout MS` to limit channel establishment, subject to
+Use `--timeout MS` to limit channel establishment, subject to
 the library's 30-second maximum. The CLI requires an explicit TCP or UDP
 mode matching the publisher.
 
