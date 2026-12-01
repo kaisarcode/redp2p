@@ -817,8 +817,15 @@ is retained provisionally. A failed transaction withdraws it and schedules
 a retry after five seconds. Keepalive send failure brings refresh forward.
 Mapping failure alone does not close or rebind the transport. Suspend
 publisher discovery and new pending work when current authorization or
-mapping is invalid. Consumer mapping maintenance ends when the grant is
-retired; established routes remain independent.
+mapping is invalid. The pending consumer controller drives mapping-only service and renews
+its scoped credential when due within the original deadline. A failed or
+revoked mapping cancels the pending attempt and releases its owned state.
+Publisher controllers consume the snapshot maintained by their owning
+publication runtime and pause while its grant is suspended. A changed
+snapshot after posting cancels an obsolete attempt; before posting it
+replaces provisional evidence. Both controllers check the original deadline
+before completing route establishment. Consumer mapping maintenance ends
+when the grant is retired; established routes remain independent.
 
 Candidate maintenance gathers host addresses at most every five seconds
 unless the mapping changes sooner. It reports candidate snapshot changes

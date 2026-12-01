@@ -341,6 +341,32 @@ int redp2p_connection_update(redp2p_connection *connection,
 }
 
 /**
+ * Maintain a consumer mapping until its original rendezvous deadline.
+ * @return Status; invalid mapping terminates this pending attempt.
+ */
+static int maintain_consumer(redp2p_connection *connection, uint64_t now,
+    const redp2p_index_target *target) {
+    redp2p_rendezvous *pending = &connection->pending;
+    if (!pending->active || !pending->grant.remote ||
+        now >= pending->grant.stun_expires_at) return KC_REDP2P_EAUTH;
+    int rc = redp2p_direct_service_mapping(pending->direct);
+    int changed;
+    if (!rc) rc = redp2p_candidates_maintain(pending->direct,
+        &connection->mapping, &pending->local, now, &changed);
+    if (rc) return rc;
+    rc = connection->mapping.mapping_status;
+    if (rc) return rc == KC_REDP2P_NOT_FOUND ? KC_REDP2P_EAUTH : rc;
+    if (now >= pending->grant.stun_renew_at) {
+        unsigned duration;
+        rc = redp2p_candidates_activate(target, &pending->grant,
+            pending->direct, &pending->local, connection->expires_at,
+            &duration);
+        connection->mapping = (redp2p_candidate_state){0};
+    }
+    return rc;
+}
+
+/**
  * Advance the current bounded signaling or route phase.
  * @return Status.
  */
@@ -349,7 +375,22 @@ int redp2p_connection_service(redp2p_connection *connection) {
     if (connection->phase == FAILED) return connection->failure;
     if (connection->phase == ESTABLISHED) return KC_REDP2P_OK;
     uint64_t now;
-    int rc = clock_ms(&now);
+    redp2p_index_target target;
+    int rc = budget(connection, &now, &target);
+    if (rc) return fail(connection, rc);
+    if (connection->publication) {
+        rc = redp2p_connection_update(connection,
+            &connection->publication->registration);
+        if (rc) return rc;
+        if (!redp2p_publication_ready(connection->publication, now))
+            return KC_REDP2P_NOT_FOUND;
+    } else {
+        rc = maintain_consumer(connection, now, &target);
+        if (rc) return fail(connection, rc);
+        rc = redp2p_connection_update(connection, &connection->pending.local);
+        if (rc) return rc;
+    }
+    rc = budget(connection, &now, &target);
     if (rc) return fail(connection, rc);
     if (connection->phase == ROUTE) {
         rc = establish(connection, now);
@@ -357,12 +398,6 @@ int redp2p_connection_service(redp2p_connection *connection) {
         if (rc == KC_REDP2P_NOT_FOUND) return rc;
         return fail(connection, rc);
     }
-    redp2p_index_target target;
-    rc = budget(connection, &now, &target);
-    if (rc) return fail(connection, rc);
-    if (connection->publication &&
-        !redp2p_publication_ready(connection->publication, now))
-        return KC_REDP2P_NOT_FOUND;
     if (now < connection->next_at) return KC_REDP2P_NOT_FOUND;
     connection->next_at = now + SIGNAL_INTERVAL;
     if (connection->phase == CON_POST || connection->phase == PUB_POST) {

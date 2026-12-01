@@ -159,7 +159,7 @@ Treat the user's instruction to continue as confirmation of validation.
     provisional route selection. Authentication is required in stage 5.
 - [x] Implement shared publisher transport and bounded per-session dispatch;
     only authorized signaling may create a session.
-- [ ] Reconcile runtime-owned mapping keepalive, refresh scheduling and
+- [x] Reconcile runtime-owned mapping keepalive, refresh scheduling and
     mapping/path failure handling with credential expiry and revocation.
 - [ ] Test candidate rejection, concurrent routes, unknown session traffic,
     mapping changes and failed establishment with the private index responder.
@@ -233,6 +233,22 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Pending connection mapping maintenance
+
+The consumer controller now drives authenticated mapping-only service and
+candidate maintenance until its original pending deadline. Due credential
+renewal uses the same bound socket and reactivation path. Missing, expired
+or failed mapping evidence cancels the attempt and releases owned peer and
+index state. Publisher controllers use the publication's maintained snapshot
+and gate pending route completion on its current grant and readiness.
+Snapshot changes before posting replace provisional evidence; changes after
+posting cancel the obsolete attempt. Established channels are unaffected.
+The connection integration test forces consumer credential renewal and
+checks the original deadline, socket port, snapshot and retirement. A new
+case revokes a pending consumer mapping after peer credentials exist and
+checks independent cleanup and continued publication availability. The
+58-case suite (56 without entropy wrappers) awaits local validation.
 
 ### Scoped candidate exchange and provisional observations
 

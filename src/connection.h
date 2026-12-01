@@ -19,6 +19,7 @@ typedef struct {
     redp2p_rendezvous pending;
     redp2p_enrollment peer;
     redp2p_registration local;
+    redp2p_candidate_state mapping;
     char id[33];
     char grant_uid[KC_PACT_UID_SIZE + 1];
     uint64_t expires_at;
@@ -60,8 +61,10 @@ int redp2p_connection_update(redp2p_connection *connection,
     const redp2p_registration *local);
 
 /**
- * Advance the connection by at most one signaling operation per call.
- * Drive the shared session table separately. Serialize all calls.
+ * Advance pending mapping and one signaling or route phase per call.
+ * Consumer renewal may require a bounded authorization and activation.
+ * Drive the publisher lifecycle and shared session table separately.
+ * Serialize all calls.
  * @return OK when established, NOT_FOUND while pending, or terminal error.
  */
 int redp2p_connection_service(redp2p_connection *connection);

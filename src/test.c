@@ -3179,6 +3179,16 @@ static int connection_check(int scenario) {
     if (redp2p_connection_update(&c, &rc) ||
         redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload)) != KC_REDP2P_ECLOSED) goto done;
+    if (!scenario) {
+        uint64_t expires = c.expires_at;
+        uint64_t generation = c.pending.grant.stun_generation;
+        c.pending.grant.stun_renew_at = 0;
+        if (redp2p_connection_service(&c) != KC_REDP2P_NOT_FOUND ||
+            c.pending.grant.stun_generation != generation + 1 ||
+            c.expires_at != expires || c.pending.expires_at != expires ||
+            !redp2p_candidates_equal(&c.local, &rc) ||
+            redp2p_direct_local(dc, &ce) || ce.port != rc.port) goto done;
+    }
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count != 1 ||
         strcmp(batch.ids[0], c.id) ||
@@ -3207,6 +3217,22 @@ static int connection_check(int scenario) {
             char id[33];
             memcpy(id, p.id, sizeof(id));
             int status;
+            if (scenario == 3) {
+                redp2p_direct_revoke(dc);
+                status = redp2p_connection_service(&c);
+                if (status != KC_REDP2P_EAUTH || c.slot ||
+                    c.peer.remote || c.pending.grant.remote ||
+                    redp2p_connection_ready(&c) ||
+                    redp2p_sessions_endpoint(cs, id, now, &ce) !=
+                        KC_REDP2P_NOT_FOUND ||
+                    !kc_pact_revoke(consumer, consumer_peer) ||
+                    !kc_pact_revoke(consumer, consumer_index) ||
+                    redp2p_connection_close(&p) ||
+                    !kc_pact_revoke(publisher, retired) ||
+                    !publication_visible(&target, &rp)) goto done;
+                ok = 1;
+                goto done;
+            }
             if (scenario == 1) {
                 p.expires_at = 0;
                 status = redp2p_connection_service(&p);
@@ -3243,6 +3269,7 @@ static int connection_check(int scenario) {
         !redp2p_connection_ready(&c) ||
         c.pending.grant.remote || p.publication ||
         c.retirement || !p.peer.remote || !c.peer.remote ||
+        redp2p_direct_mapping(dc, &ce) != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_endpoint(ps, p.id, connection_now(), &pe) ||
         redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
         pe.port != rc.port || ce.port != rp.port ||
@@ -3309,6 +3336,14 @@ static int connection_timeout_case(void) {
  */
 static int connection_refresh_case(void) {
     return connection_check(2);
+}
+
+/**
+ * Verify revoked consumer mapping cancels only its pending connection.
+ * @return Nonzero on success.
+ */
+static int connection_mapping_case(void) {
+    return connection_check(3);
 }
 
 #ifdef REDP2P_TEST_ENTROPY_WRAP
@@ -5063,6 +5098,7 @@ int main(void) {
         {"connection: implicit rendezvous and application admission", connection_case},
         {"connection: expiry revokes owned credentials", connection_timeout_case},
         {"connection: obsolete candidate cancellation", connection_refresh_case},
+        {"connection: revoked pending consumer mapping", connection_mapping_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

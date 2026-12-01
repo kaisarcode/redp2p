@@ -15,7 +15,9 @@ and refresh are implemented. Private mapping refresh and timeout coverage
 is complete and the 57-case suite is user-validated. Host and authenticated
 server-reflexive candidate collection and activation evidence are complete.
 Scoped candidate exchange and provisional observations are complete.
-Continue with runtime-owned mapping maintenance and path failure handling.
+Runtime-owned mapping maintenance and path failure handling are complete.
+The 58-case suite awaits local validation. Continue with the final Stage 4
+candidate, concurrent route and failed establishment tests.
 
 ## Repository and scope
 
@@ -23,7 +25,7 @@ Continue with runtime-owned mapping maintenance and path failure handling.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [6d2a1635](https://gitlab.com/kaisarcode/redp2p/-/commit/6d2a163550a9a0fdae8caf4b9fafd65491a6776c).
-- Current source: `slave`, authenticated mapping refresh and timeout tests.
+- Current source: `slave`, pending connection mapping maintenance.
     User confirmed local validation at `6d2a1635` (57-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 4 in TASKS.md, one task per increment. Check each
@@ -167,7 +169,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
-| 4. Direct connectivity | Mapping and candidate exchange complete; runtime reconciliation pending. |
+| 4. Direct connectivity | Mapping and runtime reconciliation complete; final tests pending. |
 | 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
@@ -335,9 +337,9 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 57 named cases in Linux and Wine (55 without entropy wrappers).
-The user confirmed local validation at `6d2a1635` by requesting
-continuation. Separate command output was not supplied.
+declares 58 named cases in Linux and Wine (56 without entropy wrappers).
+Local validation of the latest increment is pending. The user confirmed
+57 cases at `6d2a1635`; separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
