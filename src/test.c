@@ -418,7 +418,8 @@ static int setup(void) {
  * @return Nonzero for clean state.
  */
 static int cleanup(void) {
-    const char *sides[] = {"index", "client", "publisher", "consumer"};
+    const char *sides[] = {"index", "client", "publisher", "consumer",
+        "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b"};
     const char *dirs[] = {"pending", "peers", "local"};
     char path[600];
     for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
@@ -5546,7 +5547,7 @@ typedef struct {
     atomic_int eof;
     atomic_int disconnected;
     atomic_int failed;
-    uint8_t bytes[32];
+    uint8_t bytes[64];
 } public_consumer_result;
 
 /**
@@ -5819,6 +5820,198 @@ static int public_tcp_case(void) {
 }
 
 typedef struct {
+    public_publisher_result result;
+    kc_redp2p_publisher_t *publisher;
+    atomic_int drained;
+    atomic_int closing;
+} load_publisher;
+
+typedef struct {
+    public_consumer_result result;
+    atomic_int closing;
+} load_consumer;
+
+/**
+ * Exercise deterministic queue pressure from a publisher admission callback.
+ * @return void.
+ */
+static void load_connect(kc_redp2p_client_t *client, void *context) {
+    load_publisher *state = context;
+    public_connect(client, &state->result);
+    if (kc_redp2p_client_send(client, "abcdefghijklmnop", 16) ||
+        kc_redp2p_client_send(client, "q", 1) != KC_REDP2P_EBUSY ||
+        kc_redp2p_client_send(client, "abcdefghijklmnopq", 17) !=
+            KC_REDP2P_ETOOBIG)
+        atomic_store(&state->result.failed, 1);
+}
+
+/**
+ * Send the retained second chunk when the public queue accepts it.
+ * @return void.
+ */
+static void load_drain(kc_redp2p_client_t *client, void *context) {
+    load_publisher *state = context;
+    if (kc_redp2p_client_send(client, "qrstuvwxyzABCDEF", 16))
+        atomic_store(&state->result.failed, 1);
+    atomic_fetch_add(&state->drained, 1);
+}
+
+/**
+ * Echo accepted input or release the owned publisher from its callback.
+ * @return void.
+ */
+static void load_receive(kc_redp2p_client_t *client, const void *data,
+    size_t size, void *context) {
+    load_publisher *state = context;
+    int armed = 1;
+    if (atomic_compare_exchange_strong(&state->closing, &armed, 2))
+        kc_redp2p_publisher_close(state->publisher);
+    else if (kc_redp2p_client_send(client, data, size))
+        atomic_store(&state->result.failed, 1);
+}
+
+/**
+ * Track final publisher channel callbacks during callback-owned close.
+ * @return void.
+ */
+static void load_disconnect(kc_redp2p_client_t *client, int reason,
+    void *context) {
+    load_publisher *state = context;
+    public_disconnect(client, reason, &state->result);
+}
+
+/**
+ * Report unexpected errors from the loaded publisher.
+ * @return void.
+ */
+static void load_error(int status, void *context) {
+    load_publisher *state = context;
+    public_pub_error(status, &state->result);
+}
+
+/**
+ * Collect a complete stream and release the consumer from its callback.
+ * @return void.
+ */
+static void load_consumer_receive(kc_redp2p_consumer_t *consumer,
+    const void *data, size_t size, void *context) {
+    load_consumer *state = context;
+    public_receive(consumer, data, size, &state->result);
+    int open = 0;
+    if (atomic_load(&state->result.size) == 36 &&
+        !memcmp(state->result.bytes + 32, "stop", 4) &&
+        atomic_compare_exchange_strong(&state->closing, &open, 1))
+        kc_redp2p_consumer_close(consumer);
+}
+
+/**
+ * Publish final notification for the callback-owned consumer.
+ * @return void.
+ */
+static void load_consumer_disconnect(kc_redp2p_consumer_t *consumer,
+    int reason, void *context) {
+    load_consumer *state = context;
+    public_consumer_disconnect(consumer, reason, &state->result);
+}
+
+/**
+ * Report an unexpected error from the callback-owned consumer.
+ * @return void.
+ */
+static void load_consumer_error(int status, void *context) {
+    load_consumer *state = context;
+    public_con_error(status, &state->result);
+}
+
+/**
+ * Verify public capacity, admission writes and independent callback closes.
+ * @return Nonzero on success.
+ */
+static int public_load_case(void) {
+    static load_publisher publisher;
+    static load_consumer a;
+    public_consumer_result b = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_consumer_t *one = NULL, *two = NULL, *rejected = NULL;
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    char address[64];
+    const char *greeting = "abcdefghijklmnopqrstuvwxyzABCDEF";
+    int ok = 0;
+    if (public_index(&idx, address, &tls)) goto done;
+    p.index = c.index = address;
+    p.id = c.id = "Load";
+    p.protocol = c.protocol = KC_REDP2P_TCP;
+    p.tls = c.tls = &tls;
+    p.max_clients = 2;
+    p.max_queued_bytes = c.max_queued_bytes = 16;
+    p.connect = load_connect;
+    p.receive = load_receive;
+    p.drain = load_drain;
+    p.disconnect = load_disconnect;
+    p.error = load_error;
+    p.userdata = &publisher;
+    c.receive = load_consumer_receive;
+    c.disconnect = load_consumer_disconnect;
+    c.error = load_consumer_error;
+    c.userdata = &a;
+    if (!use_store("publisher") ||
+        kc_redp2p_publisher_open(&publisher.publisher, &p) ||
+        !use_store("consumer")) goto done;
+    c.protocol = KC_REDP2P_UDP;
+    if (!kc_redp2p_consumer_open(&rejected, &c) || rejected) goto done;
+    c.protocol = KC_REDP2P_TCP;
+    if (kc_redp2p_consumer_open(&one, &c)) goto done;
+    c.receive = public_receive;
+    c.disconnect = public_consumer_disconnect;
+    c.error = public_con_error;
+    c.userdata = &b;
+    if (kc_redp2p_consumer_open(&two, &c) ||
+        !public_count(&publisher.result.connected, 2) ||
+        !public_count(&publisher.drained, 2) ||
+        !public_bytes(&a.result, greeting) || !public_bytes(&b, greeting) ||
+        kc_redp2p_consumer_send(one, "stop", 4) ||
+        !public_count(&a.result.disconnected, 1) ||
+        !public_count(&publisher.result.disconnected, 1)) goto done;
+    one = NULL;
+    if (kc_redp2p_consumer_send(two, "more", 4) ||
+        !public_bytes(&b, "abcdefghijklmnopqrstuvwxyzABCDEFmore")) goto done;
+    atomic_store(&publisher.closing, 1);
+    if (kc_redp2p_consumer_send(two, "end", 3) ||
+        !public_count(&publisher.result.disconnected, 2) ||
+        !public_count(&b.disconnected, 1)) goto done;
+    for (unsigned i = 0; i < 400; ++i) {
+        kc_redp2p_index_entry_t *entries = NULL;
+        size_t count = 0;
+        int rc = kc_redp2p_index_list(idx, &entries, &count);
+        kc_redp2p_free(entries);
+        if (rc) goto done;
+        if (!count) {
+            ok = atomic_load(&publisher.closing) == 2 &&
+                atomic_load(&publisher.result.connected) == 2 &&
+                atomic_load(&publisher.result.disconnected) == 2 &&
+                atomic_load(&publisher.drained) == 2 &&
+                atomic_load(&a.result.disconnected) == 1 &&
+                atomic_load(&b.disconnected) == 1 &&
+                !atomic_load(&publisher.result.failed) &&
+                !atomic_load(&a.result.failed) && !atomic_load(&b.failed);
+            break;
+        }
+        pause_ms(10);
+    }
+done:
+    kc_redp2p_consumer_close(rejected);
+    if (one && !atomic_exchange(&a.closing, 1))
+        kc_redp2p_consumer_close(one);
+    kc_redp2p_consumer_close(two);
+    if (atomic_exchange(&publisher.closing, 3) != 2)
+        kc_redp2p_publisher_close(publisher.publisher);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+typedef struct {
     atomic_int failure;
     atomic_int connections;
     uint16_t ports[2];
@@ -5915,8 +6108,10 @@ static void bridge_udp_error(int status, void *context) {
  * Exercise independent local TCP or UDP peers through public bridges.
  * @return Nonzero on success.
  */
-static int public_bridge_check(int mode) {
+static int public_bridge_check(int mode, int proxied) {
     kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    endpoint backend = {0};
     kc_redp2p_bridge_t *pub = NULL, *con = NULL;
     kc_netl_t *service = NULL, *one = NULL, *two = NULL;
     kc_redp2p_tls_options_t tls = {0};
@@ -5932,7 +6127,23 @@ static int public_bridge_check(int mode) {
     char address[64];
     uint16_t port;
     int ok = 0;
-    if (public_index(&idx, address, &tls)) goto done;
+    if (proxied) {
+        const char *trusted[] = {"127.0.0.1"};
+        kc_redp2p_index_options_t options = {0}, proxy = {0};
+        options.public_url = "https://localhost";
+        options.trusted_proxies = trusted;
+        options.trusted_proxy_count = 1;
+        proxy.tls = &identity;
+        tls.host = "localhost";
+        tls.ca = test_ca;
+        tls.ca_size = sizeof(test_ca) - 1;
+        if (!use_store("index") || fixture_index_open(&idx, &options) ||
+            kc_redp2p_index_port(idx, &backend.port) ||
+            redp2p_listener_open(&terminator, &port, &proxy,
+                forward_request, &backend)) goto done;
+        snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+            (unsigned)port);
+    } else if (public_index(&idx, address, &tls)) goto done;
     local.host = "127.0.0.1";
     local.protocol = mode == KC_REDP2P_TCP ? KC_NETL_TCP : KC_NETL_UDP;
     local.tcp_mode = KC_NETL_TCP_LISTEN;
@@ -6020,6 +6231,7 @@ done:
     kc_redp2p_bridge_close(con);
     kc_redp2p_bridge_close(pub);
     kc_netl_close(service);
+    redp2p_listener_close(terminator);
     kc_redp2p_index_close(idx);
     return ok;
 }
@@ -6029,7 +6241,7 @@ done:
  * @return Nonzero on success.
  */
 static int public_bridge_tcp_case(void) {
-    return public_bridge_check(KC_REDP2P_TCP);
+    return public_bridge_check(KC_REDP2P_TCP, 0);
 }
 
 /**
@@ -6037,8 +6249,341 @@ static int public_bridge_tcp_case(void) {
  * @return Nonzero on success.
  */
 static int public_bridge_udp_case(void) {
-    return public_bridge_check(KC_REDP2P_UDP);
+    return public_bridge_check(KC_REDP2P_UDP, 1);
 }
+
+#ifndef _WIN32
+/**
+ * Write one temporary identity file used by real CLI processes.
+ * @return Nonzero on success.
+ */
+static int process_identity(char path[600], const char *name,
+    const char *data) {
+    snprintf(path, 600, "%s/%s", test_root, name);
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    size_t n = strlen(data);
+    int ok = fwrite(data, 1, n, fp) == n;
+    return !fclose(fp) && ok;
+}
+
+/**
+ * Start a CLI and wait for its public readiness line on a private pipe.
+ * @return Nonzero after a valid bound port is reported.
+ */
+static int process_ready(char *const args[], child_process *child,
+    uint16_t *port) {
+    int fd[2];
+    if (pipe(fd)) return 0;
+    *child = fork();
+    if (!*child) {
+        close(fd[0]);
+        if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
+        close(fd[1]);
+        execv(args[0], args);
+        _exit(127);
+    }
+    close(fd[1]);
+    char line[32] = {0};
+    size_t n = 0;
+    uint64_t deadline = connection_now() + 30000;
+    while (*child > 0 && n < sizeof(line) - 1 &&
+        connection_now() < deadline) {
+        struct pollfd probe = {fd[0], POLLIN, 0};
+        int rc = poll(&probe, 1, 100);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) break;
+        if (!rc) continue;
+        if (read(fd[0], line + n, 1) != 1) break;
+        if (line[n++] == '\n') break;
+    }
+    close(fd[0]);
+    unsigned value = 0;
+    char end = 0;
+    if (sscanf(line, "port=%u%c", &value, &end) != 2 ||
+        end != '\n' || !value || value > UINT16_MAX) return 0;
+    *port = (uint16_t)value;
+    return 1;
+}
+
+/**
+ * Request orderly child shutdown and bound the fallback cleanup time.
+ * @return Nonzero only when the child exits successfully.
+ */
+static int process_finish(child_process *child) {
+    if (*child <= 0) return 1;
+    kill(*child, SIGTERM);
+    int status = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        pid_t result = waitpid(*child, &status, WNOHANG);
+        if (result == *child) {
+            *child = CHILD_NONE;
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        }
+        if (result < 0 && errno != EINTR) {
+            *child = CHILD_NONE;
+            return 0;
+        }
+        pause_ms(10);
+    }
+    kill(*child, SIGKILL);
+    while (waitpid(*child, &status, 0) < 0 && errno == EINTR) {}
+    *child = CHILD_NONE;
+    return 0;
+}
+
+/**
+ * Select the same eligible local STUN address as the index fixtures.
+ * @return Nonzero for a usable endpoint.
+ */
+static int process_stun(char value[300]) {
+    redp2p_direct *direct = NULL;
+    redp2p_registration snapshot = {"Fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint endpoint;
+    int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
+    if (!rc) rc = redp2p_candidates_collect(direct, &snapshot);
+    if (!rc && !snapshot.count) rc = KC_REDP2P_ENET;
+    if (!rc) rc = redp2p_candidate_endpoint(&snapshot.candidates[0], &endpoint);
+    if (!rc) snprintf(value, 300, strchr(endpoint.host, ':') ?
+        "[%s]:%u" : "%s:%u", endpoint.host, 0u);
+    redp2p_direct_close(direct);
+    return !rc;
+}
+
+/**
+ * Send all bytes on a TCP fixture and end its local write direction.
+ * @return Nonzero on success.
+ */
+static int process_tcp_send(test_socket fd, const void *data, size_t size) {
+    const uint8_t *bytes = data;
+    while (size) {
+        ssize_t n = send(fd, bytes, size, 0);
+        if (n <= 0) return 0;
+        bytes += n;
+        size -= (size_t)n;
+    }
+    return !shutdown(fd, SHUT_WR);
+}
+
+/**
+ * Read an exact ordered echo followed by directional EOF.
+ * @return Nonzero when all bytes and EOF match.
+ */
+static int process_tcp_receive(test_socket fd, const void *data, size_t size) {
+    uint8_t buf[1024];
+    const uint8_t *bytes = data;
+    while (size) {
+        size_t limit = size < sizeof(buf) ? size : sizeof(buf);
+        ssize_t n = recv(fd, buf, limit, 0);
+        if (n <= 0 || memcmp(buf, bytes, (size_t)n)) return 0;
+        bytes += n;
+        size -= (size_t)n;
+    }
+    return recv(fd, buf, 1, 0) == 0;
+}
+
+/**
+ * Open two independent local TCP peers and verify distinct binary streams.
+ * @return Nonzero for exact concurrent transfers and EOF.
+ */
+static int process_tcp(uint16_t first, uint16_t second) {
+    test_socket a = dial(first), b = dial(second);
+    uint8_t one[4096], two[4096];
+    struct timeval timeout = {15, 0};
+    for (size_t i = 0; i < sizeof(one); ++i) {
+        one[i] = (uint8_t)i;
+        two[i] = (uint8_t)(i ^ 0x5a);
+    }
+    int ok = a != BAD_SOCKET && b != BAD_SOCKET &&
+        !setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        !setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        process_tcp_send(a, one, sizeof(one)) &&
+        process_tcp_send(b, two, sizeof(two)) &&
+        process_tcp_receive(a, one, sizeof(one)) &&
+        process_tcp_receive(b, two, sizeof(two));
+    if (a != BAD_SOCKET) close_socket(a);
+    if (b != BAD_SOCKET) close_socket(b);
+    return ok;
+}
+
+/**
+ * Open a UDP fixture bound to a single local consumer endpoint.
+ * @return Connected datagram socket or BAD_SOCKET.
+ */
+static test_socket process_udp_socket(uint16_t port) {
+    test_socket fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == BAD_SOCKET) return fd;
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+        close_socket(fd);
+        return BAD_SOCKET;
+    }
+    return fd;
+}
+
+/**
+ * Send distinct datagrams concurrently and validate their exact boundaries.
+ * @return Nonzero when both independent echoes arrive.
+ */
+static int process_udp(uint16_t first, uint16_t second) {
+    test_socket sockets[] = {process_udp_socket(first),
+        process_udp_socket(second)};
+    const uint8_t data[2][5] = {{0, 1, 2}, {3, 0, 4, 5, 6}};
+    const size_t sizes[] = {3, 5};
+    int received[2] = {0}, ok = 0;
+    if (sockets[0] == BAD_SOCKET || sockets[1] == BAD_SOCKET) goto done;
+    uint64_t deadline = connection_now() + 15000, retry = 0;
+    while (connection_now() < deadline) {
+        struct pollfd probes[2] = {{sockets[0], POLLIN, 0},
+            {sockets[1], POLLIN, 0}};
+        if (connection_now() >= retry) {
+            for (size_t i = 0; i < 2; ++i)
+                if (!received[i] && send(sockets[i], data[i], sizes[i], 0)
+                    != (ssize_t)sizes[i]) goto done;
+            retry = connection_now() + 500;
+        }
+        int rc = poll(probes, 2, 100);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) goto done;
+        for (size_t i = 0; i < 2; ++i) {
+            if (!(probes[i].revents & POLLIN)) continue;
+            uint8_t buf[32];
+            ssize_t n = recv(sockets[i], buf, sizeof(buf), 0);
+            if (n != (ssize_t)sizes[i] ||
+                memcmp(buf, data[i], sizes[i])) goto done;
+            received[i] = 1;
+        }
+        if (received[0] && received[1]) {
+            ok = 1;
+            break;
+        }
+    }
+done:
+    for (size_t i = 0; i < 2; ++i)
+        if (sockets[i] != BAD_SOCKET) close_socket(sockets[i]);
+    return ok;
+}
+
+/**
+ * Exercise real CLI processes with private STUN and verified TLS signaling.
+ * @return Nonzero for independent data paths and orderly resource cleanup.
+ */
+static int process_case(int mode, int proxied) {
+    child_process idx = CHILD_NONE, pub = CHILD_NONE;
+    child_process one = CHILD_NONE, two = CHILD_NONE;
+    redp2p_listener *terminator = NULL;
+    kc_netl_t *service = NULL;
+    kc_netl_options_t local = {0};
+    kc_netl_endpoint_t bound = {0};
+    kc_redp2p_index_options_t proxy = {0};
+    bridge_echo_result echo = {0};
+    endpoint backend = {0};
+    exchange x;
+    uint16_t port = 0, first = 0, second = 0, published = 0;
+    char ca[600] = {0}, cert[600] = {0}, key[600] = {0};
+    char stun[300], address[64], service_port[16];
+    const char *phase = "identity and private STUN";
+    const char *flag = mode == KC_REDP2P_TCP ? "--tcp" : "--udp";
+    int ok = 0;
+    if (!process_identity(ca, "cli-ca.pem", test_ca) ||
+        !process_identity(cert, "cli-cert.pem", test_cert) ||
+        !process_identity(key, "cli-key.pem", test_key) ||
+        !process_stun(stun) || !use_store("cli-index")) goto done;
+    char *native[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
+        (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
+        (char *)"--stun-pow", (char *)"2",
+        (char *)"--cert", cert, (char *)"--key", key, NULL};
+    char *external[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
+        (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
+        (char *)"--stun-pow", (char *)"2", (char *)"--url",
+        (char *)"https://localhost", (char *)"--proxy",
+        (char *)"127.0.0.1", NULL};
+    phase = "index readiness";
+    if (!process_ready(proxied ? external : native, &idx, &backend.port))
+        goto done;
+    port = backend.port;
+    if (proxied) {
+        proxy.tls = &identity;
+        if (redp2p_listener_open(&terminator, &port, &proxy,
+            forward_request, &backend)) goto done;
+    } else backend.tls_host = "localhost";
+    if (request(backend, REDP2P_OP_LIST, 0, 1, NULL, 0, &x) || x.length)
+        goto done;
+    phase = "local service and publisher";
+    local.host = "127.0.0.1";
+    local.protocol = mode == KC_REDP2P_TCP ? KC_NETL_TCP : KC_NETL_UDP;
+    local.tcp_mode = KC_NETL_TCP_LISTEN;
+    local.udp_mode = KC_NETL_UDP_BIND;
+    local.directional = 1;
+    local.connect = bridge_echo_connect;
+    local.remote_eof = bridge_echo_eof;
+    if (kc_netl_open(&service, &local, bridge_echo_receive, NULL,
+        bridge_echo_error, &echo) || kc_netl_local(service, &bound))
+        goto done;
+    snprintf(address, sizeof(address), "%s:%u", "Process@localhost",
+        (unsigned)port);
+    snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
+    char *publisher[] = {(char *)cli(), (char *)"pub", address,
+        (char *)flag, service_port, (char *)"--ca", ca, NULL};
+    char *consumer[] = {(char *)cli(), (char *)"con", address,
+        (char *)flag, (char *)"0", (char *)"--ca", ca, NULL};
+    if (!use_store("cli-publisher") ||
+        !process_ready(publisher, &pub, &published) || published != bound.port)
+        goto done;
+    phase = "independent consumers";
+    if (!use_store("cli-consumer-a") ||
+        !process_ready(consumer, &one, &first) ||
+        !use_store("cli-consumer-b") ||
+        !process_ready(consumer, &two, &second) || first == second)
+        goto done;
+    phase = "independent endpoint traffic";
+    if (!(mode == KC_REDP2P_TCP ? process_tcp(first, second) :
+        process_udp(first, second))) goto done;
+    if (atomic_load(&echo.failure) || atomic_load(&echo.connections) != 2 ||
+        !echo.ports[0] || !echo.ports[1] || echo.ports[0] == echo.ports[1])
+        goto done;
+    phase = "consumer shutdown and publication retention";
+    if (!process_finish(&one) || !process_finish(&two) ||
+        request(backend, REDP2P_OP_LIST, 0, 2, NULL, 0, &x) || !x.length)
+        goto done;
+    phase = "publisher deregistration";
+    if (!process_finish(&pub) ||
+        request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
+        goto done;
+    ok = 1;
+done:
+    if (!process_finish(&one)) ok = 0;
+    if (!process_finish(&two)) ok = 0;
+    if (!process_finish(&pub)) ok = 0;
+    kc_netl_close(service);
+    redp2p_listener_close(terminator);
+    if (!process_finish(&idx)) ok = 0;
+    if (*ca) remove(ca);
+    if (*cert) remove(cert);
+    if (*key) remove(key);
+    if (!ok) fprintf(stderr, "process integration failure: %s\n", phase);
+    return ok;
+}
+
+/**
+ * Verify TCP service traffic over independent native HTTPS CLI processes.
+ * @return Nonzero on success.
+ */
+static int process_tcp_case(void) {
+    return process_case(KC_REDP2P_TCP, 0);
+}
+
+/**
+ * Verify UDP service traffic through an externally terminated HTTPS index.
+ * @return Nonzero on success.
+ */
+static int process_udp_case(void) {
+    return process_case(KC_REDP2P_UDP, 1);
+}
+#endif
 
 /**
  * Execute all configured contract tests.
@@ -6116,6 +6661,11 @@ int main(void) {
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
+        {"public: bounded callback writes and owned self-close", public_load_case},
+#ifndef _WIN32
+        {"CLI: independent TCP processes with native HTTPS", process_tcp_case},
+        {"CLI: independent UDP processes with external HTTPS", process_udp_case},
+#endif
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

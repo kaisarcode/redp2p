@@ -28,11 +28,13 @@ local TCP/UDP bridges are complete. The user confirmed KCS, all builds,
 native and Wine tests passed at `be1b8c72` after integrating librstrm
 v1.1.0. Stream completion uses the final disconnect callback, without
 a fixed drain timer. Final UDP delivery remains subject to the transport.
-Stage 7 is implemented: idx configures private STUN and authorization,
-and pub/con delegate to the public endpoint bridge API. Argument tests
-cover HTTPS-only syntax, endpoint bounds and forbidden options. Local
-validation is pending. Stage 8 starts with separate-process TCP/UDP
-integration tests and multiple independent consumers.
+Stage 7 is implemented; the user requested continuation at `c14e0554`.
+Stage 8 integration coverage and implementation review are complete.
+The native runner exercises separate idx/pub/con processes, private STUN,
+verified native HTTPS and external termination, independent TCP/UDP
+associations, graceful process shutdown and store cleanup. Public bridge
+and callback load tests cover bounded resources and self-close. Local
+validation and final acceptance remain pending.
 
 ## Repository and scope
 
@@ -40,7 +42,7 @@ integration tests and multiple independent consumers.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [be1b8c72](https://gitlab.com/kaisarcode/redp2p/-/commit/be1b8c7245ee5228057a631f154e61c435616767).
-- Current source: `slave`, Stage 7 CLI complete.
+- Current source: `slave`, Stage 8 integration coverage complete.
     Check each completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
@@ -184,8 +186,8 @@ preempted. No direct peer relationship is created yet.
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
 | 6. Transport and public runtimes | Complete; user validated at be1b8c72. |
-| 7. CLI | Complete implementation; local validation pending. |
-| 8. Integration | Pending. |
+| 7. CLI | Complete; user requested continuation. |
+| 8. Integration and delivery | Coverage implemented; local acceptance pending. |
 
 ### Direct connectivity
 
@@ -353,12 +355,12 @@ Windows import library and iOS bundle are included where applicable.
 
 ## Validation and unresolved review
 
-TASKS.md retains historical validation evidence. The current test suite
-declares 63 named cases in Linux and Wine (61 without entropy wrappers).
-Local validation of the public runtime and bridge cases is pending.
-The user confirmed local validation of 58 cases at `8e26dd39` by
-requesting continuation. Separate command output was not supplied.
-Positive rendezvous cases use private STUN activation.
+TASKS.md retains historical validation evidence. Stage 8 declares 67
+native cases, including two native CLI process cases, and 65 Wine cases
+with the configured entropy wrappers. The external HTTPS bridge and
+callback load tests are included in both runners. The user confirmed
+Stage 6 validation at `be1b8c72` and requested Stage 8 after `c14e0554`.
+The updated tests and distributions have not yet been run locally.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
@@ -401,20 +403,15 @@ needed. Run `make dist all` for artifact acceptance; distribution was not
 rerun in the latest validation checkpoints. Record actual output when
 available, and do not claim execution by the remote editing assistant.
 
-Review items that remain open:
+Final acceptance items that remain open:
 
-- Review cache aging beyond the bounded retry window. Production-client
-    response-loss regressions are validated.
-- Index confirmation supplies its expected remote UID before mutation.
-    The cross-grant isolation regression is user-validated. Fresh-only
-    peer join ownership remains a separate dependency blocker.
-- Check publisher recovery, lease deadlines under slow requests, consumer
-    cancellation on partial activation, persistent Pact cleanup and callback
-    lifetime before exposing public channel runtimes.
-- Verify mapping maintenance, bounded session dispatch, authenticated route
-    establishment and real multi-peer data transfer before release.
-
-No release readiness or end-to-end peer transport is claimed.
+- Execute KCS, all builds, native tests, Wine tests and distribution.
+- Confirm the separate-process test cases, callback-owned close and
+    temporary credential store cleanup.
+- Record external-network limitations and any observed failures; local
+    transport tests do not establish universal NAT traversal.
+- Preserve PLAN.md, TASKS.md and HANDOVER.md until explicit acceptance.
+    No release or tag operation is included in this checkpoint.
 
 The user explicitly confirmed the 44-case validation checkpoint at
 `61dc09b`. Both remaining Stage 1 acceptance items are closed. No

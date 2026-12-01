@@ -1030,13 +1030,12 @@ Keep the reverse direction open until its independent EOF. Use peer queue
 accounting, deadlines, disconnect_ex and abort for bounded lifecycle and
 failure handling. Do not retain a peer beyond its final disconnect callback.
 The TCP integration fixture exercises this composition with real sockets.
-Production endpoint ownership and multiplexing are Stage 6 library tasks.
 The publisher bridge opens a separate local service association per remote
 channel; the consumer bridge binds a local endpoint and opens independent
 remote channels per local TCP connection or UDP peer. The library owns
 association lifetime, backpressure, deadlines and cleanup. The CLI only
-configures and invokes public bridge operations. Define their exact public
-API and readiness contracts before implementation.
+configures and invokes public bridge operations. Readiness and ownership
+are defined in the public header.
 
 ### UDP datagram delivery
 

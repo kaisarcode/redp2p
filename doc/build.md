@@ -1,8 +1,8 @@
 # Build contract
 
-The native build produces the reconstruction checkpoint and its contract
-tests. See [implementation evidence](../TASKS.md) for the tested targets
-and available operations.
+The native build produces the REDP2P library, CLI and contract tests.
+See [implementation evidence](../TASKS.md) for tested targets and
+validation results.
 
 ## Source conventions
 
@@ -17,9 +17,8 @@ using short lowercase names. Keep the CLI as a consumer of the library API.
 ## Dependencies
 
 Compose the independent kclibs through their public contracts. Fetch them
-from their own repositories under `lib/kaisarcode/`. The retained
-manifest lists the initial dependency candidates. Verify actual direct
-dependencies when implementing the new code.
+from their own repositories under `lib/kaisarcode/`. The manifest declares the exact direct dependencies and revisions.
+Use `make deps` to synchronize them explicitly.
 
 Use libtls for verified HTTPS clients and optional native index TLS.
 External TLS termination must work without index-side certificates.
@@ -38,6 +37,14 @@ The build contract remains:
 - `make <platform>/<architecture>` builds one target.
 - `make test` tests existing native artifacts.
 - `make test wine` tests existing Windows artifacts through Wine.
+- `make dist all` packages the configured target artifacts.
+
+The native runner exercises independent CLI processes with local TLS
+identity files and isolated Pact state. It covers TCP with native HTTPS
+and UDP with external HTTPS termination. The Wine runner exercises the
+public library and bridge contracts and the standalone index process;
+native process signal and cleanup tests are POSIX-specific. Neither
+runner requires an external STUN server.
 
 Use Make, CMake and Ninja. Keep the version in `manifest.json`.
 Place build intermediates under `.build/` and artifacts under

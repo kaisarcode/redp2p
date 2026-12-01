@@ -225,12 +225,14 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## 8. Integration and delivery
 
-- [ ] Test separate idx/pub/con processes, multiple consumers and actual
+- [x] Test separate idx/pub/con processes, multiple consumers and actual
     TCP/UDP service traffic through local endpoints.
-- [ ] Reconcile relevant native backup tests with the new implementation.
-- [ ] Verify bounded state, failure cleanup and callback lifetime under load.
-- [ ] Run local native end-to-end tests over native HTTPS and externally
+- [x] Reconcile relevant native backup tests with the new implementation.
+- [x] Verify bounded state, failure cleanup and callback lifetime under load.
+- [x] Implement native end-to-end tests over native HTTPS and externally
     terminated HTTPS, with private index STUN and isolated Pact state.
+- [ ] Validate the Stage 8 native and Wine test matrices and distribution
+    artifacts locally; record the actual results.
 - [x] Verify self-contained static archive, shared library and CLI dependencies.
 - [x] Run KCS and resolve introduced violations.
 - [x] Build and test applicable platform targets; record actual results.
@@ -238,9 +240,51 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Review the trust model and confirm no unsupported guarantees are claimed
     for the implemented index.
 - [ ] Remove obsolete rewrite-status documentation only after acceptance.
-- [ ] Record unresolved limitations and complete the implementation review.
+- [x] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Stage 8 integration and review
+
+The native process fixture launches the actual idx, pub and two con
+executables with separate Pact stores. It waits for reported readiness,
+uses an eligible local STUN endpoint, sends distinct binary TCP streams
+with directional EOF over native HTTPS and UDP datagrams through a local
+HTTPS terminator forwarding to the HTTP index. It checks exact bytes,
+independent service associations, publication retention and deregistration,
+orderly process exit and store cleanup. POSIX process tests use SIGTERM
+and a bounded failure cleanup; the existing Wine index process and public
+bridge tests remain, with UDP bridging exercised through external HTTPS.
+
+The public callback load test covers admission-time output, deterministic
+queue saturation versus oversized messages, drain resumption, rejected
+transport mode, two independent clients, consumer and publisher self-close
+from callbacks, surviving-client delivery and final callback counts.
+
+The historical native [test suite](https://github.com/kaisarcode/libredp2p-bkp/blob/d6171c1b61cc1a856ee6fdeebdc240f897ffaa96/tests/test.c)
+contains 18 groups. Registration, index, wait/connect, heartbeat, TTL,
+deregistration, listing, TCP/UDP tunnel and normalized direct API behavior
+map to the current registration, activation, index, publication, rendezvous,
+connection, public runtime, bridge and process cases. The legacy context,
+setters and state directory API is replaced by explicit handle options and
+isolated Pact stores. The RTC and TURN groups, PHP/browser tests, old
+wire formats and private fault hooks for superseded port-selection and
+concurrent same-handle close contracts are outside the agreed architecture.
+The current API requires serialization on each handle; callback-owned
+close and independent client lifetime are exercised without those hooks.
+
+Implementation review: the CLI includes only the public REDP2P header.
+The manifest keeps exact dependency pins. Direct traffic is authenticated
+and encrypted but application identity remains application-owned. No relay,
+universal NAT traversal, exactly-once UDP delivery or final acknowledgment
+delivery is promised. TCP bridge queue overflow terminates the affected
+association; UDP can lose datagrams. CLI bridge error notifications do not
+distinguish association errors from terminal runtime errors, so an already
+opened process remains until interrupted. No public API change is included
+to resolve that distinction. Local loopback and LAN fixtures cannot certify
+external NAT traversal. The distribution and updated test matrices require
+local execution; final acceptance and removal of obsolete work status
+documentation remain open.
 
 ### Stage 6 reliable-stream integration
 
@@ -281,8 +325,9 @@ process test checks invalid authorities, endpoint bounds, exclusive modes,
 forbidden options and runtime failure after valid argument parsing.
 Shared client tests already cover native TLS verification and HashWX.
 Association errors are reported without stopping other associations.
-Stage 7 implementation and test coverage are complete; local validation
-is pending. Stage 8 owns separate-process application traffic tests.
+Stage 7 implementation and test coverage are complete. The user requested
+continuation to Stage 8 at `c14e0554`; no individual test output was
+provided. Stage 8 owns separate-process application traffic tests.
 
 ### Stage 6 KCS correction
 

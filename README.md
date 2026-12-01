@@ -5,15 +5,15 @@ direct encrypted peer-to-peer channels through an HTTPS signaling index with
 native or externally terminated TLS.
 A publisher remains available to multiple independent consumers.
 
-## Development status
+## Capabilities
 
-The index is implemented in the public library and the standalone
-`redp2p idx` command. It supports HTTP public discovery, native HTTPS,
-externally terminated HTTPS through explicitly trusted proxies, admission
-policy, proof of work, Pact-authenticated control, rendezvous, leases and
-cleanup. The public publisher and consumer runtimes support direct peer
-channels and endpoint bridging through the pub and con CLI commands.
-See [implementation progress](TASKS.md) for tested behavior.
+The index supports HTTP public discovery, native HTTPS, externally
+terminated HTTPS through explicitly trusted proxies, private authenticated
+STUN, admission policy, proof of work, Pact-authenticated control,
+rendezvous, leases and cleanup. The public publisher and consumer
+runtimes support independent direct peer channels and endpoint bridging.
+The index never relays application traffic. See
+[implementation progress](TASKS.md) for validation evidence.
 
 ## Index command
 
@@ -71,6 +71,16 @@ on SIGINT or SIGTERM. Association errors are reported without closing other
 channels; open failures and reported errors result in nonzero exit status.
 Invalid arguments return status 2. The library owns the entire bridge
 and channel lifecycle.
+
+## Deployment and transport
+
+The index's advertised UDP endpoint must be reachable independently of
+its HTTPS endpoint. An HTTP-only reverse proxy or tunnel does not forward
+UDP automatically. Peer paths depend on their networks and NAT behavior;
+no relay fallback is provided. UDP preserves datagram boundaries but
+does not guarantee delivery. TCP bridges preserve ordered bytes and
+directional EOF; resource exhaustion can terminate an association.
+The application decides whether its authenticated interlocutor is trusted.
 
 ## Documentation
 
