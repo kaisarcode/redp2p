@@ -55,9 +55,7 @@ part of the full suite.
 
 The consumer password field is reserved and ignored at its existing ABI
 offset. The manifest repository URL is canonical, with all other entries
-unchanged. The reviewed Linux x86_64 artifacts require glibc 2.38 or later,
-as documented in [doc/build.md](doc/build.md). Older glibc compatibility
-is outside scope; the build toolchain remains unchanged.
+unchanged.
 
 Run the full remediation matrix:
 

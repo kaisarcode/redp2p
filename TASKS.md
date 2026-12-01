@@ -25,11 +25,6 @@ the tested revision. Keep failed acceptance checks open. Update
 - [ ] Validate signaling isolation in native and Wine suites, including
     established TCP and UDP traffic while signaling is pending.
 
-## Linux x86_64 runtime requirement
-
-- [x] Document glibc 2.38 or later for the reviewed Linux x86_64 artifacts.
-    Preserve the existing build workflow without compatibility rebuilds.
-
 ## Consumer options contract
 
 - [x] Document the consumer password field as reserved and ignored in the
@@ -69,8 +64,7 @@ No grant, route, callback or UDP socket ownership is transferred.
 The held-poll cases also exercise independent closure, a real index
 transport interruption, index restart, recovery, new admission and final
 callbacks and publication retirement during in-flight signaling.
-The consumer options contract and manifest URL are corrected. The reviewed Linux
-x86_64 artifacts require glibc 2.38 or later, as documented.
+The consumer options contract and manifest URL are corrected.
 Local validation of these changes is pending.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration

@@ -3,8 +3,8 @@
 ## Objective
 
 Keep established direct channels responsive during slow or unavailable index
-signaling. Document the Linux x86_64 runtime requirement and resolve the discrepancies
-in the consumer C API documentation and repository metadata.
+signaling. Resolve the discrepancies in the consumer C API documentation
+and repository metadata.
 
 The review baseline is `be6ea55bbadf354441cc78a0f0418c66318dd461` on `slave`.
 The manifest version is `0.1.0`. Confirm the current `slave` head before
@@ -59,18 +59,6 @@ run on the runtime worker. Trace those paths in [runtime](src/runtime.c),
 cannot hold established peer I/O until the signaling deadline. Recovery and
 shutdown preserve the current public behavior and leave no orphaned work.
 Run the same regression cases in native and Wine suites.
-
-## Linux x86_64 runtime requirement
-
-The reviewed Linux x86_64 CLI and shared library require glibc 2.38.
-Document that runtime requirement in [the build guide](doc/build.md).
-The existing build toolchain determines the requirements of future
-artifacts. Older glibc compatibility is outside the remediation scope.
-No toolchain changes, special sysroots or compatibility rebuilds are
-required.
-
-**Acceptance.** The build guide states the requirement of the reviewed
-artifacts and the existing build and distribution workflow is preserved.
 
 ## Clarify the consumer options contract
 
