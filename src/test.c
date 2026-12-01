@@ -5958,7 +5958,56 @@ static int hold_echoes(hold_fixture *fixture, public_consumer_result *a,
 }
 
 /**
- * Verify established public channels remain responsive during a held poll.
+ * Arm the next authenticated poll and wait for the fixture to retain it.
+ * @return Nonzero when the response is held.
+ */
+static int hold_poll(hold_fixture *fixture) {
+    atomic_store(&fixture->state, HOLD_ARMED);
+    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
+    while (atomic_load(&fixture->state) == HOLD_ARMED &&
+        fixture_now() < deadline) pause_ms(5);
+    return atomic_load(&fixture->state) == HOLD_PENDING;
+}
+
+/**
+ * Wait for a single named publication to become visible again.
+ * @return Nonzero when the index has the expected active publication.
+ */
+static int hold_recovered(kc_redp2p_index_t *idx, const char *id) {
+    uint64_t deadline = fixture_now() + 15000u;
+    while (fixture_now() < deadline) {
+        kc_redp2p_index_entry_t *entries = NULL;
+        size_t count = 0;
+        int rc = kc_redp2p_index_list(idx, &entries, &count);
+        int ready = !rc && count == 1 && !strcmp(entries[0].id, id);
+        kc_redp2p_free(entries);
+        if (ready) return 1;
+        if (rc || count > 1) return 0;
+        pause_ms(20);
+    }
+    return 0;
+}
+
+typedef struct {
+    kc_redp2p_publisher_t *publisher;
+    atomic_int entered;
+    atomic_int done;
+} hold_close_job;
+
+/**
+ * Close the publisher while its owner has an outstanding signaling job.
+ * @return Platform thread result.
+ */
+static THREAD_RESULT hold_close_thread(void *context) {
+    hold_close_job *job = context;
+    atomic_store(&job->entered, 1);
+    kc_redp2p_publisher_close(job->publisher);
+    atomic_store(&job->done, 1);
+    return 0;
+}
+
+/**
+ * Verify established channels, interruption recovery and shutdown.
  * @return Nonzero on success.
  */
 static int public_hold_check(int mode) {
@@ -5968,11 +6017,14 @@ static int public_hold_check(int mode) {
     redp2p_listener *terminator = NULL;
     hold_fixture fixture = {0};
     kc_redp2p_publisher_t *pub = NULL;
-    kc_redp2p_consumer_t *one = NULL, *two = NULL;
+    kc_redp2p_consumer_t *one = NULL, *two = NULL, *three = NULL;
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     public_publisher_result publisher = {0};
-    public_consumer_result a = {0}, b = {0};
+    public_consumer_result a = {0}, b = {0}, z = {0};
+    hold_close_job closing = {0};
+    test_thread closer;
+    int close_started = 0;
     char address[64];
     uint16_t port;
     int ok = 0;
@@ -6013,25 +6065,89 @@ static int public_hold_check(int mode) {
         !public_bytes(&a, "one") || !public_bytes(&b, "two") ||
         atomic_load(&publisher.failed)) goto done;
     phase = "wait for held poll response";
-    atomic_store(&fixture.state, HOLD_ARMED);
-    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
-    while (atomic_load(&fixture.state) == HOLD_ARMED &&
-        fixture_now() < deadline) pause_ms(5);
-    if (atomic_load(&fixture.state) != HOLD_PENDING) goto done;
+    if (!hold_poll(&fixture)) goto done;
     phase = "exchange on both channels while poll is held";
     if (kc_redp2p_consumer_send(one, "red", 3) ||
         kc_redp2p_consumer_send(two, "sky", 3) ||
         !hold_echoes(&fixture, &a, &b)) goto done;
-    ok = !atomic_load(&publisher.failed) &&
-        atomic_load(&publisher.connected) == 2 &&
-        !atomic_load(&publisher.disconnected) &&
-        atomic_load(&fixture.state) == HOLD_PENDING;
+    if (atomic_load(&publisher.failed) ||
+        atomic_load(&publisher.connected) != 2 ||
+        atomic_load(&publisher.disconnected) ||
+        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
+    atomic_store(&fixture.state, HOLD_RELEASED);
+    phase = "close one channel during the next held poll";
+    if (!hold_poll(&fixture)) goto done;
+    kc_redp2p_consumer_close(one);
+    one = NULL;
+    if (!public_count(&publisher.disconnected, 1) ||
+        atomic_load(&fixture.state) != HOLD_PENDING ||
+        atomic_load(&a.disconnected) != 1 ||
+        kc_redp2p_consumer_send(two, "sun", 3) ||
+        !public_bytes(&b, "twoskysun") ||
+        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
+    atomic_store(&fixture.state, HOLD_RELEASED);
+    phase = "interrupt index transport with a live channel";
+    redp2p_listener_close(terminator);
+    terminator = NULL;
+    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
+    while (!atomic_load(&publisher.failed) && fixture_now() < deadline)
+        pause_ms(5);
+    if (!transport_failed(atomic_load(&publisher.failed)) ||
+        kc_redp2p_consumer_send(two, "sea", 3) ||
+        !public_bytes(&b, "twoskysunsea") ||
+        atomic_load(&b.disconnected)) goto done;
+    phase = "restart index and recover publication";
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    opt.listen_port = fixture.backend.port;
+    proxy.listen_port = port;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        redp2p_listener_open(&terminator, &port, &proxy, hold_forward,
+            &fixture) || !hold_recovered(idx, p.id) ||
+        !hold_poll(&fixture)) goto done;
+    atomic_store(&publisher.failed, 0);
+    atomic_store(&fixture.state, HOLD_RELEASED);
+    phase = "admit a new channel after recovery";
+    c.userdata = &z;
+    if (!use_store("consumer") || kc_redp2p_consumer_open(&three, &c) ||
+        !public_count(&publisher.connected, 3) ||
+        kc_redp2p_consumer_send(three, "new", 3) ||
+        !public_bytes(&z, "new") ||
+        kc_redp2p_consumer_send(two, "old", 3) ||
+        !public_bytes(&b, "twoskysunseaold")) goto done;
+    phase = "close publisher during held signaling";
+    if (atomic_load(&publisher.failed) || !hold_poll(&fixture)) goto done;
+    closing.publisher = pub;
+    if (!start_thread(&closer, hold_close_thread, &closing)) goto done;
+    close_started = 1;
+    pub = NULL;
+    if (!public_count(&closing.entered, 1) ||
+        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
+    atomic_store(&fixture.state, HOLD_RELEASED);
+    join_thread(&closer);
+    close_started = 0;
+    phase = "verify final callbacks and publication retirement";
+    if (!atomic_load(&closing.done) ||
+        !public_count(&b.disconnected, 1) ||
+        !public_count(&z.disconnected, 1)) goto done;
+    kc_redp2p_index_entry_t *entries = NULL;
+    size_t count = 0;
+    int rc = kc_redp2p_index_list(idx, &entries, &count);
+    kc_redp2p_free(entries);
+    ok = !rc && !count && atomic_load(&publisher.connected) == 3 &&
+        atomic_load(&publisher.disconnected) == 3 &&
+        atomic_load(&b.disconnected) == 1 &&
+        atomic_load(&z.disconnected) == 1 &&
+        !atomic_load(&publisher.failed) && !atomic_load(&a.failed) &&
+        !atomic_load(&b.failed) && !atomic_load(&z.failed);
 done:
     if (!ok)
         fprintf(stderr, "held poll failure: %s (state=%d, bytes=%u/%u)\n",
             phase, atomic_load(&fixture.state), atomic_load(&a.size),
             atomic_load(&b.size));
     atomic_store(&fixture.state, HOLD_RELEASED);
+    if (close_started) join_thread(&closer);
+    kc_redp2p_consumer_close(three);
     kc_redp2p_consumer_close(two);
     kc_redp2p_consumer_close(one);
     kc_redp2p_publisher_close(pub);

@@ -9,8 +9,8 @@
 - Validated regression revision: `c4a0caad77ffe89feaca305a91abe0c3dae9bca5`.
 - Manifest version: `0.1.0`.
 - State: signaling isolation implemented, full 71-case suite restored,
-    consumer options contract and manifest corrected. Local validation
-    and additional recovery and shutdown coverage remain pending.
+    consumer options contract and manifest corrected. Recovery and
+    shutdown coverage is implemented. Local validation remains pending.
 
 Confirm the current branch head before changing files. The current
 tracking documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md).
@@ -45,9 +45,13 @@ Local validation at the baseline regression revision passed KCS and all
 21 build targets. Native and Wine each ran 71 cases: 69 passed and both
 new held-poll cases failed as expected, with state=2 and bytes=3/3.
 
-The new revision must pass both held-poll cases without any assertion
-changes. Add recovery and shutdown coverage for index interruption and
-pending rendezvous and verify existing admission and cleanup behavior.
+The new revision must pass both held-poll cases without weakening the
+original assertions. Both cases also close one channel while a poll is
+held, interrupt the HTTPS listener, restart the index, recover the
+publication, open another channel and close the publisher during signaling.
+The tests check survivor traffic, admission, final callbacks and the empty
+index after retirement. Existing bridge and grant cleanup cases remain
+part of the full suite.
 
 The consumer password field is reserved and ignored at its existing ABI
 offset. The manifest repository URL is canonical, with all other entries

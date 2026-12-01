@@ -75,11 +75,16 @@ The default Linux x86_64 GCC and its sysroot determine the runtime
 requirements of the CLI, shared library and composed dependency archives.
 Record the actual compiler version and sysroot for the validated build.
 
-Inspect the packaged CLI and shared library with:
+After building and packaging, inspect the actual distribution:
 
 ```sh
-readelf --version-info bin/linux/x86_64/redp2p
-readelf --version-info bin/linux/x86_64/libredp2p.so
+gcc -dumpfullversion
+gcc -print-sysroot
+unzip -t dist/redp2p-linux-x86_64.zip
+stage=$(mktemp -d)
+unzip -q dist/redp2p-linux-x86_64.zip -d "$stage"
+readelf --version-info "$stage/redp2p/redp2p"
+readelf --version-info "$stage/redp2p/libredp2p.so"
 ```
 
 Check that neither references a GLIBC version later than 2.38. If either
@@ -89,6 +94,27 @@ CLI and a shared-library client on a glibc 2.38 runtime, and link and
 execute a static-library client with the flags below. Verify that the ZIP
 contains the inspected CLI, libraries and public headers. Record the
 runtime and build inputs in the remediation validation record.
+
+On the minimum runtime, in the extracted `redp2p` directory, build
+and execute a minimal client against each packaged library:
+
+```sh
+getconf GNU_LIBC_VERSION
+./redp2p --version
+cat > smoke.c <<'EOF'
+#include "libredp2p.h"
+#include <stdio.h>
+
+int main(void) {
+    puts(kc_redp2p_version());
+    return 0;
+}
+EOF
+cc -std=c11 smoke.c ./libredp2p.a -pthread -ldl -lm -o smoke-static
+cc -std=c11 smoke.c -L. -lredp2p -o smoke-shared
+./smoke-static
+LD_LIBRARY_PATH=. ./smoke-shared
+```
 
 ## Link an application
 

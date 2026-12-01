@@ -19,7 +19,7 @@ the tested revision. Keep failed acceptance checks open. Update
 - [x] Cover remaining publisher and consumer bridge index waits, including
     new peers, cancellation, retirement and shutdown. Preserve synchronous
     initial direct consumer open and join workers before releasing state.
-- [ ] Add recovery and shutdown regression coverage for delayed responses,
+- [x] Add recovery and shutdown regression coverage for delayed responses,
     index interruptions, new channels, independent channel closure, final
     callbacks, credential cleanup and admission evidence.
 - [ ] Validate signaling isolation in native and Wine suites, including
@@ -70,6 +70,9 @@ regressions. The runtime now isolates HTTPS and proof work in a joined
 single-job worker per active runtime operation, servicing established
 channels on their original owner while each job or STUN mapping is pending.
 No grant, route, callback or UDP socket ownership is transferred.
+The held-poll cases also exercise independent closure, a real index
+transport interruption, index restart, recovery, new admission and final
+callbacks and publication retirement during in-flight signaling.
 The consumer options contract and manifest URL are corrected. The glibc
 2.38 baseline is provisional until artifact and runtime verification.
 Local validation of these changes is pending.
