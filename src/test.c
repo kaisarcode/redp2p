@@ -1197,7 +1197,7 @@ static int inactive_grant_case(void) {
             KC_REDP2P_EAUTH ||
         command(ep, &pub, "", REDP2P_OP_PUNCH_POLL, 3, NULL, 0, 1, &x) !=
             KC_REDP2P_EAUTH ||
-        command(ep, &pub, "", REDP2P_OP_SIGNALING, con.connection, 4,
+        command(ep, &pub, con.connection, REDP2P_OP_SIGNALING, 4,
             "\x01x", 2, 1, &x) != KC_REDP2P_NOT_FOUND ||
         command(ep, &pub, "", REDP2P_OP_DEREGISTER, 5, NULL, 0, 1, &x) ||
         request(ep, REDP2P_OP_LOOKUP, 0, 10, &id, 1, &x) !=

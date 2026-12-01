@@ -244,8 +244,12 @@ never repeat the underlying mutation. Cancellation remains independent.
 Extended the inactive-grant case and changed the cross-confirmation case
 to verify both legitimate grants using authenticated deregistration,
 which does not depend on active mapping. The suite remains 48 cases.
-Local validation of this increment is pending. Next: compose the index
-UDP listener and borrowed libstun responder.
+At `65117320`, the user confirmed KCS and all 21 build targets passed.
+Native test compilation failed because the added signaling call supplied
+an extra argument. Corrected the connection parameter in that test; no
+production changes or weakened assertions. Native and Wine execution
+remain pending. Next: compose the index UDP listener and borrowed
+libstun responder.
 
 ### Private STUN activation gate checkpoint
 

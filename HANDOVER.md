@@ -15,9 +15,10 @@ Credential issuance and Binding evidence production remain pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN eligibility gate; previous source
-    checkpoint `278d2f80`. User reported 26 native passes and 22 failures
-    at that checkpoint. Validation of the new increment remains pending.
+- Current source: `slave`, private STUN eligibility gate and test call fix.
+    KCS and all 21 build targets passed at `65117320`. The native test
+    harness did not compile; corrected the extra signaling argument.
+    Native and Wine test execution remain pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
