@@ -17,6 +17,7 @@
 #include "transport.h"
 #include "candidate.h"
 #include "rate.h"
+#include "entropy.h"
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
@@ -64,6 +65,9 @@ typedef int test_socket;
 #ifdef REDP2P_TEST_ENTROPY_WRAP
 static _Thread_local unsigned entropy_fault;
 static _Thread_local unsigned entropy_calls;
+static _Thread_local size_t stun_entropy_size;
+static atomic_uint stun_entropy_fault;
+static atomic_uint stun_entropy_calls;
 #ifdef _WIN32
 extern NTSTATUS WINAPI __real_BCryptGenRandom(BCRYPT_ALG_HANDLE algorithm,
     PUCHAR buffer, ULONG length, ULONG flags);
@@ -74,7 +78,8 @@ extern NTSTATUS WINAPI __real_BCryptGenRandom(BCRYPT_ALG_HANDLE algorithm,
  */
 NTSTATUS WINAPI __wrap_BCryptGenRandom(BCRYPT_ALG_HANDLE algorithm,
     PUCHAR buffer, ULONG length, ULONG flags) {
-    if (entropy_fault && !algorithm && length == REDP2P_RECORD_TOKEN &&
+    if (entropy_fault && !algorithm &&
+        length == (stun_entropy_size ? stun_entropy_size : REDP2P_RECORD_TOKEN) &&
         flags == BCRYPT_USE_SYSTEM_PREFERRED_RNG) {
         ++entropy_calls;
         return (NTSTATUS)0xC0000001L;
@@ -101,6 +106,26 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
     return __real_fopen(path, mode);
 }
 #endif
+
+extern int __real_redp2p_stun_random(uint8_t *out, size_t size);
+
+/**
+ * Scope an armed failure to the index credential entropy call.
+ * @return Status from the real operating-system entropy implementation.
+ */
+int __wrap_redp2p_stun_random(uint8_t *out, size_t size) {
+    unsigned fault = atomic_load(&stun_entropy_fault);
+    if (!fault || size != fault / 4)
+        return __real_redp2p_stun_random(out, size);
+    unsigned before = entropy_calls;
+    stun_entropy_size = size;
+    entropy_fault = fault % 4;
+    int rc = __real_redp2p_stun_random(out, size);
+    entropy_fault = 0;
+    stun_entropy_size = 0;
+    atomic_fetch_add(&stun_entropy_calls, entropy_calls - before);
+    return rc;
+}
 #endif
 
 static const char test_ca[] =
@@ -3765,6 +3790,103 @@ done:
     return ok;
 }
 
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+/**
+ * Reject one credential operation at the selected native entropy read.
+ * @return Nonzero when no generation, lifetime or credential is published.
+ */
+static int stun_entropy_rejected(const redp2p_index_target *target,
+    redp2p_index_grant *grant, unsigned bytes, unsigned mode) {
+    redp2p_stun_credential credential;
+    uint64_t generation = grant->stun_generation;
+    uint64_t expiry = grant->stun_expires_at, renewal = grant->stun_renew_at;
+    memset(&credential, 0xff, sizeof(credential));
+    atomic_store(&stun_entropy_calls, 0);
+    atomic_store(&stun_entropy_fault, bytes * 4 + mode);
+    int rc = redp2p_index_stun_authorize(target, grant, &credential);
+    atomic_store(&stun_entropy_fault, 0);
+    const uint8_t *data = (const uint8_t *)&credential;
+    for (size_t i = 0; i < sizeof(credential); ++i)
+        if (data[i]) return 0;
+    return rc == KC_REDP2P_ENET && atomic_load(&stun_entropy_calls) == 1 &&
+        grant->stun_generation == generation &&
+        grant->stun_expires_at == expiry && grant->stun_renew_at == renewal;
+}
+
+/**
+ * Reject failed credential issuance and preserve state on failed rotation.
+ * @return Nonzero on success.
+ */
+static int index_stun_entropy_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant grant = {0};
+    redp2p_stun_credential credential = {0}, rotated = {0};
+    redp2p_registration reg = {"StunEntropy", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration found;
+    test_socket fd = BAD_SOCKET;
+    uint8_t wire[512], reply[512], cached[512];
+    size_t size, length, cached_size;
+    unsigned duration;
+    uint16_t port;
+    char address[64];
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    fd = stun_test_socket(&reg.port);
+    if (fd == BAD_SOCKET || !use_store("index") ||
+        fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
+        !stun_entropy_rejected(&target, &grant, 16, 1) ||
+        !stun_entropy_rejected(&target, &grant, 32, 1) ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND)
+        goto done;
+#ifndef _WIN32
+    if (!stun_entropy_rejected(&target, &grant, 16, 2) ||
+        !stun_entropy_rejected(&target, &grant, 32, 2)) goto done;
+#endif
+    if (redp2p_index_stun_authorize(&target, &grant, &credential) ||
+        grant.stun_generation != 1 || !stun_test_connect(fd, &credential) ||
+        !stun_test_packet(&credential, credential.key, 1, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, cached, &cached_size, 1) ||
+        !stun_test_mapping(&credential, wire, cached, cached_size, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !publication_visible(&target, &reg) ||
+        !stun_entropy_rejected(&target, &grant, 32, 1) ||
+        !publication_visible(&target, &reg) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        length != cached_size || memcmp(reply, cached, length) ||
+        redp2p_index_stun_authorize(&target, &grant, &rotated) ||
+        grant.stun_generation != 2 ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0) ||
+        !stun_test_packet(&rotated, rotated.key, 1, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&rotated, wire, reply, length, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !publication_visible(&target, &reg)) goto done;
+    ok = 1;
+done:
+    atomic_store(&stun_entropy_fault, 0);
+    redp2p_index_stun_clear(&credential);
+    redp2p_index_stun_clear(&rotated);
+    if (redp2p_index_grant_close(&grant)) ok = 0;
+    if (fd != BAD_SOCKET) close_socket(fd);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+#endif
+
 /**
  * Exercise the credential burst, transaction capacity and rotation reset.
  * @return Nonzero on success.
@@ -4495,6 +4617,9 @@ int main(void) {
         {"index: private STUN isolation, replay and rotation", index_stun_security_case},
         {"index: private STUN rate and transaction capacity", index_stun_capacity_case},
         {"index: private STUN global and source limits", index_stun_rate_case},
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+        {"index: private STUN credential entropy failure", index_stun_entropy_case},
+#endif
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},

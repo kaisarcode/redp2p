@@ -254,9 +254,16 @@ Added deterministic coverage of the global budget, per-source budget,
 refill boundaries, unknown-source nonallocation, source table exhaustion
 and expired slot reuse. The tests call the same functions as the index,
 with explicit monotonic timestamps and no artificial sleeps. The suite
-now declares 52 cases (51 without entropy wrappers). Native and Wine
-validation of the new increment remains pending. Entropy failure and
-lost sealed responses remain open.
+now declares 52 cases (51 without entropy wrappers). User confirmed
+validation at `6d880a8f`. Extracted the unchanged STUN entropy routine to
+a private translation unit so the test linker can arm native failures
+only within the index worker's credential read. The new case exercises
+both username and key failure, Linux open and short read failures,
+Windows BCrypt failure, unchanged generation and lifetime, no credential
+output, and preservation of active mapping on failed rotation. Successful
+issuance and rotation afterward are checked. No test hook is compiled
+into production. The suite now declares 53 cases (51 without entropy
+wrappers). Local validation and lost sealed response coverage remain open.
 
 ### Private STUN positive-path migration
 

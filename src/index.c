@@ -15,6 +15,7 @@
 #include "registration.h"
 #include "candidate.h"
 #include "rate.h"
+#include "entropy.h"
 #include "libpow.h"
 #include "libnetl.h"
 #include "libstun.h"
@@ -25,7 +26,6 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#include <bcrypt.h>
 #else
 #include <pthread.h>
 #include <time.h>
@@ -766,23 +766,6 @@ static void number_bytes(uint8_t *out, size_t size, uint64_t value) {
 }
 
 /**
- * Obtain independent credential bytes from operating-system entropy.
- * @return Public status.
- */
-static int stun_random(uint8_t *out, size_t size) {
-#ifdef _WIN32
-    return BCryptGenRandom(NULL, out, (ULONG)size,
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG) ? KC_REDP2P_ENET : KC_REDP2P_OK;
-#else
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f) return KC_REDP2P_ENET;
-    size_t n = fread(out, 1, size, f);
-    fclose(f);
-    return n == size ? KC_REDP2P_OK : KC_REDP2P_ENET;
-#endif
-}
-
-/**
  * Bound a STUN lifetime to its owning grant.
  * @return Absolute monotonic deadline.
  */
@@ -877,8 +860,8 @@ static int prepare_stun_authorize(kc_redp2p_index_t *idx, mutation *m,
         return KC_REDP2P_EAUTH;
     uint8_t random[16];
     static const char hex[] = "0123456789abcdef";
-    int rc = stun_random(random, sizeof(random));
-    if (!rc) rc = stun_random(m->stun_key, sizeof(m->stun_key));
+    int rc = redp2p_stun_random(random, sizeof(random));
+    if (!rc) rc = redp2p_stun_random(m->stun_key, sizeof(m->stun_key));
     if (!rc) {
         for (size_t i = 0; i < sizeof(random); ++i) {
             m->stun_username[i * 2] = hex[random[i] >> 4];

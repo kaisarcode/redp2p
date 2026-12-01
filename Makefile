@@ -319,10 +319,12 @@ build-target: check-deps
 
 NATIVE_STATIC := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.a
 ifeq ($(NATIVE_PLATFORM),linux)
-TEST_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP -Wl,--wrap=fopen
+TEST_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP \
+    -Wl,--wrap=fopen,--wrap=redp2p_stun_random
 endif
 WINE_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP \
-    -Wl,--wrap=BCryptGenRandom,--wrap=__imp_BCryptGenRandom
+    -Wl,--wrap=BCryptGenRandom,--wrap=__imp_BCryptGenRandom \
+    -Wl,--wrap=redp2p_stun_random
 WINE_TARGET := windows/x86_64
 WINE_STATIC := $(BIN_DIR)/$(WINE_TARGET)/libredp2p.a
 
@@ -330,6 +332,7 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/registration.h src/index-client.h src/publication.h \
 		src/rendezvous.h src/transport.h src/candidate.h src/session.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h src/rate.h \
+		src/entropy.h \
 		$(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
