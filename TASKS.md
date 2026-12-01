@@ -174,7 +174,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Verify secure path challenge generation and source-bound expiry.
 - [x] Exercise OS entropy failure without weakening production behavior.
 - [x] Protect payload and transport-control records.
-- [ ] Revalidate rendezvous activation with peer enrollment and authenticated direct
+- [x] Revalidate rendezvous activation with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
 - [ ] Expose established channels without application-specific trust policy.
 - [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
@@ -234,6 +234,23 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Secure route revalidation
+
+The user confirmed the native and Wine validation checkpoint at `8e26dd39`
+by requesting continuation. Reviewed the activated rendezvous, enrollment,
+connection controller and route contracts against that 58-case suite.
+The concurrent secure-session fixture exchanges candidates through live
+activated grants and attaches scoped peer credentials to the same sockets
+used for private STUN. The connection controller waits for confirmed
+peer enrollment and an authenticated selected route before establishment.
+The private session table isolates raw source observations from protected
+route state; attaching the wrong peer fails, and payloads are rejected
+before path authentication. The route tests reject wrong-source, expired
+and replayed responses and require a protected live challenge response
+from the exact destination. The connection tests cover renewed credentials,
+failed establishment, mapping revocation and consumer grant retirement.
+Revalidation is complete using existing source and user-confirmed evidence.
+
 ### Private index direct connectivity integration
 
 The concurrent secure-session fixture now uses the actual three activated
@@ -246,7 +263,8 @@ from a second socket using that credential. The changed observed port
 retires the old pending grant; stale candidate reads and posts fail while
 the publication remains visible. The validated rejection, timeout and
 pending cleanup tests complement these cases. Stage 4 coverage is complete;
-local validation of the modified 58-case suite is pending.
+the modified 58-case suite was validated by the user at `8e26dd39`,
+as confirmed by the request to continue.
 
 ### Pending connection mapping maintenance
 

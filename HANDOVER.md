@@ -17,17 +17,19 @@ server-reflexive candidate collection and activation evidence are complete.
 Scoped candidate exchange and provisional observations are complete.
 Runtime-owned mapping maintenance and path failure handling are complete.
 The user validated the 58-case maintenance suite. Stage 4 implementation
-and coverage are complete, with updated private index integration tests
-awaiting local validation. Continue with Stage 5 secure channels.
+and coverage are complete and the updated private index integration tests
+are user-validated at `8e26dd39`. Stage 5 rendezvous, peer enrollment and
+authenticated route revalidation is complete. Continue with exposure of
+established channels without application-specific trust policy.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [536cde6b](https://gitlab.com/kaisarcode/redp2p/-/commit/536cde6b50b7e766826044f17a35db7ab412b85b).
+- Validated source checkpoint: [8e26dd39](https://gitlab.com/kaisarcode/redp2p/-/commit/8e26dd39a33f2ef09be066bc8272e2918560c7a3).
 - Current source: `slave`, private index direct connectivity integration.
-    User confirmed local validation at `536cde6b` (58-case suite).
+    User confirmed local validation at `8e26dd39` (58-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 5 in TASKS.md, one task per increment. Check each
     completed task immediately and record local validation separately.
@@ -170,8 +172,8 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
-| 4. Direct connectivity | Implementation and test coverage complete; local validation pending. |
-| 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
+| 4. Direct connectivity | Complete; local validation confirmed. |
+| 5. Secure channels | Authenticated route revalidation complete; channel exposure next. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -339,8 +341,8 @@ Windows import library and iOS bundle are included where applicable.
 
 TASKS.md retains historical validation evidence. The current test suite
 declares 58 named cases in Linux and Wine (56 without entropy wrappers).
-Local validation of the latest increment is pending. The user confirmed
-58 cases at `536cde6b`; separate command output was not supplied.
+The user confirmed local validation of 58 cases at `8e26dd39` by
+requesting continuation. Separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
