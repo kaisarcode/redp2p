@@ -5,10 +5,7 @@ encrypted peer-to-peer connections. Publish a TCP or UDP service under
 a name and let independent consumers access it through their own local
 endpoints.
 
-A shared index coordinates discovery and connection establishment.
-Application traffic travels directly between peers. REDP2P is a native
-C library and command-line tool, with integrated connection management,
-authenticated UDP hole punching and reliable stream transport.
+![redp2p logo](assets/logo.svg)
 
 ## Features
 
