@@ -246,6 +246,11 @@ Local fixtures bind STUN to an eligible non-loopback interface while TLS
 remains on loopback. Explicit security and response-loss validation for
 the new STUN operations remains open. No tests have been skipped or
 counted as successful without running them.
+At `5b9734e7`, native validation passed 48 of 49 cases. The atomic
+concurrent registration case alone failed. Restore concurrent enrollment
+through the original trusted termination fixture and keep verified HTTPS
+for activation and heartbeat. Also verify that all confirmed reservations
+remain invisible before activation. Native rerun and Wine remain pending.
 
 ### Private STUN role activation checkpoint
 

@@ -2246,7 +2246,7 @@ static int concurrent_case(void) {
     kc_redp2p_index_options_t opt = {0}, proxy = {0};
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
-    endpoint ep = {0}, backend = {0};
+    endpoint ep = {0}, backend = {0}, registration = {0};
     const char *proxies[] = {"127.0.0.1"};
     participant people[ATTEMPTS];
     enrollment_job jobs[ATTEMPTS];
@@ -2267,17 +2267,21 @@ static int concurrent_case(void) {
         kc_redp2p_index_port(idx, &backend.port) ||
         redp2p_listener_open(&terminator, &ep.port, &proxy,
             forward_request, &backend)) goto done;
+    registration.port = backend.port;
+    registration.forwarded = "127.0.0.1";
     for (size_t i = 0; i < ATTEMPTS; ++i) {
         snprintf(names[i], sizeof(names[i]), "R%u", (unsigned)i);
         people[i].publication = names[i];
         people[i].connection = "";
-        jobs[i].ep = ep;
+        jobs[i].ep = registration;
         jobs[i].person = &people[i];
         jobs[i].result = -100;
         if (!start_thread(&threads[i], enroll_thread, &jobs[i])) goto done;
         ++started;
     }
     for (size_t i = 0; i < started; ++i) join_thread(&threads[i]);
+    started = 0;
+    if (kc_redp2p_index_list(idx, &ids, &count) || count || ids) goto done;
     for (size_t i = 0; i < ATTEMPTS; ++i) {
         if (jobs[i].result == KC_REDP2P_OK) {
             ++live;
@@ -2290,6 +2294,7 @@ static int concurrent_case(void) {
         count != SEATS) goto done;
     ok = 1;
 done:
+    for (size_t i = 0; i < started; ++i) join_thread(&threads[i]);
     kc_redp2p_free(ids);
     redp2p_listener_close(terminator);
     kc_redp2p_index_close(idx);
