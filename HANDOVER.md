@@ -15,7 +15,8 @@ local validation remains pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [c58cbae](https://gitlab.com/kaisarcode/redp2p/-/commit/c58cbaefa93e24824984aabd36555cd2ffae2a3d).
-- Current source: slave, secure session dispatch; validation pending.
+- Current source: slave, secure session dispatch and CLI help;
+    validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -244,6 +245,10 @@ The implemented command is:
 ```sh
 redp2p idx 127.0.0.1:9876
 ```
+
+CLI help follows the KCLIB Usage, Commands and Options layout with
+aligned descriptions and implemented commands only. Use `redp2p --help`
+and `redp2p idx --help` for the respective syntax.
 
 Index options include `--url`, `--proxy`, `--cert`, `--key`,
 `--pass`, `--vip`, `--reserved`, `--max-pub`, `--max-pending`,

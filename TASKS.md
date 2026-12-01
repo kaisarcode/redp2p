@@ -745,3 +745,12 @@ and independent session removal. The suite declares 40 cases. Local KCS,
 build and test validation remain pending. OS entropy failure injection,
 full rendezvous orchestration, application admission and public runtime
 integration remain open.
+
+### CLI help format
+
+The user requested matching the established KCLIB and Kaiman help format.
+The global and index help now use aligned Usage, Commands and Options
+sections where applicable, with one descriptive row per option. Existing
+command syntax and argument handling remain unchanged. Extended the CLI
+case to exercise short and long help/version aliases. The 40-case suite
+and the prior secure-dispatch checkpoint remain pending local validation.

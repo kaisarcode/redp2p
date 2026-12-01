@@ -111,17 +111,41 @@ static void *identity_file(const char *path, size_t *size) {
 }
 
 /**
+ * Print the public command and global options.
+ * @return void.
+ */
+static void usage(void) {
+    puts("Usage: redp2p <command> [arguments] [options]");
+    puts("\nCommands:");
+    puts("  idx [<host>:<port>]     Run the signaling index");
+    puts("\nOptions:");
+    puts("  -h, --help              Show this help");
+    puts("  -v, --version           Show version");
+    puts("\nRun 'redp2p idx --help' for index options.");
+}
+
+/**
  * Print the standalone index command's supported arguments.
  * @return void.
  */
 static void idx_help(void) {
-    puts("Usage: redp2p idx [HOST:PORT] [options]");
-    puts("  IPv6: [::1]:9876");
-    puts("  --url URL");
-    puts("  --cert FILE  --key FILE  --proxy IP (repeatable)");
-    puts("  --pass PASS  --vip ID:PASS (repeatable)  --reserved N");
-    puts("  --max-pub N  --max-pending N  --max-request N");
-    puts("  --lease MS  --pow N");
+    puts("Usage: redp2p idx [<host>:<port>] [options]");
+    puts("\nOptions:");
+    puts("  --url <url>             Public index URL");
+    puts("  --cert <file>           TLS certificate file");
+    puts("  --key <file>            TLS private key file");
+    puts("  --proxy <ip>            Trusted proxy address (repeatable)");
+    puts("  --pass <pass>           Publication password");
+    puts("  --vip <id>:<pass>       Reserved publication credentials (repeatable)");
+    puts("  --reserved <n>          Number of reserved publication slots");
+    puts("  --max-pub <n>           Maximum active publications");
+    puts("  --max-pending <n>       Maximum pending connections");
+    puts("  --max-request <n>       Maximum request size in bytes");
+    puts("  --lease <ms>            Publication lease in milliseconds");
+    puts("  --pow <n>               HashWX effort (0 disables proof of work)");
+    puts("  -h, --help              Show this help");
+    puts("\nOmit the endpoint for loopback with an ephemeral port.");
+    puts("Use [::1]:9876 for IPv6.");
 }
 
 /**
@@ -233,7 +257,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
-        puts("Usage: redp2p idx [HOST:PORT] [options] | --help | --version");
+        usage();
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "idx")) return run_index(argc, argv);

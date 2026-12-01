@@ -1457,8 +1457,11 @@ static int free_port(uint16_t *port) {
  */
 static int cli_case(void) {
     char *help[] = {(char *)cli(), (char *)"--help", NULL};
+    char *short_help[] = {(char *)cli(), (char *)"-h", NULL};
     char *version[] = {(char *)cli(), (char *)"--version", NULL};
+    char *short_version[] = {(char *)cli(), (char *)"-v", NULL};
     char *subhelp[] = {(char *)cli(), (char *)"idx", (char *)"--help", NULL};
+    char *short_subhelp[] = {(char *)cli(), (char *)"idx", (char *)"-h", NULL};
     char *invalid[] = {(char *)cli(), (char *)"idx", (char *)"--unknown",
         (char *)"1", NULL};
     char *bad_endpoint[] = {(char *)cli(), (char *)"idx", NULL, NULL};
@@ -1475,8 +1478,10 @@ static int cli_case(void) {
     exchange x;
     test_socket probe;
     int ok = 0, ready = 0;
-    if (!run_cli(help, 0) || !run_cli(version, 0) ||
-        !run_cli(subhelp, 0) || !run_cli(invalid, 2) ||
+    if (!run_cli(help, 0) || !run_cli(short_help, 0) ||
+        !run_cli(version, 0) || !run_cli(short_version, 0) ||
+        !run_cli(subhelp, 0) || !run_cli(short_subhelp, 0) ||
+        !run_cli(invalid, 2) ||
         !run_cli(obsolete, 2) || !free_port(&ep.port))
         goto done;
     for (size_t i = 0; i < sizeof(invalid_endpoints) / sizeof(invalid_endpoints[0]);

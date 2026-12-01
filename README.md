@@ -20,7 +20,8 @@ implemented yet. See [implementation progress](TASKS.md) for tested behavior.
 redp2p idx 127.0.0.1:9876
 ```
 
-Syntax: `redp2p idx [HOST:PORT] [options]`. Use `[::1]:9876` for IPv6.
+Syntax: `redp2p idx [HOST:PORT] [options]`. Run `redp2p idx --help`
+for the full index option reference. Use `[::1]:9876` for IPv6.
 Omitting the endpoint selects loopback and a dynamically chosen port; port
 `0` also selects a dynamic port.
 
