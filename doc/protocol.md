@@ -570,6 +570,7 @@ confirmation must occur under the same store lock. REDP2P must use that
 public operation, not inspect the opaque confirmation representation.
 The independent libpact implementation changes the existing operation to
 `kc_pact_confirm(trust, uid, confirmation)`, without adding an operation.
-Local validation and release remain pending. REDP2P still uses v1.0.1;
+The new libpact version is 2.0.0, pending validation and release.
+REDP2P still uses v1.0.1;
 the manifest and index confirmation path have not been updated. This
 section specifies a requirement, not an implemented guarantee.

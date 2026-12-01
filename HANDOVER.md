@@ -207,9 +207,10 @@ encoding or revoke a different relationship after the fact. The independent libp
 `55a7efce670b8a3a11e1364f1e73aa4dcae0fa98`. The existing operation
 now takes the expected UID: `kc_pact_confirm(trust, uid, confirmation)`.
 No public operation was added and no compatibility variant is retained.
-CLI, JavaScript and tests follow the same contract. Local validation,
-version selection and release remain pending; REDP2P is still pinned to
-v1.0.1. These steps precede the consumer pin change.
+CLI, JavaScript and tests follow the same contract. Libpact slave declares
+version 2.0.0 at `1c5b8d8` and includes a root CHANGELOG.md. Local
+validation and release remain pending; REDP2P is still pinned to v1.0.1.
+These steps precede the consumer pin change.
 After that, implement peer enrollment and correct index confirmation
 binding; enforce expiry, single use and abandoned-state cleanup.
 The private connectivity components are complete. The future public role

@@ -562,5 +562,7 @@ confirmation signature to `kc_pact_confirm(trust, uid, confirmation)`.
 It checks the expected remote UID under the store lock before mutation,
 adapts the CLI and JavaScript projection, and adds a cross-invitation
 isolation test. The change is not backward compatible. Local validation
-and version/release authorization remain pending. REDP2P stays pinned
-to v1.0.1 until a validated release is available.
+and release authorization remain pending. The libpact manifest now declares
+2.0.0 at `1c5b8d8` because the confirmation signature breaks the API and ABI.
+Its CHANGELOG.md records the contract and build-output changes. REDP2P
+stays pinned to v1.0.1 until a validated release is available.
