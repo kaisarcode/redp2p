@@ -3545,6 +3545,216 @@ done:
 }
 
 /**
+ * Bind a raw IPv4 fixture socket for exact STUN datagram testing.
+ * @return Bound socket or BAD_SOCKET.
+ */
+static test_socket stun_test_socket(uint16_t *port) {
+    struct sockaddr_in address = {0};
+#ifdef _WIN32
+    int length = sizeof(address);
+#else
+    socklen_t length = sizeof(address);
+#endif
+    test_socket fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == BAD_SOCKET) return fd;
+    address.sin_family = AF_INET;
+    if (bind(fd, (struct sockaddr *)&address, sizeof(address)) ||
+        getsockname(fd, (struct sockaddr *)&address, &length)) {
+        close_socket(fd);
+        return BAD_SOCKET;
+    }
+    *port = ntohs(address.sin_port);
+    return fd;
+}
+
+/**
+ * Restrict a raw fixture socket to the advertised index UDP endpoint.
+ * @return Nonzero on success.
+ */
+static int stun_test_connect(test_socket fd,
+    const redp2p_stun_credential *credential) {
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(credential->port);
+    return inet_pton(AF_INET, credential->host, &address.sin_addr) == 1 &&
+        !connect(fd, (struct sockaddr *)&address, sizeof(address));
+}
+
+/**
+ * Encode an exact authenticated Binding with caller-controlled identity.
+ * @return Nonzero on success.
+ */
+static int stun_test_packet(const redp2p_stun_credential *credential,
+    const uint8_t key[32], uint8_t transaction, uint8_t wire[512],
+    size_t *size) {
+    kc_stun_attribute_t user = {KC_STUN_USERNAME, credential->username, 32};
+    kc_stun_message_t message = {0};
+    kc_stun_credentials_t auth = {credential->username, key, 32,
+        KC_STUN_HMAC_SHA256};
+    message.type = KC_STUN_REQUEST;
+    message.transaction_id[0] = transaction;
+    message.attributes = &user;
+    message.attribute_count = 1;
+    *size = 512;
+    return !kc_stun_encode(&message, &auth, wire, size);
+}
+
+/**
+ * Send one datagram and expect a reply or bounded silence without retries.
+ * @return Nonzero for the expected transport outcome.
+ */
+static int stun_test_exchange(test_socket fd, const uint8_t *wire,
+    size_t size, uint8_t reply[512], size_t *length, int expected) {
+    *length = 0;
+    if (send(fd, (const char *)wire, (int)size, 0) != (int)size) return 0;
+    fd_set read_set;
+    FD_ZERO(&read_set);
+    FD_SET(fd, &read_set);
+    struct timeval timeout = {0, expected ? 750000 : 150000};
+#ifdef _WIN32
+    int ready = select(0, &read_set, NULL, NULL, &timeout);
+#else
+    int ready = select(fd + 1, &read_set, NULL, NULL, &timeout);
+#endif
+    if (!expected) return ready == 0;
+    if (ready != 1) return 0;
+    int n = (int)recv(fd, (char *)reply, 512, 0);
+    if (n <= 0 || (size_t)n > size) return 0;
+    *length = (size_t)n;
+    return 1;
+}
+
+/**
+ * Verify an exact successful response and collect its observed candidate.
+ * @return Nonzero for a signed and correlated response.
+ */
+static int stun_test_mapping(const redp2p_stun_credential *credential,
+    const uint8_t *request, const uint8_t *reply, size_t length,
+    redp2p_registration *reg) {
+    kc_stun_message_t message = {0};
+    redp2p_udp_endpoint endpoint = {0};
+    if (kc_stun_verify_fingerprint(reply, length) ||
+        kc_stun_verify_integrity(reply, length, credential->key, 32) ||
+        kc_stun_decode(reply, length, &message)) return 0;
+    int ok = message.type == KC_STUN_SUCCESS_RESPONSE &&
+        kc_stun_transaction_matches(&message, request + 8) &&
+        message.attribute_count == 3 &&
+        message.attributes[0].type == KC_STUN_XOR_MAPPED_ADDRESS &&
+        message.attributes[1].type == KC_STUN_MESSAGE_INTEGRITY_SHA256 &&
+        !kc_stun_decode_mapped(&message.attributes[0],
+            message.transaction_id, endpoint.host, sizeof(endpoint.host),
+            &endpoint.port) && endpoint.port == reg->port;
+    kc_stun_message_free(&message);
+    if (!ok) return 0;
+    reg->count = 0;
+    memset(reg->candidates, 0, sizeof(reg->candidates));
+    return !redp2p_candidate_add(reg, &endpoint, REDP2P_REFLEXIVE);
+}
+
+/**
+ * Check scoped STUN credentials, exact replay, rotation and revocation.
+ * @return Nonzero on success.
+ */
+static int index_stun_security_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant a = {0}, b = {0};
+    redp2p_stun_credential first = {0}, second = {0}, rotated = {0};
+    redp2p_registration ra = {"StunA", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration rb = {"StunB", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration found;
+    test_socket sa = BAD_SOCKET, sb = BAD_SOCKET;
+    uint8_t wire[512], reply[512], cached[512];
+    size_t size, length, cached_size;
+    unsigned duration;
+    uint16_t port;
+    char address[64];
+    void *body = NULL;
+    int ok = 0;
+    opt.tls = &identity;
+    opt.stun_pow_effort = 1;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") ||
+        kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_EINVAL || idx)
+        goto done;
+    opt.stun_pow_effort = 2;
+    if (fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    sa = stun_test_socket(&ra.port);
+    sb = stun_test_socket(&rb.port);
+    if (sa == BAD_SOCKET || sb == BAD_SOCKET ||
+        redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        redp2p_index_enroll(&target, trust, &ra, "", NULL, &a) ||
+        redp2p_index_enroll(&target, trust, &rb, "", NULL, &b) ||
+        redp2p_index_stun_authorize(&target, &a, &first) ||
+        redp2p_index_stun_authorize(&target, &b, &second) ||
+        a.stun_generation != 1 || b.stun_generation != 1 ||
+        !strcmp(first.username, second.username) ||
+        !memcmp(first.key, second.key, sizeof(first.key)) ||
+        !stun_test_connect(sa, &first) || !stun_test_connect(sb, &second) ||
+        redp2p_index_activate(&target, &a, &ra, &duration) !=
+            KC_REDP2P_EAUTH ||
+        !stun_test_packet(&first, second.key, 1, wire, &size) ||
+        !stun_test_exchange(sa, wire, size, reply, &length, 0) ||
+        !stun_test_packet(&first, first.key, 2, wire, &size) ||
+        !stun_test_exchange(sa, wire, size, cached, &cached_size, 1) ||
+        !stun_test_mapping(&first, wire, cached, cached_size, &ra) ||
+        !stun_test_exchange(sa, wire, size, reply, &length, 1) ||
+        length != cached_size || memcmp(reply, cached, length) ||
+        !stun_test_exchange(sb, wire, size, reply, &length, 0) ||
+        redp2p_discover(&target, ra.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_index_activate(&target, &a, &ra, &duration) ||
+        !publication_visible(&target, &ra)) goto done;
+    redp2p_registration forged = ra;
+    strcpy(forged.id, rb.id);
+    forged.port = rb.port;
+    if (redp2p_index_activate(&target, &b, &forged, &duration) !=
+        KC_REDP2P_EAUTH ||
+        redp2p_index_stun_authorize(&target, &a, &rotated) ||
+        a.stun_generation != 2 || !strcmp(first.username, rotated.username) ||
+        !memcmp(first.key, rotated.key, sizeof(first.key)) ||
+        redp2p_discover(&target, ra.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_index_activate(&target, &a, &ra, &duration) !=
+            KC_REDP2P_EAUTH ||
+        !stun_test_exchange(sa, wire, size, reply, &length, 0) ||
+        !stun_test_packet(&rotated, rotated.key, 2, wire, &size) ||
+        !stun_test_exchange(sa, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&rotated, wire, reply, length, &ra) ||
+        redp2p_index_activate(&target, &a, &ra, &duration) ||
+        !publication_visible(&target, &ra) ||
+        redp2p_index_command(&target, &a, REDP2P_OP_DEREGISTER, "",
+            NULL, 0, &body, &length) || length ||
+        !stun_test_exchange(sa, wire, size, reply, &length, 0) ||
+        redp2p_discover(&target, ra.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        !stun_test_packet(&second, second.key, 2, wire, &size) ||
+        !stun_test_exchange(sb, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&second, wire, reply, length, &rb) ||
+        redp2p_index_activate(&target, &b, &rb, &duration) ||
+        !publication_visible(&target, &rb)) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    redp2p_index_stun_clear(&first);
+    redp2p_index_stun_clear(&second);
+    redp2p_index_stun_clear(&rotated);
+    if (redp2p_index_grant_close(&a)) ok = 0;
+    if (redp2p_index_grant_close(&b)) ok = 0;
+    if (sa != BAD_SOCKET) close_socket(sa);
+    if (sb != BAD_SOCKET) close_socket(sb);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Verify strict binding, optional STUN and independent datagram destinations.
  * @return Nonzero on success.
  */
@@ -4093,6 +4303,7 @@ int main(void) {
         {"index: independent rendezvous and cancellation", rendezvous_case},
         {"index: inactive grants reject implicit activation", inactive_grant_case},
         {"index: private STUN listener lifecycle", index_stun_lifecycle_case},
+        {"index: private STUN isolation, replay and rotation", index_stun_security_case},
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},

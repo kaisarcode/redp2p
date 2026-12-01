@@ -233,6 +233,18 @@ when a reported failure requires a correction.
 
 ## Evidence
 
+### Private STUN security validation increment
+
+Added a real UDP case for mandatory positive STUN proof policy when
+registration PoW is disabled, unique credentials, wrong-key silence,
+source-bound exact retransmission, activation without evidence rejection,
+credential isolation, rotation, revoked credential silence and independent
+surviving grant activation. The case uses bounded short receive waits and
+public libstun encoding and verification. Existing tests remain intact.
+The suite now declares 50 cases (49 without entropy wrappers). This
+increment needs native and Wine validation. STUN-specific rate/capacity,
+entropy failure and lost sealed responses remain open within this task.
+
 ### Private STUN positive-path migration
 
 Migrated manual and production-client positive index cases to real
@@ -254,7 +266,7 @@ remain invisible before activation. The user confirmed the final failing
 case passed at `0dac8ac3`, completing native validation of all 49 cases.
 Reduce artificial response-loss timeout from 3000 to 750 ms and delay
 from 4000 to 900 ms, retaining all exact retry and failure assertions.
-Validation of the shorter timing and Wine remains pending.
+The user confirmed validation of the shorter timing at `838de2df`.
 
 ### Private STUN role activation checkpoint
 
