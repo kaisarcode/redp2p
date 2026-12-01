@@ -10,8 +10,9 @@ are implemented. Shared client sealed STUN exchanges are implemented.
 Bound-socket activation is integrated into publication and rendezvous.
 Positive index and runtime test fixtures are migrated to the private
 STUN path. The user confirmed the 56-case local validation checkpoint.
-Stages 1-3 are complete. Continue with authenticated mapping poll,
-keepalive, renewal and refresh in Stage 4 of TASKS.md.
+Stages 1-3 are complete. Authenticated mapping poll, keepalive, renewal
+and refresh are implemented. Continue with strict binding, multidestination
+and private mapping refresh/timeout tests in Stage 4 of TASKS.md.
 
 ## Repository and scope
 
@@ -163,7 +164,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
-| 4. Direct connectivity | Private STUN maintenance reconciliation pending. |
+| 4. Direct connectivity | Mapping operations complete; focused tests pending. |
 | 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
@@ -176,11 +177,12 @@ libnetl 1.2.0 is released at
 dependency blocker is resolved. `transport.c/.h` uses
 `KC_NETL_UDP_BIND`, `kc_netl_local`, a 16-datagram receive queue and a
 1 MiB output queue. The actual bound address and port are copied into
-the private transport. STUN is optional and uses libstun's borrowed
-transport; service, refresh and keepalive share the bound socket.
-The owning runtime drives these operations, and STUN responses are
-dispatched separately from untrusted raw datagrams. No separate data
-socket is opened for mapping.
+the private transport. Production mapping uses private authenticated
+STUN through libstun's borrowed transport. Poll, refresh and authenticated
+Binding keepalive share the bound socket. Grant renewal replaces the client
+and requires fresh Binding evidence before activation. The owning runtime
+drives these operations; STUN responses are dispatched separately from
+untrusted raw datagrams. No separate data socket is opened for mapping.
 
 `candidate.c/.h` collects eligible numeric addresses of the bound socket
 family. Explicit binds advertise only their eligible bound address;

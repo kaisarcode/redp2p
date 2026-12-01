@@ -147,7 +147,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Compose authenticated index STUN mapping and datagram transport on that
     socket; remove anonymous/external STUN paths from production clients.
 - [x] Bound socket output and the callback-to-runtime receive queue.
-- [ ] Provide authenticated mapping poll, keepalive, renewal and refresh on
+- [x] Provide authenticated mapping poll, keepalive, renewal and refresh on
     the same socket with grant-scoped credential replacement.
 - [ ] Test strict binding, multidestination sends, source-port preservation,
     authenticated private index mapping, refresh and mapping timeout.
@@ -233,6 +233,21 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Authenticated mapping operations
+
+Reviewed the existing bound transport and grant composition at `7aee36f4`.
+Mapping poll uses the borrowed libstun client and accepts canonical SHA256
+Binding responses. Authenticated keepalive schedules a Binding refresh
+instead of an anonymous indication. Maintenance schedules authenticated
+refresh on the same socket, retaining the last completed mapping during
+an in-flight transaction and withdrawing it on failure. Grant renewal
+obtains a fresh scoped credential through sealed HTTPS control, retires the
+previous mapping client and activates with new Binding evidence without
+rebinding. The validated publisher rotation case verifies the unchanged
+socket, generation changes and recovery after lost authorization responses.
+The implementation task is complete using existing source and evidence.
+Dedicated private mapping refresh and timeout coverage is the next task.
 
 ### Publisher and consumer validation
 
