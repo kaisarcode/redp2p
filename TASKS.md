@@ -595,8 +595,9 @@ the existing public function set and keep the library change independent.
 Peer enrollment is blocked until the ownership contract is resolved.
 
 Libpact slave implements fresh-only join at
-`5f39d46a3717550cc905586a2d9c5c1983ad637d` and declares version 3.0.0
-because the successful-join ownership contract changes. Existing
+`5f39d46a3717550cc905586a2d9c5c1983ad637d`. The user requested keeping
+patch releases in the 2.x series; version 2.0.1 is set at `642480d`.
+Existing
 relationships are rejected without mutation or allocated outputs.
 The public function signatures are unchanged. Updated enrollment
 regression tests and CHANGELOG.md. Local validation and release are
