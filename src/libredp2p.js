@@ -195,7 +195,8 @@ class Channel {
         this.tail = Promise.resolve();
         this.terminal = new Promise(resolve => { this.resolveTerminal = resolve; });
         this.api = Object.freeze({
-            protocol: owner.protocol === 1 ? "tcp" : "udp",
+            protocol: owner.protocol === 1 ? "tcp" :
+                owner.protocol === 2 ? "udp" : null,
             send: this.send.bind(this),
             shutdownWrite: this.shutdownWrite.bind(this),
             close: this.close.bind(this),
@@ -462,7 +463,7 @@ class Session {
      */
     enqueue(channel, name, args, size, final = false) {
         if (!final && (this.closing || channel.closing)) return;
-        if (!final && (this.count >= 1024 || size > 4194304 - this.size)) {
+        if (this.count >= 1024 || size > 4194304 - this.size) {
             this.fail(failure(-4, "JavaScript event capacity exhausted"));
             return;
         }

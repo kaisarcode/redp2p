@@ -10,6 +10,7 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "libredp2p-js.h"
 #include "control.h"
 #include "index-client.h"
 #include "publication.h"
@@ -6737,10 +6738,343 @@ static int process_udp_case(void) {
 }
 
 /**
- * Execute all configured contract tests.
+ * Open a real scripting adapter role using isolated native TLS fixtures.
+ * @return Public status.
+ */
+static int script_open(kc_redp2p_js_t **out, int role, int publishing,
+    unsigned index_port, const char *id, int protocol, unsigned port,
+    unsigned limit) {
+    kc_redp2p_js_options_t options = {0};
+    kc_redp2p_index_options_t index = {0};
+    kc_redp2p_publisher_options_t pub = {0};
+    kc_redp2p_consumer_options_t con = {0};
+    kc_redp2p_bridge_options_t bridge = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    redp2p_direct *direct = NULL;
+    redp2p_registration snapshot = {"Fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint mapping;
+    char address[64];
+    options.role = role;
+    if (role == KC_REDP2P_JS_INDEX) {
+        if (!use_store("index")) return KC_REDP2P_EAUTH;
+        int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
+        if (!rc) rc = redp2p_candidates_collect(direct, &snapshot);
+        if (!rc && !snapshot.count) rc = KC_REDP2P_ENET;
+        if (!rc) rc = redp2p_candidate_endpoint(&snapshot.candidates[0],
+            &mapping);
+        redp2p_direct_close(direct);
+        if (rc) return rc;
+        index.listen_port = (uint16_t)port;
+        index.stun_bind_host = index.stun_public_host = mapping.host;
+        index.stun_pow_effort = 2;
+        index.tls = &identity;
+        options.index = &index;
+    } else {
+        if (!use_store(publishing ? "publisher" : "consumer"))
+            return KC_REDP2P_EAUTH;
+        snprintf(address, sizeof(address), "127.0.0.1:%u", index_port);
+        tls.host = "localhost";
+        tls.ca = test_ca;
+        tls.ca_size = sizeof(test_ca) - 1;
+        pub.index = con.index = address;
+        pub.id = con.id = id;
+        pub.protocol = con.protocol = protocol;
+        pub.tls = con.tls = &tls;
+        pub.max_queued_bytes = con.max_queued_bytes = limit;
+        if (role == KC_REDP2P_JS_BRIDGE) {
+            bridge.publisher = publishing ? &pub : NULL;
+            bridge.consumer = publishing ? NULL : &con;
+            bridge.port = (uint16_t)port;
+            options.bridge = &bridge;
+        } else if (role == KC_REDP2P_JS_PUBLISHER) options.publisher = &pub;
+        else if (role == KC_REDP2P_JS_CONSUMER) options.consumer = &con;
+        else return KC_REDP2P_EINVAL;
+    }
+    return kc_redp2p_js_open(out, &options);
+}
+
+/**
+ * Wait for one specific ordered adapter event, ignoring capacity notices.
+ * @return Nonzero on success; the caller owns the returned event data.
+ */
+static int script_event(kc_redp2p_js_t *session, int type,
+    kc_redp2p_js_event_t *event) {
+    for (unsigned i = 0; i < 1200; ++i) {
+        int rc = kc_redp2p_js_next(session, event);
+        if (rc == KC_REDP2P_NOT_FOUND) {
+            pause_ms(10);
+            continue;
+        }
+        if (rc) return 0;
+        if (event->type == type) return 1;
+        kc_redp2p_free(event->data);
+        event->data = NULL;
+        if (event->type != KC_REDP2P_JS_DRAIN) return 0;
+    }
+    return 0;
+}
+
+/**
+ * Verify native adapter identity, payload copies, EOF and client retirement.
+ * @return Nonzero on success.
+ */
+static int script_case(int protocol) {
+    kc_redp2p_js_t *idx = NULL, *pub = NULL, *con = NULL;
+    kc_redp2p_index_entry_t *entries = NULL;
+    kc_redp2p_js_event_t event = {0};
+    const unsigned char data[] = {0, 1, 2, 255};
+    uint16_t port = 0;
+    uint32_t token = 0;
+    size_t count = 0;
+    int ok = 0;
+    const char *phase = "index";
+    if (script_open(&idx, KC_REDP2P_JS_INDEX, 0, 0, "", 0, 0, 0) ||
+        kc_redp2p_js_port(idx, &port) || !port) goto done;
+    phase = "publisher";
+    if (script_open(&pub, KC_REDP2P_JS_PUBLISHER, 1, port,
+        "Script", protocol, 0, 16) ||
+        kc_redp2p_js_list(idx, &entries, &count) || count != 1 ||
+        strcmp(entries[0].id, "Script")) goto done;
+    phase = "consumer";
+    if (script_open(&con, KC_REDP2P_JS_CONSUMER, 0, port,
+        "Script", 0, 0, 16) || kc_redp2p_js_protocol(con) != protocol ||
+        !script_event(pub, KC_REDP2P_JS_CONNECT, &event) ||
+        !(token = event.client)) goto done;
+    phase = "send and exact receive";
+    if (kc_redp2p_js_send(con, 0, data, sizeof(data)) ||
+        !script_event(pub, KC_REDP2P_JS_RECEIVE, &event) ||
+        event.client != token || event.size != sizeof(data) ||
+        memcmp(event.data, data, sizeof(data))) goto done;
+    if (kc_redp2p_js_send(pub, token, event.data, event.size)) goto done;
+    kc_redp2p_free(event.data);
+    event.data = NULL;
+    if (!script_event(con, KC_REDP2P_JS_RECEIVE, &event) ||
+        event.client || event.size != sizeof(data) ||
+        memcmp(event.data, data, sizeof(data))) goto done;
+    kc_redp2p_free(event.data);
+    event.data = NULL;
+    if (kc_redp2p_js_send(pub, token, "abcdefghijklmnopq", 17) !=
+        KC_REDP2P_ETOOBIG) goto done;
+    phase = "channel lifetime";
+    if (protocol == KC_REDP2P_TCP) {
+        if (kc_redp2p_js_shutdown_write(con, 0) ||
+            !script_event(pub, KC_REDP2P_JS_EOF, &event) ||
+            event.client != token || kc_redp2p_js_shutdown_write(pub, token) ||
+            !script_event(con, KC_REDP2P_JS_EOF, &event) ||
+            !script_event(pub, KC_REDP2P_JS_DISCONNECT, &event))
+            goto done;
+    } else {
+        if (kc_redp2p_js_shutdown_write(con, 0) != KC_REDP2P_EINVAL ||
+            kc_redp2p_js_client_close(pub, token) ||
+            !script_event(pub, KC_REDP2P_JS_DISCONNECT, &event))
+            goto done;
+    }
+    if (event.client != token || kc_redp2p_js_send(pub, token, data,
+        sizeof(data)) != KC_REDP2P_ECLOSED) goto done;
+    phase = "deregistration";
+    kc_redp2p_js_stop(con);
+    kc_redp2p_js_stop(pub);
+    kc_redp2p_free(entries);
+    entries = NULL;
+    if (kc_redp2p_js_list(idx, &entries, &count) || count || entries)
+        goto done;
+    ok = 1;
+done:
+    kc_redp2p_free(event.data);
+    kc_redp2p_free(entries);
+    kc_redp2p_js_close(con);
+    kc_redp2p_js_close(pub);
+    kc_redp2p_js_close(idx);
+    if (!ok) fprintf(stderr, "native scripting adapter failure: %s\n", phase);
+    return ok;
+}
+
+/**
+ * Exercise the native adapter with a reliable direct channel.
+ * @return Nonzero on success.
+ */
+static int script_tcp_case(void) {
+    return script_case(KC_REDP2P_TCP);
+}
+
+/**
+ * Exercise the native adapter with an independent datagram channel.
+ * @return Nonzero on success.
+ */
+static int script_udp_case(void) {
+    return script_case(KC_REDP2P_UDP);
+}
+
+#define SCRIPT_SESSIONS 32u
+
+/**
+ * Emit a test host status line without changing the public CLI.
+ * @return void.
+ */
+static void script_reply(int rc) {
+    printf("{\"status\":%d,\"message\":\"%s\"}\n", rc,
+        kc_redp2p_strerror(rc));
+}
+
+/**
+ * Serialize one copied native event for the actual JavaScript test.
+ * @return void.
+ */
+static void script_next(kc_redp2p_js_t *session) {
+    kc_redp2p_js_event_t event;
+    int rc = kc_redp2p_js_next(session, &event);
+    if (rc) {
+        script_reply(rc);
+        return;
+    }
+    printf("{\"status\":0,\"value\":{\"type\":%d,\"client\":%u,"
+        "\"status\":%d,\"data\":[", event.type, (unsigned)event.client,
+        event.status);
+    const unsigned char *data = event.data;
+    for (size_t i = 0; i < event.size; ++i)
+        printf("%s%u", i ? "," : "", (unsigned)data[i]);
+    puts("]}}");
+    kc_redp2p_free(event.data);
+}
+
+/**
+ * Serialize active fixture publication identifiers.
+ * @return void.
+ */
+static void script_list(kc_redp2p_js_t *session) {
+    kc_redp2p_index_entry_t *entries = NULL;
+    size_t count = 0;
+    int rc = kc_redp2p_js_list(session, &entries, &count);
+    if (rc) script_reply(rc);
+    else {
+        fputs("{\"status\":0,\"value\":[", stdout);
+        for (size_t i = 0; i < count; ++i)
+            printf("%s\"%s\"", i ? "," : "", entries[i].id);
+        puts("]}");
+    }
+    kc_redp2p_free(entries);
+}
+
+/**
+ * Decode a bounded hexadecimal test payload into native bytes.
+ * @return Public status.
+ */
+static int script_send(kc_redp2p_js_t *session, unsigned client,
+    const char *hex) {
+    unsigned char data[2048];
+    if (!strcmp(hex, "-")) return kc_redp2p_js_send(session, client, NULL, 0);
+    size_t length = strlen(hex);
+    if (length % 2 || length / 2 > sizeof(data)) return KC_REDP2P_EINVAL;
+    for (size_t i = 0; i < length; i += 2) {
+        char octet[] = {hex[i], hex[i + 1], 0};
+        char *end;
+        unsigned long value = strtoul(octet, &end, 16);
+        if (end != octet + 2 || value > 255) return KC_REDP2P_EINVAL;
+        data[i / 2] = (unsigned char)value;
+    }
+    return kc_redp2p_js_send(session, client, data, length / 2);
+}
+
+/**
+ * Open a test host session and return opaque readiness metadata.
+ * @return void.
+ */
+static void script_host_open(kc_redp2p_js_t **sessions, unsigned *serial,
+    const char *line) {
+    unsigned role, publishing, index_port, protocol, port, limit;
+    char id[64];
+    if (*serial >= SCRIPT_SESSIONS ||
+        sscanf(line, "%*s %u %u %u %63s %u %u %u", &role, &publishing,
+            &index_port, id, &protocol, &port, &limit) != 7 ||
+        index_port > UINT16_MAX || port > UINT16_MAX) {
+        script_reply(KC_REDP2P_EINVAL);
+        return;
+    }
+    kc_redp2p_js_t *session = NULL;
+    int rc = script_open(&session, (int)role, (int)publishing,
+        index_port, id, (int)protocol, port, limit);
+    if (rc) {
+        script_reply(rc);
+        return;
+    }
+    unsigned handle = ++*serial;
+    sessions[handle - 1] = session;
+    uint16_t actual = 0;
+    if (role == KC_REDP2P_JS_INDEX || role == KC_REDP2P_JS_BRIDGE)
+        rc = kc_redp2p_js_port(session, &actual);
+    if (rc) {
+        kc_redp2p_js_close(session);
+        sessions[handle - 1] = NULL;
+        script_reply(rc);
+        return;
+    }
+    printf("{\"status\":0,\"value\":{\"handle\":\"%u\","
+        "\"port\":%u,\"protocol\":%d}}\n", handle, (unsigned)actual,
+        kc_redp2p_js_protocol(session));
+}
+
+/**
+ * Serve test-only scripting requests over the runner's standard streams.
+ * @return Zero when all native sessions have been released.
+ */
+static int script_host(void) {
+    kc_redp2p_js_t *sessions[SCRIPT_SESSIONS] = {0};
+    unsigned serial = 0;
+    char line[8192], command[32], hex[4097];
+    while (fgets(line, sizeof(line), stdin)) {
+        unsigned handle = 0, client = 0;
+        int fields = sscanf(line, "%31s %u %u %4096s",
+            command, &handle, &client, hex);
+        if (fields < 1) script_reply(KC_REDP2P_EINVAL);
+        else if (!strcmp(command, "quit")) break;
+        else if (!strcmp(command, "version"))
+            printf("{\"status\":0,\"value\":\"%s\"}\n", kc_redp2p_version());
+        else if (!strcmp(command, "open")) script_host_open(sessions,
+            &serial, line);
+        else if (handle == 0 || handle > serial || !sessions[handle - 1])
+            script_reply(KC_REDP2P_ECLOSED);
+        else {
+            kc_redp2p_js_t *session = sessions[handle - 1];
+            if (!strcmp(command, "next")) script_next(session);
+            else if (!strcmp(command, "list")) script_list(session);
+            else if (!strcmp(command, "send") && fields == 4)
+                script_reply(script_send(session, client, hex));
+            else if (!strcmp(command, "shutdownWrite") && fields == 3)
+                script_reply(kc_redp2p_js_shutdown_write(session, client));
+            else if (!strcmp(command, "closeClient") && fields == 3)
+                script_reply(kc_redp2p_js_client_close(session, client));
+            else if (!strcmp(command, "stop")) {
+                kc_redp2p_js_stop(session);
+                script_reply(KC_REDP2P_OK);
+            } else if (!strcmp(command, "release")) {
+                kc_redp2p_js_close(session);
+                sessions[handle - 1] = NULL;
+                script_reply(KC_REDP2P_OK);
+            } else script_reply(KC_REDP2P_EINVAL);
+        }
+        fflush(stdout);
+    }
+    int leaked = 0;
+    for (unsigned i = serial; i > 0; --i) {
+        if (sessions[i - 1]) {
+            leaked = 1;
+            kc_redp2p_js_close(sessions[i - 1]);
+        }
+    }
+    return leaked;
+}
+
+/**
+ * Execute all configured contract tests or the JavaScript host fixture.
  * @return Zero when every case passes.
  */
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--javascript-host")) {
+        if (!setup()) return 1;
+        int rc = script_host();
+        return !cleanup() || rc;
+    }
+    if (argc != 1) return 2;
     const struct {
         const char *name;
         int (*run)(void);
@@ -6815,6 +7149,8 @@ int main(void) {
         {"public: bounded callback writes and owned self-close", public_load_case},
         {"CLI: independent TCP processes with native HTTPS", process_tcp_case},
         {"CLI: independent UDP processes with external HTTPS", process_udp_case},
+        {"JavaScript adapter: TCP channel, EOF and opaque identity", script_tcp_case},
+        {"JavaScript adapter: UDP channel and independent close", script_udp_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

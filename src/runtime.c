@@ -1195,7 +1195,10 @@ static int consumer_open(runtime *r) {
     int rc = consumer_start(c);
     while (!rc) {
         rc = redp2p_connection_service(&c->connection);
-        if (!rc) return admit(c);
+        if (!rc) {
+            r->registration.mode = c->connection.local.mode;
+            return admit(c);
+        }
         if (rc != KC_REDP2P_NOT_FOUND) break;
         rc = redp2p_sessions_service(c->sessions, now_ms(), NULL, NULL);
         if (!rc) pause_owner();
@@ -1398,7 +1401,7 @@ void redp2p_client_request_close(kc_redp2p_client_t *client) {
 int redp2p_consumer_protocol(kc_redp2p_consumer_t *consumer) {
     runtime *r = consumer->owner;
     lock(r);
-    int mode = r->clients[0] ? r->clients[0]->connection.local.mode : 0;
+    int mode = r->registration.mode;
     unlock(r);
     return mode;
 }

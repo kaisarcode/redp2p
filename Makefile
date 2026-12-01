@@ -9,6 +9,7 @@ BIN_DIR := bin
 BUILD_DIR := .build
 DIST_DIR := dist
 WINE ?= wine
+JS_NODE ?= node
 WINE_X86_64_CC ?= x86_64-w64-mingw32-gcc
 WINE_BIN_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64" 2>/dev/null)
 WINE_CLI_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64/redp2p.exe" 2>/dev/null)
@@ -68,7 +69,7 @@ DIST_ENTRY = $(strip $(if $(filter windows/%,$(1)),redp2p.exe,\
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
 .PHONY: all test wine test-wine clean dist build-target check-deps deps-build \
-    deps $(SUPPORTED_TARGETS)
+    deps js $(SUPPORTED_TARGETS)
 
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 DIST_TARGETS := $(filter $(SUPPORTED_TARGETS),$(MAKECMDGOALS))
@@ -99,7 +100,8 @@ dist:
 		esac; \
 		for file in "$(BIN_DIR)/$$target/$$entry" \
 			"$(BIN_DIR)/$$target/libredp2p.a" \
-			"$(BIN_DIR)/$$target/$$shared" src/libredp2p.h; do \
+			"$(BIN_DIR)/$$target/$$shared" src/libredp2p.h \
+			src/libredp2p-js.h src/libredp2p.js; do \
 			test -e "$$file" || \
 				{ echo "Missing distribution artifact: $$file; run make $$target first" >&2; exit 1; }; \
 		done; \
@@ -129,7 +131,7 @@ dist:
 		case "$$target" in \
 			windows/*) cp "$(BIN_DIR)/$$target/libredp2p.dll.a" "$$temp/redp2p/" || exit 1 ;; \
 		esac; \
-		cp src/libredp2p.h "$$temp/redp2p/" || exit 1; \
+		cp src/libredp2p.h src/libredp2p-js.h src/libredp2p.js "$$temp/redp2p/" || exit 1; \
 		(cd "$$temp" && zip -0qr "$$name" redp2p) || exit 1; \
 		rm -rf "$$temp/redp2p" || exit 1; \
 		mv -f "$$temp/$$name" "$(DIST_DIR)/$$name" || exit 1; \
@@ -332,7 +334,7 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/registration.h src/index-client.h src/publication.h \
 		src/rendezvous.h src/transport.h src/candidate.h src/session.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h src/rate.h \
-		src/entropy.h src/stream.h \
+		src/entropy.h src/stream.h src/libredp2p-js.h \
 		$(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
@@ -340,7 +342,9 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 
 test: $(BUILD_DIR)/test/redp2p-test
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
-		$(MAKE) -s --no-print-directory test-wine; \
+		$(MAKE) -s --no-print-directory test-wine JS_TEST=$(if $(filter js,$(MAKECMDGOALS)),1,0); \
+	elif [ -n "$(filter js,$(MAKECMDGOALS))" ]; then \
+		"$(JS_NODE)" src/testjs.mjs "$(CURDIR)/$(BUILD_DIR)/test/redp2p-test"; \
 	else \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
 			"$(BUILD_DIR)/test/redp2p-test"; \
@@ -349,6 +353,12 @@ test: $(BUILD_DIR)/test/redp2p-test
 wine:
 	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
 		echo "Use 'make test wine' to run tests through Wine." >&2; exit 1; \
+	fi
+	@:
+
+js:
+	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
+		echo "Use 'make test js' or 'make test wine js'." >&2; exit 1; \
 	fi
 	@:
 
@@ -376,8 +386,11 @@ test-wine:
 		$(WINE_ENTROPY_FLAGS) -o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
-	WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all \
-		REDP2P_CLI='$(WINE_CLI_PATH)' "$(WINE)" "$$out"
+	export WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all; \
+	export REDP2P_CLI='$(WINE_CLI_PATH)'; \
+	if [ "$(JS_TEST)" = 1 ]; then \
+		"$(JS_NODE)" src/testjs.mjs "$(WINE)" "$$out"; \
+	else "$(WINE)" "$$out"; fi
 
 clean:
 	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"
