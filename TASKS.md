@@ -242,6 +242,20 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Stage 6 graceful stream drain correction
+
+Local validation at `df68aaa0` passed KCS and all 21 configured build
+targets. The native runner passed 62 of 63 cases; the public concurrent
+TCP and directional EOF case failed. Wine was not reached. Inspection of
+librstrm 1.0.1 shows that shutdown completion confirms the local FIN only;
+remote FIN acknowledgment and KCP output may still be pending when the
+runtime observes it. Both EOF directions now keep servicing the authenticated
+stream for a bounded final drain interval before releasing it. This gives
+queued acknowledgments and retransmissions an opportunity to complete.
+The public test reports the failing contract phase without changing its
+assertions. Repeat the full validation matrix; the cause is inferred from
+source review and is not yet confirmed by a successful rerun.
+
 ### Stage 6 KCS correction
 
 Local validation at `225953c7` stopped at KCS with two missing function

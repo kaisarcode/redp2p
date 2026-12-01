@@ -33,9 +33,11 @@ composition and direct library tests. UDP datagram semantics are complete;
 the 59-case suite was user-confirmed at `ba524a35`. A public runtime
 and bridge implementation is now present. Stage 6 implementation and
 coverage are complete with 63 named tests; local build and validation are
-pending. The first local run stopped at three KCS diagnostics; the
-DocBlocks and address formatting have been corrected. Build and tests
-have not yet run. Continue with Stage 7 only after local validation.
+pending. At `df68aaa0`, KCS and all 21 build targets passed; 62 of 63
+native tests passed. The public TCP directional EOF test failed and Wine
+was not reached. Added a bounded final stream drain after both EOFs and
+local shutdown acknowledgment, with phase diagnostics in the test.
+Repeat local validation before Stage 7.
 
 ## Repository and scope
 

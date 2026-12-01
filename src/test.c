@@ -5649,6 +5649,7 @@ static int public_channels_check(int mode) {
     public_consumer_result a = {0}, b = {0}, z = {0};
     char address[64];
     int ok = 0;
+    const char *phase = "index open";
     if (public_index(&idx, address, &tls)) goto done;
     p.index = c.index = address;
     p.id = c.id = "Public";
@@ -5667,10 +5668,12 @@ static int public_channels_check(int mode) {
     c.disconnect = public_consumer_disconnect;
     c.error = public_con_error;
     c.userdata = &a;
+    phase = "publisher and first consumer open";
     if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
         kc_redp2p_publisher_open(&replacement, &p) != KC_REDP2P_EEXIST ||
         replacement || !use_store("consumer") ||
         kc_redp2p_consumer_open(&one, &c)) goto done;
+    phase = "concurrent transfer and send bounds";
     c.userdata = &b;
     if (kc_redp2p_consumer_open(&two, &c) ||
         !public_count(&publisher.connected, 2) ||
@@ -5679,31 +5682,41 @@ static int public_channels_check(int mode) {
         kc_redp2p_consumer_send(one, "x", 33) != KC_REDP2P_ETOOBIG ||
         !public_bytes(&a, "one") || !public_bytes(&b, "two")) goto done;
     if (mode == KC_REDP2P_TCP) {
+        phase = "local write shutdown";
         if (kc_redp2p_consumer_shutdown_write(one) ||
-            kc_redp2p_consumer_send(one, "x", 1) != KC_REDP2P_ECLOSED ||
-            !public_count(&a.eof, 1) ||
-            !public_count(&a.disconnected, 1)) goto done;
+            kc_redp2p_consumer_send(one, "x", 1) != KC_REDP2P_ECLOSED)
+            goto done;
+        phase = "remote EOF";
+        if (!public_count(&a.eof, 1)) goto done;
+        phase = "consumer graceful disconnect";
+        if (!public_count(&a.disconnected, 1)) goto done;
     } else {
+        phase = "UDP callback close";
         if (kc_redp2p_consumer_shutdown_write(one) != KC_REDP2P_EINVAL ||
             kc_redp2p_consumer_send(one, "close", 5) ||
             !public_count(&a.disconnected, 1)) goto done;
     }
+    phase = "publisher client disconnect";
     if (!public_count(&publisher.disconnected, 1) ||
         kc_redp2p_consumer_send(one, "x", 1) != KC_REDP2P_ECLOSED)
         goto done;
     kc_redp2p_consumer_close(one);
     one = NULL;
+    phase = "surviving consumer transfer";
     if (kc_redp2p_consumer_send(two, "more", 4) ||
         !public_bytes(&b, "twomore")) goto done;
+    phase = "reconnection";
     c.userdata = &z;
     if (kc_redp2p_consumer_open(&three, &c) ||
         !public_count(&publisher.connected, 3) ||
         kc_redp2p_consumer_send(three, "new", 3) ||
         !public_bytes(&z, "new")) goto done;
+    phase = "publisher-wide shutdown";
     kc_redp2p_publisher_close(pub);
     pub = NULL;
     if (!public_count(&b.disconnected, 1) ||
         !public_count(&z.disconnected, 1)) goto done;
+    phase = "publication and callback cleanup";
     kc_redp2p_index_entry_t *entries = NULL;
     size_t count = 0;
     int rc = kc_redp2p_index_list(idx, &entries, &count);
@@ -5712,6 +5725,7 @@ static int public_channels_check(int mode) {
         !atomic_load(&a.failed) && !atomic_load(&b.failed) &&
         !atomic_load(&z.failed);
 done:
+    if (!ok) fprintf(stderr, "public channel failure: %s\n", phase);
     kc_redp2p_consumer_close(three);
     kc_redp2p_consumer_close(two);
     kc_redp2p_consumer_close(one);

@@ -29,6 +29,7 @@
 #define CONNECT_DEFAULT 30000u
 #define IDLE_DEFAULT 60000u
 #define CLIENT_DEFAULT 8u
+#define SHUTDOWN_DRAIN_MS 1000u
 
 typedef struct runtime runtime;
 
@@ -72,6 +73,7 @@ struct kc_redp2p_client {
     queue incoming;
     size_t rejected;
     uint64_t activity;
+    uint64_t drain_until;
     int started;
     int admitted;
     int write_closed;
@@ -826,8 +828,12 @@ static int channel_service(kc_redp2p_client_t *c) {
         redp2p_stream_shutdown_complete(c->stream)) {
         lock(r);
         if (!r->bridging || (c->local_ended && !c->incoming.head)) {
-            c->graceful = 1;
-            c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+            uint64_t now = now_ms();
+            if (!c->drain_until) c->drain_until = now + SHUTDOWN_DRAIN_MS;
+            else if (now >= c->drain_until) {
+                c->graceful = 1;
+                c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+            }
         }
         unlock(r);
     }

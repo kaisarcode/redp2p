@@ -1074,3 +1074,10 @@ UDP close records are best effort on the unreliable transport. The owner
 joins its workers and releases network state while retaining owned public
 handles until their explicit close. The bridge API supports concurrent
 independent local peers and owns every endpoint it opens.
+
+After both stream directions finish and librstrm confirms the local FIN,
+the runtime retains the route and services the stream for a bounded final
+drain interval. Local shutdown completion alone does not establish that
+the peer has received its own FIN acknowledgment. This interval allows
+pending acknowledgment output and retransmission before releasing the
+channel; it does not make indefinite network loss recoverable.
