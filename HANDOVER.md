@@ -24,17 +24,18 @@ exposure satisfies the application-independent trust contract. Stage 5
 security and isolation coverage is complete using the validated suite.
 Application-owned admission before sensitive data transmission is verified.
 Stage 5 is complete. Stage 6 reliable stream composition is implemented;
-local validation of 59 cases is pending. Continue with libnetl lifecycle
-and backpressure integration.
+the user validated the 59-case stream checkpoint. Directional libnetl
+composition is exercised through the real TCP integration case. Local
+validation of the updated suite is pending. Continue with UDP semantics.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [8e26dd39](https://gitlab.com/kaisarcode/redp2p/-/commit/8e26dd39a33f2ef09be066bc8272e2918560c7a3).
-- Current source: `slave`, private TCP reliable stream composition.
-    User confirmed local validation at `8e26dd39` (58-case suite).
+- Validated source checkpoint: [2c0c8683](https://gitlab.com/kaisarcode/redp2p/-/commit/2c0c8683e45bc7e52ea8de10a45e1d7ae1a6c002).
+- Current source: `slave`, directional libnetl TCP composition test.
+    User confirmed local validation at `2c0c8683` (59-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 6 in TASKS.md, one task per increment. Check each
     completed task immediately and record local validation separately.
@@ -179,7 +180,7 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | Reliable stream composition complete; local validation pending. |
+| 6. Transport and public runtimes | Reliable stream and local TCP lifecycle composition complete; validation pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
 
@@ -346,7 +347,7 @@ Windows import library and iOS bundle are included where applicable.
 
 TASKS.md retains historical validation evidence. The current test suite
 declares 59 named cases in Linux and Wine (57 without entropy wrappers).
-Local validation of the stream increment is pending.
+Local validation of the updated TCP composition case is pending.
 The user confirmed local validation of 58 cases at `8e26dd39` by
 requesting continuation. Separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.

@@ -184,7 +184,7 @@ Treat the user's instruction to continue as confirmation of validation.
 ## 6. Transport and public runtimes
 
 - [x] Compose librstrm per TCP connection using its public callbacks and API.
-- [ ] Handle backpressure, ordered byte delivery, EOF and directional shutdown
+- [x] Handle backpressure, ordered byte delivery, EOF and directional shutdown
     through libnetl's public options, callbacks and peer operations.
 - [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
 - [ ] Implement bounded send/receive resources and transport error propagation.
@@ -234,6 +234,22 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Local TCP lifecycle composition
+
+The transport contract separates authenticated reliable streams from local
+TCP sockets, which belong to the CLI or embedding application. No
+consumer-owned TCP adapter is introduced. The existing TCP integration
+case now composes a real directional libnetl listener and outbound peer
+with the two authenticated reliable streams, using only public APIs.
+A bounded queue rejects a second send without discarding the first; the
+drain callback retries the retained bytes. Actual TCP EOF is propagated
+to stream shutdown, and the reverse stream response reaches the local
+TCP peer before its write shutdown. The test checks byte order, queue
+accounting, post-shutdown rejection, EOF, shutdown completion and final
+peer reasons. Callback peer lifetime is protected until disconnect.
+The 59-case suite awaits local validation. CLI ownership and multi-peer
+endpoint wiring remain the explicit Stage 7 implementation task.
+
 ### Reliable stream composition
 
 Added the private stream component using the pinned librstrm 1.0.1 public
@@ -248,7 +264,8 @@ joins the worker before releasing the queue and borrowed connection.
 The TCP controller integration case exercises ordered bytes and reverse
 traffic after directional EOF over actual private-STUN-established sockets.
 Public handles, configurable queue limits and libnetl TCP integration
-remain subsequent tasks. The 59-case suite awaits local validation.
+remain subsequent tasks. The user confirmed local validation of the
+59-case suite at `2c0c8683` by requesting continuation.
 
 ### Application-owned admission
 

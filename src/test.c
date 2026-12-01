@@ -3133,11 +3133,154 @@ static uint64_t connection_now(void) {
 #endif
 }
 
+#define TCP_CHUNK 320u
+
+typedef struct {
+    atomic_flag guard;
+    atomic_int failed;
+    atomic_int eof;
+    atomic_int reason;
+    atomic_int drained;
+    kc_netl_peer_t *peer;
+    int client;
+    size_t size;
+    uint8_t bytes[2 * TCP_CHUNK];
+} tcp_side;
+
+/**
+ * Keep a TCP peer valid until its final callback clears the pointer.
+ * @return void.
+ */
+static void tcp_lock(tcp_side *side) {
+    while (atomic_flag_test_and_set(&side->guard)) {}
+}
+
+/**
+ * Release the peer reference guard.
+ * @return void.
+ */
+static void tcp_unlock(tcp_side *side) {
+    atomic_flag_clear(&side->guard);
+}
+
+/**
+ * Queue the first chunk and arm backpressure on the worker.
+ * @return void.
+ */
+static void tcp_connected(kc_netl_peer_t *peer, void *context) {
+    tcp_side *side = context;
+    tcp_lock(side);
+    side->peer = peer;
+    tcp_unlock(side);
+    if (kc_netl_peer_set_deadline(peer, 5000)) {
+        atomic_store(&side->failed, 1);
+        return;
+    }
+    if (!side->client) return;
+    uint8_t chunk[TCP_CHUNK];
+    memset(chunk, 'a', sizeof(chunk));
+    if (kc_netl_peer_send(peer, chunk, sizeof(chunk)) ||
+        kc_netl_peer_queued(peer) != sizeof(chunk) ||
+        kc_netl_peer_send(peer, chunk, sizeof(chunk)) != KC_NETL_EBUSY ||
+        kc_netl_peer_queued(peer) != sizeof(chunk))
+        atomic_store(&side->failed, 1);
+}
+
+/**
+ * Retry the unsent chunk only after libnetl reports capacity.
+ * @return void.
+ */
+static void tcp_drained(kc_netl_peer_t *peer, void *context) {
+    tcp_side *side = context;
+    uint8_t chunk[TCP_CHUNK];
+    memset(chunk, 'b', sizeof(chunk));
+    if (!side->client || atomic_fetch_add(&side->drained, 1) ||
+        kc_netl_peer_send(peer, chunk, sizeof(chunk)) ||
+        kc_netl_peer_shutdown_write(peer) ||
+        kc_netl_peer_send(peer, chunk, 1) != KC_NETL_ECLOSED)
+        atomic_store(&side->failed, 1);
+}
+
+/**
+ * Collect bounded ordered bytes before publishing the EOF notification.
+ * @return void.
+ */
+static void tcp_received(kc_netl_peer_t *peer, const void *data,
+    size_t size, void *context) {
+    tcp_side *side = context;
+    if (kc_netl_peer_protocol(peer) != KC_NETL_TCP ||
+        atomic_load(&side->eof) || size > sizeof(side->bytes) - side->size) {
+        atomic_store(&side->failed, 1);
+        return;
+    }
+    memcpy(side->bytes + side->size, data, size);
+    side->size += size;
+}
+
+/**
+ * Publish EOF without closing the reverse direction.
+ * @return void.
+ */
+static void tcp_eof(kc_netl_peer_t *peer, void *context) {
+    tcp_side *side = context;
+    if (kc_netl_peer_protocol(peer) != KC_NETL_TCP ||
+        atomic_fetch_add(&side->eof, 1))
+        atomic_store(&side->failed, 1);
+}
+
+/**
+ * Clear the borrowed peer before its final callback returns.
+ * @return void.
+ */
+static void tcp_disconnected(kc_netl_peer_t *peer, int reason, void *context) {
+    tcp_side *side = context;
+    tcp_lock(side);
+    if (side->peer == peer) side->peer = NULL;
+    else atomic_store(&side->failed, 1);
+    tcp_unlock(side);
+    atomic_store(&side->reason, reason);
+}
+
+/**
+ * Publish asynchronous interface failure to the test owner.
+ * @return void.
+ */
+static void tcp_failed(int status, void *context) {
+    tcp_side *side = context;
+    atomic_store(&side->failed, status ? status : 1);
+}
+
+/**
+ * Return stream bytes to the local TCP peer and propagate directional EOF.
+ * @return Status.
+ */
+static int tcp_reply(tcp_side *side, const void *data, size_t size) {
+    tcp_lock(side);
+    int rc = side->peer ? kc_netl_peer_send(side->peer, data, size) :
+        KC_NETL_ECLOSED;
+    if (!rc) rc = kc_netl_peer_shutdown_write(side->peer);
+    if (!rc && kc_netl_peer_send(side->peer, data, size) != KC_NETL_ECLOSED)
+        rc = KC_NETL_EINVAL;
+    tcp_unlock(side);
+    return rc;
+}
+
+/**
+ * Verify the two chunks survived backpressure in their original order.
+ * @return Nonzero on success.
+ */
+static int tcp_ordered(const uint8_t *bytes, size_t size) {
+    if (size != 2 * TCP_CHUNK) return 0;
+    for (size_t i = 0; i < size; ++i)
+        if (bytes[i] != (i < TCP_CHUNK ? 'a' : 'b')) return 0;
+    return 1;
+}
+
 typedef struct {
     redp2p_stream *stream;
     const char *id;
     size_t size;
-    uint8_t bytes[32];
+    uint8_t bytes[2 * TCP_CHUNK];
     int failure;
     int eof;
 } stream_result;
@@ -3177,43 +3320,85 @@ static void stream_receive(unsigned event, const void *data, size_t size,
  */
 static int stream_check(redp2p_connection *p, redp2p_connection *c) {
     stream_result a = {0}, b = {0};
+    tcp_side server = {.guard = ATOMIC_FLAG_INIT};
+    tcp_side client = {.guard = ATOMIC_FLAG_INIT, .client = 1};
+    kc_netl_t *listener = NULL, *local = NULL;
+    kc_netl_endpoint_t endpoint = {0};
+    kc_netl_options_t options = {0};
     a.id = p->id;
     b.id = c->id;
-    int ok = 0, replied = 0;
+    int ok = 0, forwarded = 0, replied = 0, returned = 0;
+    options.host = "127.0.0.1";
+    options.protocol = KC_NETL_TCP;
+    options.tcp_mode = KC_NETL_TCP_LISTEN;
+    options.directional = 1;
+    options.max_active_connections = 1;
+    options.max_queued_bytes = 600;
+    options.max_total_queued_bytes = 600;
+    options.connect_timeout_ms = 2000;
+    options.connect = tcp_connected;
+    options.remote_eof = tcp_eof;
+    options.drain = tcp_drained;
+    options.disconnect_ex = tcp_disconnected;
     if (redp2p_stream_open(&a.stream, p) ||
         redp2p_stream_open(&b.stream, c) ||
-        redp2p_stream_send(b.stream, "one", 3) ||
-        redp2p_stream_send(b.stream, "two", 3) ||
-        redp2p_stream_shutdown(b.stream) ||
-        redp2p_stream_send(b.stream, "x", 1) != KC_REDP2P_ECLOSED)
+        kc_netl_open(&listener, &options, tcp_received, NULL,
+            tcp_failed, &server) ||
+        kc_netl_local(listener, &endpoint) || !endpoint.port)
         goto done;
+    options.tcp_mode = KC_NETL_TCP_CONNECT;
+    options.port = endpoint.port;
+    if (kc_netl_open(&local, &options, tcp_received, NULL,
+        tcp_failed, &client)) goto done;
     for (unsigned i = 0; i < 400; ++i) {
         uint64_t now = connection_now();
-        if (redp2p_sessions_service(p->sessions, now, stream_input, &a) ||
+        if (atomic_load(&server.failed) || atomic_load(&client.failed) ||
+            redp2p_sessions_service(p->sessions, now, stream_input, &a) ||
             redp2p_sessions_service(c->sessions, now, stream_input, &b) ||
             redp2p_stream_service(a.stream, stream_receive, &a) ||
             redp2p_stream_service(b.stream, stream_receive, &b) ||
             a.failure || b.failure) goto done;
+        if (!forwarded && atomic_load(&server.eof)) {
+            if (atomic_load(&server.eof) != 1 ||
+                atomic_load(&client.drained) != 1 ||
+                !tcp_ordered(server.bytes, server.size) ||
+                redp2p_stream_send(b.stream, server.bytes, TCP_CHUNK) ||
+                redp2p_stream_send(b.stream, server.bytes + TCP_CHUNK,
+                    TCP_CHUNK) || redp2p_stream_shutdown(b.stream) ||
+                redp2p_stream_send(b.stream, "x", 1) != KC_REDP2P_ECLOSED)
+                goto done;
+            forwarded = 1;
+        }
         if (a.eof && !replied) {
-            if (a.eof != 1 || a.size != 6 ||
-                memcmp(a.bytes, "onetwo", 6) ||
+            if (!forwarded || a.eof != 1 || !tcp_ordered(a.bytes, a.size) ||
                 redp2p_stream_send(a.stream, "reply", 5) ||
                 redp2p_stream_shutdown(a.stream)) goto done;
             replied = 1;
         }
-        if (replied && b.eof &&
+        if (b.eof && !returned) {
+            if (!replied || b.eof != 1 || b.size != 5 ||
+                memcmp(b.bytes, "reply", 5) ||
+                tcp_reply(&server, b.bytes, b.size)) goto done;
+            returned = 1;
+        }
+        if (returned && atomic_load(&client.eof) &&
+            atomic_load(&server.reason) && atomic_load(&client.reason) &&
             redp2p_stream_shutdown_complete(a.stream) &&
             redp2p_stream_shutdown_complete(b.stream)) {
-            ok = b.eof == 1 && b.size == 5 &&
-                !memcmp(b.bytes, "reply", 5);
+            ok = atomic_load(&client.eof) == 1 && client.size == 5 &&
+                !memcmp(client.bytes, "reply", 5) &&
+                atomic_load(&server.reason) == KC_NETL_REASON_REMOTE_CLOSE &&
+                atomic_load(&client.reason) == KC_NETL_REASON_REMOTE_CLOSE;
             break;
         }
         pause_ms(10);
     }
 done:
+    kc_netl_close(local);
+    kc_netl_close(listener);
     redp2p_stream_close(a.stream);
     redp2p_stream_close(b.stream);
-    return ok;
+    return ok && !atomic_load(&server.failed) && !atomic_load(&client.failed);
 }
 
 /**

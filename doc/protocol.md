@@ -1015,3 +1015,17 @@ terminal rather than silently losing ordered bytes. Worker errors are
 latched for the owner. Shutdown preserves the reverse direction and uses
 the library's shutdown-complete query. Close the stream before releasing
 its borrowed connection. UDP connections do not instantiate a stream.
+
+### Local TCP lifecycle
+
+Local TCP endpoints belong to the application or CLI, not to a REDP2P
+consumer handle. Configure libnetl directional mode and bounded queues.
+On EBUSY retain the unsent bytes and retry on drain; never resend bytes
+already accepted. Forward ordered receive data into the matching stream
+and propagate local remote-EOF to stream shutdown. Forward stream EOF to
+kc_netl_peer_shutdown_write only after preceding bytes have been queued.
+Keep the reverse direction open until its independent EOF. Use peer queue
+accounting, deadlines, disconnect_ex and abort for bounded lifecycle and
+failure handling. Do not retain a peer beyond its final disconnect callback.
+The TCP integration fixture exercises this composition with real sockets;
+production CLI endpoint ownership and multiplexing are Stage 7 tasks.
