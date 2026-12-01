@@ -17,7 +17,8 @@ Traffic/replay limits and Binding evidence production remain pending.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
 - Current source: `slave`, index-owned private STUN listener. KCS and all
     21 build targets passed at `42c65f3e`; native tests: 27 passed and 21
-    failed. Wine was not reached. New listener validation remains pending.
+    failed. Wine was not reached. KCS rejected the lifecycle test format
+    at `a3498af5`; corrected it. New listener validation remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

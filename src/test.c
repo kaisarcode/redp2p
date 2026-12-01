@@ -3320,7 +3320,8 @@ static int index_stun_lifecycle_case(void) {
         kc_redp2p_index_port(idx, &port) || !port ||
         redp2p_direct_open(&bound, "127.0.0.1", port, NULL, 0) !=
             KC_REDP2P_ENET || bound) goto done;
-    snprintf(authority, sizeof(authority), "127.0.0.1:%u", (unsigned)port);
+    snprintf(authority, sizeof(authority), "%s:%u", "127.0.0.1",
+        (unsigned)port);
     if (redp2p_direct_open(&probe, "127.0.0.1", 0, authority, 100))
         goto done;
     for (unsigned i = 0; i < 200; ++i) {

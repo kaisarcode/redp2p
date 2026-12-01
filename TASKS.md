@@ -245,7 +245,9 @@ issued. Endpoint advertisement remains open in the next task, together
 with credential issuance; traffic/replay limits and mapping evidence
 also remain pending. Added lifecycle, bind conflict and anonymous silence
 coverage. The suite declares 49 cases on Linux/Wine (48 elsewhere).
-Local validation remains pending.
+At `a3498af5`, KCS rejected the numeric literal in the snprintf format
+of the lifecycle test. Use the existing host and port format convention.
+All-target build and test execution remain pending.
 
 ### Private STUN eligibility checkpoint
 
