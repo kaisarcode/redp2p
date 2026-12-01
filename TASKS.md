@@ -572,5 +572,24 @@ tag resolves to `1c5b8d8fdd43d46ab4fc306825f9952160e50361`.
 Updated the manifest pin and migrated index confirmation to the existing
 UID-scoped API. The cross-grant regression attempts both swapped
 confirmations and then completes and activates both original grants.
-The suite declares 34 cases. Local validation remains pending; peer
-enrollment has not started and no stage 5 task is checked yet.
+The suite declares 34 cases. The user confirmed the validation checkpoint
+at `59579b1` and requested continuing. No separate output was supplied.
+The scoped index confirmation regression is validated. Peer enrollment
+has not started; no stage 5 task is checked yet.
+
+### Peer enrollment ownership review
+
+The pinned Pact join operation returns KC_PACT_OK and the same remote UID
+for both a newly created relationship and a reused relationship. It can
+therefore return an existing credential to a second pending connection.
+A caller cannot distinguish ownership on success using public APIs.
+Revoking an abandoned second enrollment could remove the first session's
+credential, including a relationship owned by another process sharing the
+store. A per-runtime UID table cannot guarantee store-wide ownership.
+
+Require fresh-only join semantics under the existing Pact store lock:
+an occupied relationship must return KC_PACT_CONFLICT without modifying
+state or allocating outputs. A transport retry must retain and resend the
+original confirmation, not create or join a second relationship. Preserve
+the existing public function set and keep the library change independent.
+Peer enrollment is blocked until the ownership contract is resolved.

@@ -3,15 +3,16 @@
 Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
 The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
-have been implemented and validated by the user. The libpact 2.0.0 release resolves the confirmation-binding dependency
-blocker. The index migration and regression test await local validation.
+have been implemented and validated by the user. The libpact 2.0.0
+migration and scoped index confirmation regression are validated.
+Peer enrollment preflight identified a separate join ownership issue.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Source checkpoint: [19eeb8b](https://gitlab.com/kaisarcode/redp2p/-/commit/19eeb8be85247b5ef3fb55aa189a185f58214365).
+- Source checkpoint: [59579b1](https://gitlab.com/kaisarcode/redp2p/-/commit/59579b12a0d334d341960a1b0bd8a62c6e315feb).
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -140,7 +141,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Scoped dependency and index migration implemented; peer enrollment pending. |
+| 5. Secure channels | Index migration validated; peer enrollment ownership blocked. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -201,8 +202,14 @@ The user published libpact v2.0.0 at
 that release. Index confirmation calls `kc_pact_confirm(trust, uid,
 confirmation)` with the selected grant UID. A cross-grant regression
 case verifies both invitations remain usable after mismatched attempts.
-Validate this migration before continuing stage 5 with implicit peer
-enrollment, connection binding, invitation expiry and cleanup.
+The user confirmed validation at `59579b1`. Peer enrollment must first
+resolve join ownership: libpact v2.0.0 returns the same success status for
+fresh and reused relationships. A new pending connection must not acquire
+ownership of an existing credential and revoke it during cleanup. Require
+fresh-only join under the store lock, with conflict on occupied UIDs and
+transport retries retaining the original confirmation. Do not add public
+operations. Complete the independent dependency validation and release
+before implementing peer enrollment, connection binding and cleanup.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
 publication updates and scoped candidate exchange. Local candidate
@@ -296,8 +303,9 @@ declares 34 named cases.
 - `19eeb8b`: after the KCS fix, the user confirmed the requested validation
     checkpoint for the 33-case suite. No separate successful command output
     was supplied. Stage 4 private connectivity acceptance is complete.
-- libpact 2.0.0: user published the release and requested continuation;
-    exact tag verified. REDP2P migration: 34 cases, pending local validation.
+- libpact 2.0.0: user published the release; exact tag verified.
+    The user confirmed REDP2P validation at `59579b1` for 34 declared cases.
+    No separate command output was supplied.
 
 Run after synchronizing each new source increment:
 
@@ -316,8 +324,9 @@ Review items that remain open:
 - Exercise response loss and exact replay through the production client;
     initial invitation loss, destructive poll retries and cache expiry need
     explicit lifecycle tests.
-- Index confirmation now supplies its expected remote UID before mutation.
-    The new cross-grant isolation regression is pending local validation.
+- Index confirmation supplies its expected remote UID before mutation.
+    The cross-grant isolation regression is user-validated. Fresh-only
+    peer join ownership remains a separate dependency blocker.
 - Reconcile documentation that describes all unprotected HTTP controls as
     rejected: the current index permits sealed controls over HTTP after
     protected enrollment. Production clients must continue to use HTTPS.
