@@ -10,7 +10,7 @@ the tested revision. Keep failed acceptance checks open. Update
 - [x] Add the deterministic delayed HTTPS signaling regression for two
     established channels, including bidirectional TCP and separate UDP
     coverage.
-- [ ] Confirm the baseline reaches the held response and fails the channel
+- [x] Confirm the baseline reaches the held response and fails the channel
     assertion in native and Wine runs.
 - [ ] Isolate blocking index signaling from established channel I/O with
     bounded workers and queues, serialized grant requests, single ownership
@@ -56,7 +56,14 @@ the tested revision. Keep failed acceptance checks open. Update
 ## Validation record
 
 The held-poll TCP and UDP regression cases are implemented in src/test.c.
-Baseline execution and KCS validation are pending. The earlier review passed
-KCS and checked ZIP integrity, but loopback restrictions and Wine startup
-prevented integration validation. Those results apply to the review baseline
-identified in PLAN.md.
+Local validation of `c4a0caad77ffe89feaca305a91abe0c3dae9bca5`:
+
+- KCS passed and all 21 build targets completed.
+- Native and Wine each ran 71 tests with 69 passes and two expected failures.
+- Both held-poll cases failed at the channel exchange phase with state=2
+    and bytes=3/3, confirming that established channel traffic stalls while
+    the HTTPS response remains held.
+
+The earlier review passed KCS and checked ZIP integrity. Its integration
+checks were blocked by loopback restrictions and Wine startup. Final
+remediation acceptance remains pending.
