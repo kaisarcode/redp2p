@@ -12,18 +12,19 @@ Positive index and runtime test fixtures are migrated to the private
 STUN path. The user confirmed the 56-case local validation checkpoint.
 Stages 1-3 are complete. Authenticated mapping poll, keepalive, renewal
 and refresh are implemented. Private mapping refresh and timeout coverage
-is complete; local validation of 57 cases is pending. Continue with host
-and authenticated server-reflexive candidate collection in Stage 4.
+is complete and the 57-case suite is user-validated. Host and authenticated
+server-reflexive candidate collection and activation evidence are complete.
+Continue with scoped candidate exchange and provisional source observations.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [7aee36f4](https://gitlab.com/kaisarcode/redp2p/-/commit/7aee36f497a9d5b5ce594d12655138df28477d6a).
+- Validated source checkpoint: [6d2a1635](https://gitlab.com/kaisarcode/redp2p/-/commit/6d2a163550a9a0fdae8caf4b9fafd65491a6776c).
 - Current source: `slave`, authenticated mapping refresh and timeout tests.
-    User confirmed local native and Wine validation at `7aee36f4`
-    (56-case suite). Publisher and consumer validation tasks are closed.
+    User confirmed local validation at `6d2a1635` (57-case suite).
+    Publisher and consumer validation tasks are closed.
     Continue with Stage 4 in TASKS.md, one task per increment. Check each
     completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
@@ -165,7 +166,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
-| 4. Direct connectivity | Mapping operations and focused tests complete. |
+| 4. Direct connectivity | Mapping operations, focused tests and candidate collection complete. |
 | 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
@@ -334,8 +335,8 @@ Windows import library and iOS bundle are included where applicable.
 
 TASKS.md retains historical validation evidence. The current test suite
 declares 57 named cases in Linux and Wine (55 without entropy wrappers).
-Local validation of this increment is pending. The user confirmed the
-56-case suite at `7aee36f4`; separate command output was not supplied.
+The user confirmed local validation at `6d2a1635` by requesting
+continuation. Separate command output was not supplied.
 Positive rendezvous cases use private STUN activation.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build

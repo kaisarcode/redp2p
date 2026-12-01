@@ -151,7 +151,7 @@ Treat the user's instruction to continue as confirmation of validation.
     the same socket with grant-scoped credential replacement.
 - [x] Test strict binding, multidestination sends, source-port preservation,
     authenticated private index mapping, refresh and mapping timeout.
-- [ ] Collect and validate eligible host and authenticated server-reflexive
+- [x] Collect and validate eligible host and authenticated server-reflexive
     candidates; require mapping evidence for initial activation.
 - [ ] Exchange bounded candidate sets only after activation and maintain
     observed UDP sources as provisional path evidence in private session state.
@@ -234,6 +234,20 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Authenticated candidate collection
+
+Reviewed the existing candidate collection and activation contracts at
+`6d2a1635`. Host candidates use the actual bound port and eligible addresses
+of the socket family. Collection bounds and deduplicates destinations,
+reserves room for the verified reflexive candidate and retains reflexive
+provenance when it matches a host candidate. Production activation first
+obtains the scoped credential, completes authenticated Binding on the
+bound socket and requires exactly one valid reflexive candidate. The index
+checks the credential generation, live Binding evidence and exact reflexive
+endpoint before activation. The validated candidate collection, inactive
+registration, private STUN security and role fixtures cover these contracts.
+The implementation task is complete without source or dependency changes.
+
 ### Private mapping refresh and timeout
 
 Added a real private index test that opens an activated publication, refreshes
@@ -242,7 +256,8 @@ grant credential and verifies the old client times out on the same socket.
 The case checks mapping withdrawal and peer datagram delivery with the
 original source port after timeout. Existing strict bind, multidestination,
 source-port and borrowed mapping tests remain intact. Coverage is complete;
-the 57-case suite (55 without entropy wrappers) awaits local validation.
+the 57-case suite (55 without entropy wrappers) was validated by the user
+at `6d2a1635`, as confirmed by the request to continue.
 
 ### Authenticated mapping operations
 
