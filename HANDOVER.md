@@ -10,7 +10,8 @@
 - Manifest version: `0.1.0`.
 - State: signaling isolation implemented, full 71-case suite restored,
     consumer options contract and manifest corrected. Recovery and
-    shutdown coverage is implemented. Local validation remains pending.
+    shutdown coverage is implemented. The user confirmed the full local
+    validation matrix passed. Real-network deployment remains pending.
 
 Confirm the current branch head before changing files. The current
 tracking documents are [PLAN.md](PLAN.md) and [TASKS.md](TASKS.md).
@@ -39,14 +40,16 @@ operation. There is no unbounded job queue or late independent completion.
 Initial direct consumer open remains synchronous. Runtime teardown stops
 progress and joins active work before releasing owned state.
 
-## Pending work and validation
+## Validation
 
 Local validation at the baseline regression revision passed KCS and all
 21 build targets. Native and Wine each ran 71 cases: 69 passed and both
 new held-poll cases failed as expected, with state=2 and bytes=3/3.
 
-The new revision must pass both held-poll cases without weakening the
-original assertions. Both cases also close one channel while a poll is
+The full remediation matrix at
+`5e2618af21306939c846ff6878d720b4ee1a2efc` passed as confirmed by the user.
+Both native and Wine suites contain 71 cases, including the held-poll
+regressions. Both cases also close one channel while a poll is
 held, interrupt the HTTPS listener, restart the index, recover the
 publication, open another channel and close the publisher during signaling.
 The tests check survivor traffic, admission, final callbacks and the empty
@@ -54,16 +57,26 @@ index after retirement. Existing bridge and grant cleanup cases remain
 part of the full suite.
 
 The consumer password field is reserved and ignored at its existing ABI
-offset. The manifest repository URL is canonical, with all other entries
-unchanged.
+offset. Its struct declaration is identical to the reviewed source
+revision. Publisher password acceptance and rejection and password-free
+consumer enrollment are covered by the passing index client cases.
+The manifest repository URL is canonical, with all other entries unchanged.
 
-Run the full remediation matrix:
+The user confirmed successful completion of the full remediation matrix:
 
 ```sh
 kcs . && make all && make test && make test wine && \
     make test js && make test wine js && make dist all
 ```
 
-Record actual results against the tested revision. Cross-compilation
-does not establish runtime compatibility. Real-network deployment
-verification is pending.
+The command covers KCS, 21 build targets, the native and Wine suites,
+JavaScript integration on both runtimes and all distribution targets.
+Detailed output and package information were not supplied for this run.
+
+## Remaining acceptance
+
+Verify TCP and UDP application exchanges between two representative peer
+networks with the intended index topology, following
+[deployment verification](doc/deployment.md#verify-the-deployment).
+Record network conditions and any establishment failure. This requires
+access to the real deployment; local fixtures do not establish that result.

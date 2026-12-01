@@ -22,14 +22,14 @@ the tested revision. Keep failed acceptance checks open. Update
 - [x] Add recovery and shutdown regression coverage for delayed responses,
     index interruptions, new channels, independent channel closure, final
     callbacks, credential cleanup and admission evidence.
-- [ ] Validate signaling isolation in native and Wine suites, including
+- [x] Validate signaling isolation in native and Wine suites, including
     established TCP and UDP traffic while signaling is pending.
 
 ## Consumer options contract
 
 - [x] Document the consumer password field as reserved and ignored in the
     public header and doc/api.md. Preserve the existing struct layout.
-- [ ] Validate publisher authentication and the consumer options ABI.
+- [x] Validate publisher authentication and the consumer options ABI.
 
 ## Repository metadata
 
@@ -38,7 +38,7 @@ the tested revision. Keep failed acceptance checks open. Update
 
 ## Final validation
 
-- [ ] Run KCS, all builds, native and Wine tests, JavaScript tests and all
+- [x] Run KCS, all builds, native and Wine tests, JavaScript tests and all
     distribution targets using the matrix in PLAN.md. Record the revision,
     test counts, packaged runtimes and execution evidence.
 - [ ] Verify real TCP and UDP exchanges between two representative peer
@@ -65,7 +65,17 @@ The held-poll cases also exercise independent closure, a real index
 transport interruption, index restart, recovery, new admission and final
 callbacks and publication retirement during in-flight signaling.
 The consumer options contract and manifest URL are corrected.
-Local validation of these changes is pending.
+Local validation of the full remediation matrix at
+`5e2618af21306939c846ff6878d720b4ee1a2efc` was confirmed by the user:
+KCS, all builds, native and Wine suites (71 cases each), both JavaScript
+suites and all distribution targets passed. The full command completed
+successfully according to the user; individual output and package details
+were not supplied for this run.
+
+The consumer options declaration is identical to the reviewed source
+revision. Publisher password acceptance and rejection and password-free
+consumer enrollment are covered by the passing index client cases.
+The remaining acceptance check is deployment across two real networks.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration
 checks were blocked by loopback restrictions and Wine startup. Final
