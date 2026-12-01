@@ -12,6 +12,9 @@ the selected platform SDKs and toolchains. ZIP packaging requires
 `zip`. Windows tests on Linux require Wine, winepath and the x86_64
 MinGW toolchain.
 
+Runtime dependency for the prebuilt Linux x86_64 CLI and shared library:
+glibc 2.38 or later.
+
 ## Native build
 
 ```sh
@@ -65,12 +68,6 @@ make all
 
 This builds all configured targets and requires all their toolchains.
 Cross-compilation does not itself execute the resulting software.
-
-## Linux x86_64 runtime requirement
-
-The reviewed prebuilt Linux x86_64 CLI and shared library require glibc
-2.38 or later. The runtime requirement of a new build follows the
-toolchain used to produce its artifacts.
 
 ## Link an application
 
