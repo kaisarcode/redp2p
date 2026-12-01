@@ -141,7 +141,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Verify secure path challenge generation and source-bound expiry.
 - [ ] Exercise OS entropy failure without weakening production behavior.
 - [x] Protect payload and transport-control records.
-- [ ] Integrate rendezvous with peer enrollment and authenticated direct
+- [x] Integrate rendezvous with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
 - [ ] Expose established channels without application-specific trust policy.
 - [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
@@ -785,3 +785,30 @@ Local validation stopped at KCS: src/test.c:2437 classified the literal
 numeric IPv4 format string as a numbered message. Use the established
 host/port formatting pattern from the other CLI and TLS fixtures.
 Build and tests were not reached; validation remains pending.
+
+### Connection failure and application admission
+
+The user confirmed the 41-case connection checkpoint after the KCS
+formatting correction at `3f5f73c` and requested continuing. No separate
+test output was supplied.
+
+Added a private readiness query for the owning runtime. The controller
+continues to expose authenticated records without imposing application
+identity or admission policy. The full connection regression now
+exchanges an application-owned proof before the publisher sends its
+response payload.
+
+A local candidate change before posting replaces the snapshot and
+invalidates provisional checks. After posting, a changed snapshot
+cancels the pending attempt and releases its owned state rather than
+mixing candidate and enrollment mailbox records. The owner may create
+a fresh rendezvous with a new connection ID; the old deadline is never
+extended. Established routes are unchanged by local snapshot updates.
+
+Added controller regressions for expiry and candidate cancellation
+after enrollment credentials have been allocated. Check removal of the
+session, revocation of the publisher peer credential, consumer cleanup,
+and continued publication availability. The suite declares 43 cases.
+KCS, build and tests remain pending for this increment. OS entropy
+failure injection and public-runtime admission/callback ordering
+remain outstanding.

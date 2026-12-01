@@ -309,6 +309,37 @@ static int establish(redp2p_connection *connection, uint64_t now) {
 }
 
 /**
+ * Refresh a not-yet-posted snapshot or cancel an obsolete attempt.
+ * @return Status.
+ */
+int redp2p_connection_update(redp2p_connection *connection,
+    const redp2p_registration *local) {
+    if (!connection || !local || !connection->phase)
+        return KC_REDP2P_EINVAL;
+    if (connection->phase == FAILED) return connection->failure;
+    if (connection->phase == ESTABLISHED) return KC_REDP2P_OK;
+    redp2p_registration next = *local;
+    if (!next.mode) next.mode = connection->local.mode;
+    int rc = validate(&next);
+    if (rc) return rc;
+    if (strcmp(next.id, connection->local.id) ||
+        next.mode != connection->local.mode) return KC_REDP2P_EINVAL;
+    uint64_t now;
+    rc = clock_ms(&now);
+    if (rc) return fail(connection, rc);
+    if (now >= connection->expires_at)
+        return fail(connection, KC_REDP2P_ETIMEOUT);
+    if (redp2p_candidates_equal(&connection->local, &next))
+        return KC_REDP2P_OK;
+    if (connection->phase != CON_POST && connection->phase != PUB_TAKE &&
+        connection->phase != PUB_POST)
+        return fail(connection, KC_REDP2P_ECANCELED);
+    connection->local = next;
+    redp2p_sessions_invalidate(connection->sessions, now);
+    return KC_REDP2P_OK;
+}
+
+/**
  * Advance the current bounded signaling or route phase.
  * @return Status.
  */
@@ -342,13 +373,21 @@ int redp2p_connection_service(redp2p_connection *connection) {
 }
 
 /**
+ * Check the authenticated controller state without advancing it.
+ * @return Nonzero when established.
+ */
+int redp2p_connection_ready(const redp2p_connection *connection) {
+    return connection && connection->phase == ESTABLISHED &&
+        connection->slot && redp2p_enrollment_ready(&connection->peer);
+}
+
+/**
  * Gate outgoing protected traffic on establishment.
  * @return Status.
  */
 int redp2p_connection_send(redp2p_connection *connection, uint8_t kind,
     const void *body, size_t length) {
-    if (!connection || connection->phase != ESTABLISHED)
-        return KC_REDP2P_ECLOSED;
+    if (!redp2p_connection_ready(connection)) return KC_REDP2P_ECLOSED;
     return redp2p_sessions_send(connection->sessions, connection->id,
         kind, body, length);
 }

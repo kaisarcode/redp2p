@@ -2409,7 +2409,7 @@ static uint64_t connection_now(void) {
  * Exercise complete rendezvous and path establishment on actual sockets.
  * @return Nonzero on success.
  */
-static int connection_case(void) {
+static int connection_check(int scenario) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
@@ -2428,6 +2428,7 @@ static int connection_case(void) {
     uint16_t port;
     const uint8_t payload[] = {1, 0, 2};
     int ok = 0, ready = 0;
+    char retired[KC_PACT_UID_SIZE + 1] = {0};
     opt.tls = &identity;
     tls.host = "localhost";
     tls.ca = test_ca;
@@ -2448,7 +2449,8 @@ static int connection_case(void) {
         !use_store("consumer") || kc_pact_init(&consumer)) goto done;
     rc.mode = 0;
     if (redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc) ||
-        c.local.mode != KC_REDP2P_UDP ||
+        c.local.mode != KC_REDP2P_UDP || redp2p_connection_ready(&c) ||
+        redp2p_connection_update(&c, &rc) ||
         redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload)) != KC_REDP2P_ECLOSED) goto done;
     pub.poll_at = 0;
@@ -2458,7 +2460,8 @@ static int connection_case(void) {
             c.expires_at) ||
         redp2p_connection_publisher_open(&duplicate, ps, &pub, batch.ids[0],
             c.expires_at) != KC_REDP2P_EEXIST ||
-        p.expires_at != c.expires_at) goto done;
+        p.expires_at != c.expires_at ||
+        redp2p_connection_update(&p, &rp)) goto done;
     for (unsigned i = 0; i < 400; ++i) {
         int a = redp2p_connection_service(&p);
         int b = redp2p_connection_service(&c);
@@ -2468,28 +2471,68 @@ static int connection_case(void) {
             redp2p_sessions_service(ps, now, capture_secure, &received) ||
             redp2p_sessions_service(cs, now, NULL, NULL) ||
             received.count) goto done;
+        if (scenario && p.peer.remote && c.peer.remote &&
+            !redp2p_connection_ready(&p) && !redp2p_connection_ready(&c)) {
+            strcpy(retired, p.peer.remote);
+            char id[33];
+            memcpy(id, p.id, sizeof(id));
+            int status;
+            if (scenario == 1) {
+                p.expires_at = 0;
+                status = redp2p_connection_service(&p);
+                if (status != KC_REDP2P_ETIMEOUT) goto done;
+            } else {
+                redp2p_registration changed = rp;
+                changed.count = 0;
+                memset(changed.candidates, 0, sizeof(changed.candidates));
+                status = redp2p_connection_update(&p, &changed);
+                if (status != KC_REDP2P_ECANCELED) goto done;
+            }
+            if (p.peer.remote || p.slot || redp2p_connection_ready(&p) ||
+                !kc_pact_revoke(publisher, retired) ||
+                redp2p_sessions_endpoint(ps, id, now, &pe)
+                    != KC_REDP2P_NOT_FOUND ||
+                redp2p_connection_close(&c) ||
+                c.peer.remote || c.pending.grant.remote ||
+                !publication_visible(&target, &rp)) goto done;
+            ok = 1;
+            goto done;
+        }
         if (!a && !b) {
             ready = 1;
             break;
         }
         pause_ms(10);
     }
-    if (!ready || c.pending.grant.remote || p.publication ||
+    if (scenario || !ready || !redp2p_connection_ready(&p) ||
+        !redp2p_connection_ready(&c) ||
+        c.pending.grant.remote || p.publication ||
         c.retirement || !p.peer.remote || !c.peer.remote ||
         redp2p_sessions_endpoint(ps, p.id, connection_now(), &pe) ||
         redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
         pe.port != rc.port || ce.port != rp.port ||
-        redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
-            sizeof(payload))) goto done;
+        redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, "proof", 5))
+        goto done;
     for (unsigned i = 0; i < 200 && !received.count; ++i) {
         if (redp2p_sessions_service(ps, connection_now(),
             capture_secure, &received)) goto done;
         pause_ms(10);
     }
     if (received.count != 1 || strcmp(received.connection, p.id) ||
-        received.kind != REDP2P_RECORD_PAYLOAD ||
-        received.length != sizeof(payload) ||
-        memcmp(received.body, payload, sizeof(payload)) ||
+        received.kind != REDP2P_RECORD_PAYLOAD || received.length != 5 ||
+        memcmp(received.body, "proof", 5)) goto done;
+    secure_result response = {0};
+    if (redp2p_connection_send(&p, REDP2P_RECORD_PAYLOAD, payload,
+        sizeof(payload))) goto done;
+    for (unsigned i = 0; i < 200 && !response.count; ++i) {
+        if (redp2p_sessions_service(cs, connection_now(),
+            capture_secure, &response)) goto done;
+        pause_ms(10);
+    }
+    if (response.count != 1 || strcmp(response.connection, c.id) ||
+        response.kind != REDP2P_RECORD_PAYLOAD ||
+        response.length != sizeof(payload) ||
+        memcmp(response.body, payload, sizeof(payload)) ||
         redp2p_connection_close(&p) ||
         redp2p_connection_close(&c) ||
         !publication_visible(&target, &rp)) goto done;
@@ -2507,6 +2550,30 @@ done:
     kc_pact_close(consumer);
     kc_redp2p_index_close(idx);
     return ok;
+}
+
+/**
+ * Verify established channels permit application-owned admission.
+ * @return Nonzero on success.
+ */
+static int connection_case(void) {
+    return connection_check(0);
+}
+
+/**
+ * Verify expiry releases an invitation and leaves the publisher active.
+ * @return Nonzero on success.
+ */
+static int connection_timeout_case(void) {
+    return connection_check(1);
+}
+
+/**
+ * Verify changed posted candidates cancel without reusing credentials.
+ * @return Nonzero on success.
+ */
+static int connection_refresh_case(void) {
+    return connection_check(2);
 }
 
 /**
@@ -3263,7 +3330,9 @@ int main(void) {
         {"peer records: authenticated framing and replay window", peer_records_case},
         {"peer route: expiring challenges and source binding", peer_route_case},
         {"sessions: authenticated concurrent path dispatch", secure_sessions_case},
-        {"connection: implicit rendezvous and authenticated establishment", connection_case},
+        {"connection: implicit rendezvous and application admission", connection_case},
+        {"connection: expiry revokes owned credentials", connection_timeout_case},
+        {"connection: obsolete candidate cancellation", connection_refresh_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

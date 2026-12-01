@@ -713,3 +713,12 @@ The controller captures the initial local candidate snapshot. Refresh
 or migration during establishment requires the later runtime to
 coordinate candidate changes without mixing mailbox phases. The owner
 also controls receive admission, transport framing and callback lifetime.
+
+A changed local snapshot may replace the controller's initial snapshot
+until it is posted. After posting, cancel the obsolete pending attempt
+and revoke owned credentials instead of mixing candidate records with
+enrollment messages. A replacement attempt requires a new rendezvous
+and connection identifier. Established routes are not migrated by this
+operation. The readiness query allows the owning runtime to gate
+application callbacks; the application itself decides which protected
+messages constitute proof of admission and when to send sensitive data.

@@ -50,11 +50,28 @@ int redp2p_connection_publisher_open(redp2p_connection *connection,
     const char *id, uint64_t deadline);
 
 /**
+ * Replace the local snapshot before posting it to the peer.
+ * A changed snapshot after posting cancels the pending attempt; the
+ * owner can initiate another rendezvous without reusing credentials.
+ * Established routes are unaffected. Mode zero preserves discovery.
+ * @return Status.
+ */
+int redp2p_connection_update(redp2p_connection *connection,
+    const redp2p_registration *local);
+
+/**
  * Advance the connection by at most one signaling operation per call.
  * Drive the shared session table separately. Serialize all calls.
  * @return OK when established, NOT_FOUND while pending, or terminal error.
  */
 int redp2p_connection_service(redp2p_connection *connection);
+
+/**
+ * Check whether the controller has completed authenticated establishment.
+ * This query does not service signaling or impose application trust.
+ * @return Nonzero when established.
+ */
+int redp2p_connection_ready(const redp2p_connection *connection);
 
 /**
  * Send a protected record only after establishment.

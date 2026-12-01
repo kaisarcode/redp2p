@@ -14,8 +14,8 @@ local validation remains pending.
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [c58cbae](https://gitlab.com/kaisarcode/redp2p/-/commit/c58cbaefa93e24824984aabd36555cd2ffae2a3d).
-- Current source: slave, private connection controller and CLI help;
+- Validated source checkpoint: [3f5f73c](https://gitlab.com/kaisarcode/redp2p/-/commit/3f5f73cfa8c9e2dc27728e14db93b2014336a3ce).
+- Current source: slave, connection failure and admission coverage;
     validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
@@ -149,7 +149,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Private connection lifecycle implemented; validation pending. |
+| 5. Secure channels | Connection lifecycle validated; failure and admission coverage pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -221,9 +221,12 @@ the pending deadline. The private connection controller now reserves an
 authorized slot, exchanges candidate snapshots, enrolls the peer, and
 waits for an authenticated route before exposing send. It owns peer and
 consumer index credentials, but borrows the session table and publication.
-Validate all 41 cases. Pending snapshot refresh during enrollment,
-OS entropy failure tests and public application admission remain open.
-Next, complete failure and admission coverage before public runtimes.
+The user confirmed the 41-case checkpoint at `3f5f73c`. The controller
+now supports local snapshot replacement before posting and cancels an
+obsolete pending attempt after posting without extending its deadline.
+Application-owned proof exchange and controller cleanup regressions
+bring the suite to 43 cases. Validate them before advancing. OS entropy
+failure injection and public-runtime admission ordering remain open.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -304,7 +307,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 41 named cases.
+declares 43 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
