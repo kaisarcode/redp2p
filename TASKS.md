@@ -812,3 +812,15 @@ and continued publication availability. The suite declares 43 cases.
 KCS, build and tests remain pending for this increment. OS entropy
 failure injection and public-runtime admission/callback ordering
 remain outstanding.
+
+The user reported successful KCS and all 21 builds at `780576c`.
+Native tests passed 41 of 43; the expiry and obsolete candidate
+cancellation cases failed. Wine tests were not reached. Both cases
+expected a successful second remote cancellation after the publisher
+had already retired the consumer's index grant. The index rejects a
+command for a removed grant with EAUTH; rendezvous close still revokes
+its local credential and clears the state. Preserve this diagnostic.
+The corrected fixture checks NOT_FOUND from the publisher's subsequent
+cancel, EAUTH from consumer close, and removal of both consumer-side
+credentials as well as the publisher peer credential. Validation of
+the corrected fixture is pending.

@@ -2474,6 +2474,10 @@ static int connection_check(int scenario) {
         if (scenario && p.peer.remote && c.peer.remote &&
             !redp2p_connection_ready(&p) && !redp2p_connection_ready(&c)) {
             strcpy(retired, p.peer.remote);
+            char consumer_peer[KC_PACT_UID_SIZE + 1];
+            char consumer_index[KC_PACT_UID_SIZE + 1];
+            strcpy(consumer_peer, c.peer.remote);
+            strcpy(consumer_index, c.pending.grant.remote);
             char id[33];
             memcpy(id, p.id, sizeof(id));
             int status;
@@ -2492,8 +2496,13 @@ static int connection_check(int scenario) {
                 !kc_pact_revoke(publisher, retired) ||
                 redp2p_sessions_endpoint(ps, id, now, &pe)
                     != KC_REDP2P_NOT_FOUND ||
-                redp2p_connection_close(&c) ||
+                redp2p_signal_cancel(&target, &pub.grant, id)
+                    != KC_REDP2P_NOT_FOUND ||
+                redp2p_connection_close(&c) != KC_REDP2P_EAUTH ||
                 c.peer.remote || c.pending.grant.remote ||
+                c.slot || redp2p_connection_ready(&c) ||
+                !kc_pact_revoke(consumer, consumer_peer) ||
+                !kc_pact_revoke(consumer, consumer_index) ||
                 !publication_visible(&target, &rp)) goto done;
             ok = 1;
             goto done;
