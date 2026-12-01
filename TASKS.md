@@ -846,3 +846,25 @@ protected retries through the actual HTTPS terminator and preserves
 the native HTTPS and untrusted-forwarding regressions. The suite still
 declares 43 cases. The HTTP policy task remains unchecked until local
 validation succeeds. No public API or dependency changes.
+
+### Production client response loss
+
+Added a TLS-terminating test proxy forwarding to the actual index.
+For selected requests it first obtains the real backend response and
+then withholds delivery beyond the production client's transport
+timeout. Compare repeated operation, correlation, complete request
+payload and cached response bytes. Verify successful confirmation,
+heartbeat, destructive pending poll, destructive signaling read and
+deregistration after one lost response. Verify the poll and mailbox
+cannot be consumed twice. Lose both heartbeat responses and require
+transport failure after exactly two attempts. Lose the initial
+registration invitation and require no automatic retry, no local
+grant, no active publication and a reserved ID until pending expiry.
+
+The test does not change production transport or dependency code.
+It uses actual verified HTTPS, a trusted HTTP backend, real Pact
+state and the production index client. The suite declares 44 cases.
+The approved HTTPS-only control correction and response-loss test
+remain pending local validation. The two acceptance tasks remain
+unchecked until the tests pass. Cache aging beyond its bounded retry
+window is a separate lifecycle review.

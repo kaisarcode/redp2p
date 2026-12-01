@@ -401,6 +401,15 @@ registration is expired and its credential is revoked.
     slots, Pact records, streams, peers and timers. Allocation failure fails
     closed without leaving partially installed state.
 
+Authenticated control and grant confirmation retry the exact encoded
+request at most once after a network error or timeout. The index returns
+the cached authenticated control response, so a destructive poll or
+mailbox read is not executed again. An initial invitation request is not
+automatically repeated: if its response is lost, no client grant is
+installed, and the unactivated reservation expires at the index. An
+operation may have committed even when both response attempts fail.
+Do not blindly retry a destructive operation with a new sequence.
+
 ### Transport independence
 
 libtls is inserted only between libnetl bytes and libhttp plaintext when a

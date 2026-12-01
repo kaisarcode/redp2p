@@ -15,7 +15,7 @@ local validation remains pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [9215191](https://gitlab.com/kaisarcode/redp2p/-/commit/9215191aee6e887b5c6af62582359070a7186b98).
-- Current source: slave, HTTPS-only authenticated index control;
+- Current source: slave, HTTPS-only control and response-loss tests;
     validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
@@ -145,7 +145,7 @@ preempted. No direct peer relationship is created yet.
 
 | Stage | Status |
 | --- | --- |
-| 1. Index | HTTPS-only control implemented; validation and response-loss review pending. |
+| 1. Index | HTTPS-only control and production retry regressions pending validation. |
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
@@ -228,7 +228,7 @@ Application-owned proof exchange and controller cleanup regressions
 bring the suite to 43 cases. The user confirmed the corrected tests at
 `9215191` by requesting continuation. Before resuming Stage 5, the user
 approved requiring HTTPS for every sealed control frame. Validate the
-updated 43-case suite. OS entropy failure injection and public-runtime
+updated 44-case suite. OS entropy failure injection and public-runtime
 admission ordering remain open.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
@@ -310,7 +310,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 43 named cases.
+declares 44 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
@@ -348,9 +348,10 @@ available, and do not claim execution by the remote editing assistant.
 
 Review items that remain open:
 
-- Exercise response loss and exact replay through the production client;
-    initial invitation loss, destructive poll retries and cache expiry need
-    explicit lifecycle tests.
+- Validate the production-client response-loss regression through the
+    HTTPS terminator. It covers exact confirmation/control retries,
+    destructive reads, retry exhaustion and lost initial invitations.
+    Cache aging beyond the retry window remains a lifecycle review.
 - Index confirmation supplies its expected remote UID before mutation.
     The cross-grant isolation regression is user-validated. Fresh-only
     peer join ownership remains a separate dependency blocker.

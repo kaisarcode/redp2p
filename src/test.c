@@ -1125,6 +1125,215 @@ static int forward_request(void *ctx, const char *source, int verified,
     return rc;
 }
 
+#define LOSS_TIMEOUT_MS 3000u
+#define LOSS_DELAY_MS 4000u
+#define LOSS_RECORD_MAX 4096u
+
+typedef struct {
+    endpoint backend;
+    atomic_uint armed;
+    atomic_uint attempts;
+    atomic_int failure;
+    unsigned losses;
+    uint32_t match_sequence;
+    uint32_t sequence;
+    size_t request_size;
+    size_t response_size;
+    uint8_t request[LOSS_RECORD_MAX];
+    uint8_t response[LOSS_RECORD_MAX];
+} loss_fixture;
+
+/**
+ * Arm one operation after the previous client exchange has returned.
+ * @return void.
+ */
+static void loss_arm(loss_fixture *fixture, uint8_t op, uint8_t flags,
+    unsigned losses, uint32_t sequence) {
+    atomic_store(&fixture->armed, 0);
+    fixture->losses = losses;
+    fixture->match_sequence = sequence;
+    atomic_store(&fixture->attempts, 0);
+    atomic_store(&fixture->failure, 0);
+    atomic_store(&fixture->armed, ((unsigned)op << 8) | flags);
+}
+
+/**
+ * Check the exact retry count and backend result before disarming.
+ * @return Nonzero when the requested loss behavior was observed.
+ */
+static int loss_check(loss_fixture *fixture, unsigned attempts) {
+    atomic_store(&fixture->armed, 0);
+    return atomic_load(&fixture->attempts) == attempts &&
+        !atomic_load(&fixture->failure);
+}
+
+/**
+ * Execute at the real index before withholding the selected response.
+ * Compare the repeated request and cached response as exact wire bytes.
+ * A delayed response outlives the client's transport timeout.
+ * @return Backend status.
+ */
+static int loss_forward(void *context, const char *source, int verified,
+    const redp2p_message *msg, uint8_t *reply, size_t cap, size_t *size) {
+    loss_fixture *fixture = context;
+    unsigned key = ((unsigned)msg->operation << 8) | msg->flags;
+    unsigned armed = atomic_load(&fixture->armed);
+    int rc = forward_request(&fixture->backend, source, verified,
+        msg, reply, cap, size);
+    if (armed != key || (fixture->match_sequence &&
+        fixture->match_sequence != msg->sequence)) return rc;
+    unsigned attempt = atomic_load(&fixture->attempts);
+    unsigned losses = fixture->losses;
+    if (rc || msg->payload_size > sizeof(fixture->request) ||
+        *size > sizeof(fixture->response)) {
+        atomic_store(&fixture->failure, 1);
+    } else if (!attempt) {
+        fixture->sequence = msg->sequence;
+        fixture->request_size = msg->payload_size;
+        fixture->response_size = *size;
+        memcpy(fixture->request, msg->payload, msg->payload_size);
+        memcpy(fixture->response, reply, *size);
+    } else if (fixture->sequence != msg->sequence ||
+        fixture->request_size != msg->payload_size ||
+        fixture->response_size != *size ||
+        memcmp(fixture->request, msg->payload, msg->payload_size) ||
+        memcmp(fixture->response, reply, *size)) {
+        atomic_store(&fixture->failure, 1);
+    }
+    atomic_fetch_add(&fixture->attempts, 1);
+    if (attempt < losses) pause_ms(LOSS_DELAY_MS);
+    return rc;
+}
+
+/**
+ * Identify an exhausted transport exchange without accepting other errors.
+ * @return Nonzero for a transport failure.
+ */
+static int transport_failed(int status) {
+    return status == KC_REDP2P_ETIMEOUT || status == KC_REDP2P_ENET;
+}
+
+/**
+ * Exercise real client retries after the index commits a lost response.
+ * @return Nonzero on success.
+ */
+static int response_loss_case(void) {
+    const char *trusted[] = {"127.0.0.1"};
+    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant pub = {0}, con = {0}, abandoned = {0};
+    redp2p_registration reg = {"Retry", KC_REDP2P_UDP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    const char *id = "0123456789abcdef0123456789abcdef";
+    const uint8_t post[] = {1, 7, 0, 9};
+    const uint8_t take = 2, cancel = 3;
+    redp2p_field field;
+    void *body = NULL;
+    size_t length = 0, count = 0;
+    loss_fixture fixture = {0};
+    char address[64];
+    uint16_t port;
+    int ok = 0;
+    atomic_init(&fixture.armed, 0);
+    atomic_init(&fixture.attempts, 0);
+    atomic_init(&fixture.failure, 0);
+    opt.public_url = "https://localhost";
+    opt.trusted_proxies = trusted;
+    opt.trusted_proxy_count = 1;
+    proxy.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &fixture.backend.port) ||
+        redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
+            &fixture) ||
+        !use_store("client") || kc_pact_init(&trust)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, LOSS_TIMEOUT_MS))
+        goto done;
+    loss_arm(&fixture, REDP2P_OP_REGISTER, 0, 1, 3);
+    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &pub) ||
+        !loss_check(&fixture, 2)) goto done;
+    loss_arm(&fixture, REDP2P_OP_HEARTBEAT, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT, "",
+            NULL, 0, &body, &length) || length != 4 ||
+        !loss_check(&fixture, 2) || pub.sequence != 1) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_enroll(&target, trust, &reg, id, NULL, &con) ||
+        redp2p_index_command(&target, &con, REDP2P_OP_PUNCH_REQ, id,
+            NULL, 0, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    loss_arm(&fixture, REDP2P_OP_PUNCH_POLL, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_PUNCH_POLL, "",
+            NULL, 0, &body, &length) ||
+        !loss_check(&fixture, 2) ||
+        redp2p_payload_decode(&field, 1, body, length, &count) ||
+        count != 1 || field.id != 1 || field.size != strlen(id) ||
+        memcmp(field.value, id, field.size)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_PUNCH_POLL, "",
+            NULL, 0, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, id,
+            post, sizeof(post), &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    loss_arm(&fixture, REDP2P_OP_SIGNALING, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, id,
+            &take, 1, &body, &length) || !loss_check(&fixture, 2) ||
+        length != sizeof(post) - 1 || memcmp(body, post + 1, length))
+        goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_SIGNALING, id,
+            &take, 1, &body, &length) != KC_REDP2P_NOT_FOUND || length)
+        goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_command(&target, &con, REDP2P_OP_SIGNALING, id,
+            &cancel, 1, &body, &length) || length) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    loss_arm(&fixture, REDP2P_OP_HEARTBEAT, REDP2P_FLAG_CONTROL, 2, 0);
+    int status = redp2p_index_command(&target, &pub, REDP2P_OP_HEARTBEAT, "",
+        NULL, 0, &body, &length);
+    if (!transport_failed(status) || body || length ||
+        !loss_check(&fixture, 2)) goto done;
+    loss_arm(&fixture, REDP2P_OP_DEREGISTER, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_command(&target, &pub, REDP2P_OP_DEREGISTER, "",
+            NULL, 0, &body, &length) || length ||
+        !loss_check(&fixture, 2)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    loss_arm(&fixture, REDP2P_OP_REGISTER, 0, 1, 2);
+    status = redp2p_index_enroll(&target, trust, &reg, "", NULL, &abandoned);
+    if (!transport_failed(status) || abandoned.remote ||
+        !loss_check(&fixture, 1)) goto done;
+    redp2p_registration found;
+    if (redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_index_enroll(&target, trust, &reg, "", NULL, &abandoned)
+            != KC_REDP2P_EEXIST || abandoned.remote) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    if (redp2p_index_grant_close(&abandoned)) ok = 0;
+    if (redp2p_index_grant_close(&con)) ok = 0;
+    if (redp2p_index_grant_close(&pub)) ok = 0;
+    kc_pact_close(trust);
+    redp2p_listener_close(terminator);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
 /**
  * Check protected admission, reserved capacity, activation and revocation.
  * @return Nonzero on success.
@@ -3351,6 +3560,7 @@ int main(void) {
         {"client: verified native HTTPS and Pact control", native_client_case},
         {"client: verified HTTPS through an HTTP proxy", proxy_client_case},
         {"client: reject non-HashWX challenges", client_pow_case},
+        {"client: exact retries after lost index responses", response_loss_case},
         {"publisher: lease renewal, candidates and pending work", publication_case},
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
