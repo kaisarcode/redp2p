@@ -179,7 +179,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Expose established channels without application-specific trust policy.
 - [x] Test tampering, replay, cross-session substitution, unauthorized signaling,
     failed enrollment, revocation and independent concurrent sessions.
-- [ ] Verify that application admission can occur before sensitive data is sent.
+- [x] Verify that application admission can occur before sensitive data is sent.
 
 ## 6. Transport and public runtimes
 
@@ -233,6 +233,20 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Application-owned admission
+
+Reviewed `connection_case` and its successful controller scenario at the
+user-validated `8e26dd39` checkpoint. Sending before establishment fails;
+no application records are delivered while the controller establishes the
+route. After both controllers report readiness, the consumer sends an
+application-selected proof. The publisher test checks its connection,
+record kind, length and exact proof bytes before sending its response
+payload. The consumer verifies that response on the established channel.
+This demonstrates that the application can defer sensitive data until its
+own admission check, independently of REDP2P enrollment and path proof.
+No application-specific trust policy is added to the library. Stage 5 is
+complete; public callback admission ordering remains part of Stage 6.
 
 ### Secure channel security and isolation coverage
 

@@ -22,7 +22,9 @@ are user-validated at `8e26dd39`. Stage 5 rendezvous, peer enrollment and
 authenticated route revalidation is complete. Existing private channel
 exposure satisfies the application-independent trust contract. Stage 5
 security and isolation coverage is complete using the validated suite.
-Continue with application admission before sensitive data transmission.
+Application-owned admission before sensitive data transmission is verified.
+Stage 5 is complete. Continue with Stage 6, beginning with librstrm
+composition per TCP connection.
 
 ## Repository and scope
 
@@ -33,7 +35,7 @@ Continue with application admission before sensitive data transmission.
 - Current source: `slave`, private index direct connectivity integration.
     User confirmed local validation at `8e26dd39` (58-case suite).
     Publisher and consumer validation tasks are closed.
-    Continue with Stage 5 in TASKS.md, one task per increment. Check each
+    Continue with Stage 6 in TASKS.md, one task per increment. Check each
     completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
@@ -175,7 +177,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
-| 5. Secure channels | Security and isolation coverage complete; admission validation next. |
+| 5. Secure channels | Complete; local validation confirmed. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
