@@ -20,11 +20,16 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <errno.h>
+#include <poll.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 static volatile sig_atomic_t stopped;
 static atomic_int listener_error;
+static int input_error;
 #ifdef _WIN32
 static atomic_int console_stopped;
 #endif
@@ -73,14 +78,59 @@ static void setup_stop(void) {
 }
 
 /**
+ * Check whether standard input supports pipe-based process supervision.
+ * @return Nonzero for an input pipe.
+ */
+static int input_pipe(void) {
+#ifdef _WIN32
+    return GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE;
+#else
+    struct stat info;
+    return !fstat(STDIN_FILENO, &info) && S_ISFIFO(info.st_mode);
+#endif
+}
+
+/**
+ * Detect closure of the supervisor's input pipe without blocking.
+ * @return Nonzero on EOF or an input failure.
+ */
+static int input_closed(void) {
+    char data[256];
+#ifdef _WIN32
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD available = 0, count = 0;
+    if (PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
+        if (!available) return 0;
+        DWORD size = available < sizeof(data) ? available : sizeof(data);
+        if (ReadFile(input, data, size, &count, NULL)) return !count;
+    }
+    DWORD error = GetLastError();
+    if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ||
+        error == ERROR_NO_DATA) return 1;
+#else
+    struct pollfd probe = {STDIN_FILENO, POLLIN, 0};
+    int ready = poll(&probe, 1, 0);
+    if (!ready || (ready < 0 && errno == EINTR)) return 0;
+    if (ready > 0 && (probe.revents & (POLLIN | POLLHUP))) {
+        ssize_t n = read(STDIN_FILENO, data, sizeof(data));
+        if (n >= 0) return n == 0;
+        if (errno == EINTR || errno == EAGAIN) return 0;
+    }
+#endif
+    fputs("redp2p: input pipe failed\n", stderr);
+    input_error = 1;
+    return 1;
+}
+
+/**
  * Check whether the process received an orderly shutdown request.
  * @return Nonzero after a shutdown request.
  */
-static int stop_requested(void) {
+static int stop_requested(int exit_on_eof) {
 #ifdef _WIN32
     if (atomic_load(&console_stopped)) return 1;
 #endif
-    return stopped != 0;
+    return stopped || (exit_on_eof && input_closed());
 }
 
 /**
@@ -188,6 +238,7 @@ static void idx_help(void) {
     puts("  --stun-public <endpoint>  Advertised UDP host and port");
     puts("  --stun-pow <n>            STUN HashWX effort (minimum 2)");
     puts("  --stun-lease <ms>         STUN credential lifetime in milliseconds");
+    puts("  --exit-on-eof             Exit when the input pipe closes");
     puts("  -h, --help                Show this help");
     puts("\nOmit the endpoint for loopback with an ephemeral port.");
     puts("Use [::1]:9876 for IPv6.");
@@ -205,7 +256,7 @@ static int run_index(int argc, char **argv) {
     const char *cert = NULL, *key = NULL;
     kc_redp2p_vip_t *vips = calloc((size_t)argc, sizeof(*vips));
     const char **proxies = calloc((size_t)argc, sizeof(*proxies));
-    int result = 2;
+    int result = 2, exit_on_eof = 0;
     uint16_t port = 0;
     if (!vips || !proxies) {
         result = 1;
@@ -226,6 +277,10 @@ static int run_index(int argc, char **argv) {
             idx_help();
             result = 0;
             goto done;
+        }
+        if (!strcmp(name, "--exit-on-eof")) {
+            exit_on_eof = 1;
+            continue;
         }
         if (++i >= argc) goto done;
         char *value = argv[i];
@@ -260,7 +315,7 @@ static int run_index(int argc, char **argv) {
             options.stun_credential_ms = (unsigned)n;
         else goto done;
     }
-    if (!!cert != !!key) goto done;
+    if (!!cert != !!key || (exit_on_eof && !input_pipe())) goto done;
     result = 1;
     if (cert) {
         tls.certificate = identity_file(cert, &tls.certificate_size);
@@ -280,7 +335,7 @@ static int run_index(int argc, char **argv) {
     }
     printf("port=%u\n", (unsigned)port);
     fflush(stdout);
-    while (!stop_requested() && !atomic_load(&listener_error)) {
+    while (!stop_requested(exit_on_eof) && !atomic_load(&listener_error)) {
 #ifdef _WIN32
         Sleep(100);
 #else
@@ -290,10 +345,11 @@ static int run_index(int argc, char **argv) {
     }
     rc = atomic_load(&listener_error);
     if (rc) fprintf(stderr, "redp2p idx: %s\n", kc_redp2p_strerror(rc));
-    result = rc != 0;
+    result = rc != 0 || input_error;
 done:
     if (result == 2) fputs("redp2p idx: invalid options; see idx --help\n", stderr);
     kc_redp2p_index_close(idx);
+    if (!result && atomic_load(&listener_error)) result = 1;
     free((void *)tls.certificate);
     volatile unsigned char *p = (volatile unsigned char *)tls.private_key;
     for (size_t i = 0; i < tls.private_key_size; ++i) p[i] = 0;
@@ -368,6 +424,7 @@ static void bridge_help(int publishing) {
     if (publishing)
         puts("  --pass <pass>     Publication password");
     puts("  --timeout <ms>    Connection timeout in milliseconds");
+    puts("  --exit-on-eof     Exit when the input pipe closes");
     puts("  -h, --help        Show this help");
     puts("\nChoose exactly one of --tcp or --udp.");
     puts("Endpoints accept PORT or HOST:PORT; bare ports use loopback.");
@@ -398,7 +455,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     const char *role = publishing ? "pub" : "con";
     const char *id = NULL, *index = NULL, *ca = NULL, *pass = NULL;
     unsigned timeout = 0;
-    int mode = 0, result = 2;
+    int mode = 0, result = 2, exit_on_eof = 0;
     if (argc == 3 && (!strcmp(argv[2], "--help") ||
         !strcmp(argv[2], "-h"))) {
         bridge_help(publishing);
@@ -407,6 +464,10 @@ static int run_bridge(int argc, char **argv, int publishing) {
     if (argc < 3 || !publication_address(argv[2], &id, &index)) goto done;
     for (int i = 3; i < argc; ++i) {
         const char *name = argv[i];
+        if (!strcmp(name, "--exit-on-eof")) {
+            exit_on_eof = 1;
+            continue;
+        }
         if (++i >= argc) goto done;
         char *value = argv[i];
         if (!strcmp(name, "--tcp") || !strcmp(name, "--udp")) {
@@ -422,7 +483,8 @@ static int run_bridge(int argc, char **argv, int publishing) {
             timeout = (unsigned)n;
         } else goto done;
     }
-    if (!mode || (publishing && !options.port)) goto done;
+    if (!mode || (publishing && !options.port) ||
+        (exit_on_eof && !input_pipe())) goto done;
     result = 1;
     if (ca) {
         tls.ca = identity_file(ca, &tls.ca_size);
@@ -461,7 +523,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     }
     printf("port=%u\n", (unsigned)port);
     fflush(stdout);
-    while (!stop_requested()) {
+    while (!stop_requested(exit_on_eof)) {
 #ifdef _WIN32
         Sleep(100);
 #else
@@ -469,12 +531,13 @@ static int run_bridge(int argc, char **argv, int publishing) {
         nanosleep(&delay, NULL);
 #endif
     }
-    result = atomic_load(&listener_error) != 0;
+    result = atomic_load(&listener_error) != 0 || input_error;
 done:
     if (result == 2)
         fprintf(stderr, "redp2p %s: invalid options; see %s --help\n",
             role, role);
     kc_redp2p_bridge_close(bridge);
+    if (!result && atomic_load(&listener_error)) result = 1;
     free((void *)tls.ca);
     return result;
 }

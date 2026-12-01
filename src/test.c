@@ -436,7 +436,9 @@ static int cleanup(void) {
     DeleteCriticalSection(&store_lock);
     WSACleanup();
 #endif
-    return !remove_dir(test_root);
+    if (!remove_dir(test_root)) return 1;
+    fprintf(stderr, "credential store cleanup failed: %s\n", test_root);
+    return 0;
 }
 
 typedef struct {
@@ -6266,11 +6268,26 @@ static int process_identity(char path[600], const char *name,
     return !fclose(fp) && ok;
 }
 
+typedef struct {
+    child_process handle;
+#ifdef _WIN32
+    HANDLE input;
+#else
+    int input;
+#endif
+} supervised_process;
+
+#ifdef _WIN32
+#define SUPERVISED_NONE {CHILD_NONE, NULL}
+#else
+#define SUPERVISED_NONE {CHILD_NONE, -1}
+#endif
+
 /**
- * Start a CLI and wait for its public readiness line on a private pipe.
+ * Start a CLI with private input and output pipes and await readiness.
  * @return Nonzero after a valid bound port is reported.
  */
-static int process_ready(char *const args[], child_process *child,
+static int process_ready(char *const args[], supervised_process *child,
     uint16_t *port) {
     char line[32] = {0};
     size_t n = 0;
@@ -6278,8 +6295,6 @@ static int process_ready(char *const args[], child_process *child,
 #ifdef _WIN32
     char command[4096];
     size_t pos = 0;
-    DWORD group;
-    if (!GetConsoleProcessList(&group, 1) && !AllocConsole()) return 0;
     for (size_t i = 0; args[i]; ++i) {
         int written = snprintf(command + pos, sizeof(command) - pos,
             "%s\"%s\"", pos ? " " : "", args[i]);
@@ -6288,35 +6303,42 @@ static int process_ready(char *const args[], child_process *child,
         pos += (size_t)written;
     }
     SECURITY_ATTRIBUTES attributes = {sizeof(attributes), NULL, TRUE};
-    HANDLE input = NULL, output = NULL;
-    if (!CreatePipe(&input, &output, &attributes, 0)) return 0;
-    HANDLE sink = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE input = NULL, output = NULL, reader = NULL, writer = NULL;
     STARTUPINFO info = {0};
     PROCESS_INFORMATION process = {0};
+    BOOL started = FALSE;
+    if (!CreatePipe(&input, &output, &attributes, 0) ||
+        !CreatePipe(&reader, &writer, &attributes, 0) ||
+        !SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(writer, HANDLE_FLAG_INHERIT, 0)) goto launch_done;
+    HANDLE diagnostic = GetStdHandle(STD_ERROR_HANDLE), error = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), diagnostic, GetCurrentProcess(),
+        &error, 0, TRUE, DUPLICATE_SAME_ACCESS)) goto launch_done;
     info.cb = sizeof(info);
     info.dwFlags = STARTF_USESTDHANDLES;
-    info.hStdInput = sink;
+    info.hStdInput = reader;
     info.hStdOutput = output;
-    info.hStdError = sink;
-    BOOL started = sink != INVALID_HANDLE_VALUE &&
-        SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) &&
-        CreateProcessA(NULL, command, NULL, NULL, TRUE,
-            CREATE_NEW_PROCESS_GROUP, NULL, NULL, &info, &process);
-    if (sink != INVALID_HANDLE_VALUE) CloseHandle(sink);
-    CloseHandle(output);
+    info.hStdError = error;
+    started = CreateProcessA(NULL, command, NULL, NULL, TRUE,
+        CREATE_NO_WINDOW, NULL, NULL, &info, &process);
+    CloseHandle(error);
+launch_done:
+    if (reader) CloseHandle(reader);
+    if (output) CloseHandle(output);
     if (!started) {
-        CloseHandle(input);
+        if (input) CloseHandle(input);
+        if (writer) CloseHandle(writer);
+        fprintf(stderr, "process launch failed: %s\n", args[1]);
         return 0;
     }
-    *child = process.hProcess;
+    child->handle = process.hProcess;
+    child->input = writer;
     CloseHandle(process.hThread);
     while (n < sizeof(line) - 1 && connection_now() < deadline) {
         DWORD available = 0, count = 0;
         if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) break;
         if (!available) {
-            if (WaitForSingleObject(*child, 0) != WAIT_TIMEOUT) break;
+            if (WaitForSingleObject(child->handle, 0) != WAIT_TIMEOUT) break;
             pause_ms(10);
             continue;
         }
@@ -6327,19 +6349,41 @@ static int process_ready(char *const args[], child_process *child,
     }
     CloseHandle(input);
 #else
-    int fd[2];
+    int fd[2], control[2];
     if (pipe(fd)) return 0;
-    *child = fork();
-    if (!*child) {
+    if (pipe(control)) {
         close(fd[0]);
-        if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
         close(fd[1]);
+        return 0;
+    }
+    if (fcntl(control[1], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(fd[0], F_SETFD, FD_CLOEXEC) < 0) {
+        close(fd[0]);
+        close(fd[1]);
+        close(control[0]);
+        close(control[1]);
+        return 0;
+    }
+    child->handle = fork();
+    if (!child->handle) {
+        close(fd[0]);
+        close(control[1]);
+        if (dup2(control[0], STDIN_FILENO) < 0 ||
+            dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
+        if (control[0] != STDIN_FILENO) close(control[0]);
+        if (fd[1] != STDOUT_FILENO) close(fd[1]);
         execv(args[0], args);
         _exit(127);
     }
     close(fd[1]);
-    while (*child > 0 && n < sizeof(line) - 1 &&
-        connection_now() < deadline) {
+    close(control[0]);
+    if (child->handle <= 0) {
+        close(control[1]);
+        close(fd[0]);
+        return 0;
+    }
+    child->input = control[1];
+    while (n < sizeof(line) - 1 && connection_now() < deadline) {
         struct pollfd probe = {fd[0], POLLIN, 0};
         int rc = poll(&probe, 1, 100);
         if (rc < 0 && errno == EINTR) continue;
@@ -6353,48 +6397,62 @@ static int process_ready(char *const args[], child_process *child,
     unsigned value = 0;
     char end = 0;
     if (sscanf(line, "port=%u%c", &value, &end) != 2 ||
-        end != '\n' || !value || value > UINT16_MAX) return 0;
+        end != '\n' || !value || value > UINT16_MAX) {
+        fprintf(stderr, "process readiness failed: %s\n", args[1]);
+        return 0;
+    }
     *port = (uint16_t)value;
     return 1;
 }
 
 /**
- * Request orderly child shutdown and bound the fallback cleanup time.
+ * Close the supervisor input and require successful orderly process exit.
  * @return Nonzero only when the child exits successfully.
  */
-static int process_finish(child_process *child) {
+static int process_finish(supervised_process *child, const char *role) {
 #ifdef _WIN32
-    if (!*child) return 1;
-    DWORD group = GetProcessId(*child), code = 1;
-    int ok = group && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) &&
-        WaitForSingleObject(*child, 10000) == WAIT_OBJECT_0 &&
-        GetExitCodeProcess(*child, &code) && code == 0;
-    if (WaitForSingleObject(*child, 0) == WAIT_TIMEOUT) {
-        TerminateProcess(*child, 1);
-        WaitForSingleObject(*child, INFINITE);
-    }
-    CloseHandle(*child);
-    *child = CHILD_NONE;
+    if (!child->handle) return 1;
+    if (child->input) CloseHandle(child->input);
+    child->input = NULL;
+    DWORD code = 1;
+    DWORD waited = WaitForSingleObject(child->handle, 30000);
+    int ok = waited == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(child->handle, &code) && code == 0;
+    if (waited != WAIT_OBJECT_0) {
+        fprintf(stderr, "process shutdown timeout: %s\n", role);
+        TerminateProcess(child->handle, 1);
+        WaitForSingleObject(child->handle, INFINITE);
+    } else if (!ok)
+        fprintf(stderr, "process exit failed: %s (%lu)\n", role,
+            (unsigned long)code);
+    CloseHandle(child->handle);
+    child->handle = CHILD_NONE;
     return ok;
 #else
-    if (*child <= 0) return 1;
-    kill(*child, SIGTERM);
+    if (child->handle <= 0) return 1;
+    if (child->input >= 0) close(child->input);
+    child->input = -1;
     int status = 0;
-    for (unsigned i = 0; i < 1000; ++i) {
-        pid_t result = waitpid(*child, &status, WNOHANG);
-        if (result == *child) {
-            *child = CHILD_NONE;
-            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    uint64_t deadline = connection_now() + 30000;
+    while (connection_now() < deadline) {
+        pid_t result = waitpid(child->handle, &status, WNOHANG);
+        if (result == child->handle) {
+            child->handle = CHILD_NONE;
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 1;
+            fprintf(stderr, "process exit failed: %s (%d)\n", role,
+                WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+            return 0;
         }
         if (result < 0 && errno != EINTR) {
-            *child = CHILD_NONE;
+            child->handle = CHILD_NONE;
             return 0;
         }
         pause_ms(10);
     }
-    kill(*child, SIGKILL);
-    while (waitpid(*child, &status, 0) < 0 && errno == EINTR) {}
-    *child = CHILD_NONE;
+    fprintf(stderr, "process shutdown timeout: %s\n", role);
+    kill(child->handle, SIGKILL);
+    while (waitpid(child->handle, &status, 0) < 0 && errno == EINTR) {}
+    child->handle = CHILD_NONE;
     return 0;
 #endif
 }
@@ -6559,8 +6617,8 @@ done:
  * @return Nonzero for independent data paths and orderly resource cleanup.
  */
 static int process_case(int mode, int proxied) {
-    child_process idx = CHILD_NONE, pub = CHILD_NONE;
-    child_process one = CHILD_NONE, two = CHILD_NONE;
+    supervised_process idx = SUPERVISED_NONE, pub = SUPERVISED_NONE;
+    supervised_process one = SUPERVISED_NONE, two = SUPERVISED_NONE;
     redp2p_listener *terminator = NULL;
     kc_netl_t *service = NULL;
     kc_netl_options_t local = {0};
@@ -6582,12 +6640,13 @@ static int process_case(int mode, int proxied) {
     char *native[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2",
-        (char *)"--cert", cert, (char *)"--key", key, NULL};
+        (char *)"--cert", cert, (char *)"--key", key,
+        (char *)"--exit-on-eof", NULL};
     char *external[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2", (char *)"--url",
         (char *)"https://localhost", (char *)"--proxy",
-        (char *)"127.0.0.1", NULL};
+        (char *)"127.0.0.1", (char *)"--exit-on-eof", NULL};
     phase = "index readiness";
     if (!process_ready(proxied ? external : native, &idx, &backend.port))
         goto done;
@@ -6614,9 +6673,11 @@ static int process_case(int mode, int proxied) {
         (unsigned)port);
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
     char *publisher[] = {(char *)cli(), (char *)"pub", address,
-        (char *)flag, service_port, (char *)"--ca", ca, NULL};
+        (char *)flag, service_port, (char *)"--ca", ca,
+        (char *)"--exit-on-eof", NULL};
     char *consumer[] = {(char *)cli(), (char *)"con", address,
-        (char *)flag, (char *)"0", (char *)"--ca", ca, NULL};
+        (char *)flag, (char *)"0", (char *)"--ca", ca,
+        (char *)"--exit-on-eof", NULL};
     if (!use_store("cli-publisher") ||
         !process_ready(publisher, &pub, &published) || published != bound.port)
         goto done;
@@ -6633,21 +6694,25 @@ static int process_case(int mode, int proxied) {
         !echo.ports[0] || !echo.ports[1] || echo.ports[0] == echo.ports[1])
         goto done;
     phase = "consumer shutdown and publication retention";
-    if (!process_finish(&one) || !process_finish(&two) ||
-        request(backend, REDP2P_OP_LIST, 0, 2, NULL, 0, &x) || !x.length)
+    int first_closed = process_finish(&one, "con-a");
+    int second_closed = process_finish(&two, "con-b");
+    if (!first_closed || !second_closed) goto done;
+    phase = "publication retention";
+    if (request(backend, REDP2P_OP_LIST, 0, 2, NULL, 0, &x) || !x.length)
         goto done;
+    phase = "publisher shutdown";
+    if (!process_finish(&pub, "pub")) goto done;
     phase = "publisher deregistration";
-    if (!process_finish(&pub) ||
-        request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
+    if (request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
         goto done;
     ok = 1;
 done:
-    if (!process_finish(&one)) ok = 0;
-    if (!process_finish(&two)) ok = 0;
-    if (!process_finish(&pub)) ok = 0;
+    if (!process_finish(&one, "con-a")) ok = 0;
+    if (!process_finish(&two, "con-b")) ok = 0;
+    if (!process_finish(&pub, "pub")) ok = 0;
     kc_netl_close(service);
     redp2p_listener_close(terminator);
-    if (!process_finish(&idx)) ok = 0;
+    if (!process_finish(&idx, "idx")) ok = 0;
     if (*ca) remove(ca);
     if (*cert) remove(cert);
     if (*key) remove(key);

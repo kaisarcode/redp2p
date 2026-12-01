@@ -358,7 +358,11 @@ Windows import library and iOS bundle are included where applicable.
 TASKS.md retains historical validation evidence. Stage 8 declares the
 same 67 cases for Linux and Wine with the configured entropy wrappers,
 including both CLI process tests, external HTTPS bridging and callback
-load. Both platforms require successful orderly child exit and cleanup. The user confirmed
+load. Both platforms require successful orderly child exit and cleanup.
+At `48691475`, Wine passed 64 of 67 cases; both process tests failed at
+consumer shutdown and the store cleanup failed. The new supervised
+input-pipe shutdown path replaces console event injection in the tests.
+The updated matrix is pending local validation. The user confirmed
 Stage 6 validation at `be1b8c72` and requested Stage 8 after `c14e0554`.
 The updated tests and distributions have not yet been run locally.
 

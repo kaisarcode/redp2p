@@ -43,6 +43,9 @@ HTTPS; without them the listener is HTTP. The command prints `port=N` when
 ready, waits for an orderly shutdown signal, and exits nonzero on an
 asynchronous listener or credential-store failure. POSIX supports
 SIGINT and SIGTERM; Windows supports console Ctrl+C and Ctrl+Break.
+All three commands also accept `--exit-on-eof` for supervised execution
+with a standard input pipe. Closing the pipe requests orderly shutdown;
+without this option, standard input does not control process lifetime.
 
 Plain HTTP serves only challenge, lookup and list. Credential-bearing
 operations require verified native TLS or an explicitly trusted HTTPS

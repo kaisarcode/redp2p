@@ -253,9 +253,13 @@ with directional EOF over native HTTPS and UDP datagrams through a local
 HTTPS terminator forwarding to the HTTP index. It checks exact bytes,
 independent service associations, publication retention and deregistration,
 orderly process exit and store cleanup. Both native and Wine runners
-execute the same process tests and assertions. POSIX sends SIGTERM;
-Windows sends CTRL_BREAK_EVENT to the child process group. Both wait
-for successful exit and use bounded forced cleanup only on failure.
+execute the same process tests and assertions. At `48691475`, the Wine
+runner passed 64 cases and failed both process cases during consumer
+shutdown and the final store cleanup. The supervised CLI now supports
+`--exit-on-eof` on both platforms. The test closes a private input pipe
+and requires successful exit, retains child diagnostics, and uses
+bounded forced cleanup only on failure. Console shutdown remains
+supported independently. The updated matrix requires local execution.
 
 The public callback load test covers admission-time output, deterministic
 queue saturation versus oversized messages, drain resumption, rejected
