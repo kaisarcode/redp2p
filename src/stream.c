@@ -111,7 +111,7 @@ static int failure(redp2p_stream *stream) {
 
 /**
  * Copy a worker callback into the bounded runtime event queue.
- * @return Status; saturation fails the association without losing accepted events.
+ * @return Status; saturation is a terminal association error.
  */
 static int enqueue(redp2p_stream *stream, unsigned kind,
     const void *data, size_t size) {
