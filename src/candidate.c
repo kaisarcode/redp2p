@@ -264,8 +264,9 @@ static int collect(const redp2p_direct *direct,
     *registration = next;
     return KC_REDP2P_OK;
 }
+
 /**
- * Collect the current completed transaction and eligible host addresses.
+ * Collect eligible hosts and the latest completed mapping.
  * @return Status.
  */
 int redp2p_candidates_collect(const redp2p_direct *direct,
