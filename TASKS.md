@@ -161,7 +161,7 @@ Treat the user's instruction to continue as confirmation of validation.
     only authorized signaling may create a session.
 - [x] Reconcile runtime-owned mapping keepalive, refresh scheduling and
     mapping/path failure handling with credential expiry and revocation.
-- [ ] Test candidate rejection, concurrent routes, unknown session traffic,
+- [x] Test candidate rejection, concurrent routes, unknown session traffic,
     mapping changes and failed establishment with the private index responder.
 
 ## 5. Secure channels
@@ -234,6 +234,20 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Private index direct connectivity integration
+
+The concurrent secure-session fixture now uses the actual three activated
+UDP sockets, exchanges both validated candidate snapshots through scoped
+mailboxes, and injects an unknown connection probe alongside authenticated
+route traffic. Existing independent route and cross-session assertions
+remain. The private mapping test now also obtains a consumer credential,
+posts its verified snapshot and performs a distinct authenticated Binding
+from a second socket using that credential. The changed observed port
+retires the old pending grant; stale candidate reads and posts fail while
+the publication remains visible. The validated rejection, timeout and
+pending cleanup tests complement these cases. Stage 4 coverage is complete;
+local validation of the modified 58-case suite is pending.
+
 ### Pending connection mapping maintenance
 
 The consumer controller now drives authenticated mapping-only service and
@@ -248,7 +262,8 @@ The connection integration test forces consumer credential renewal and
 checks the original deadline, socket port, snapshot and retirement. A new
 case revokes a pending consumer mapping after peer credentials exist and
 checks independent cleanup and continued publication availability. The
-58-case suite (56 without entropy wrappers) awaits local validation.
+58-case suite (56 without entropy wrappers) was validated by the user
+at `536cde6b`, as confirmed by the request to continue.
 
 ### Scoped candidate exchange and provisional observations
 

@@ -3005,11 +3005,14 @@ static void capture_secure(const char *connection, uint8_t kind,
  * @return Nonzero on success.
  */
 static int secure_sessions_check(redp2p_enrollment *pa,
-    redp2p_enrollment *pb, redp2p_enrollment *ca, redp2p_enrollment *cb) {
-    redp2p_direct *pub = NULL, *a = NULL, *b = NULL;
+    redp2p_enrollment *pb, redp2p_enrollment *ca, redp2p_enrollment *cb,
+    redp2p_publication *publication, redp2p_rendezvous *one_pending,
+    redp2p_rendezvous *two_pending) {
+    redp2p_direct *pub = publication->direct;
+    redp2p_direct *a = one_pending->direct, *b = two_pending->direct;
     redp2p_sessions *publisher = NULL, *one = NULL, *two = NULL;
-    redp2p_registration rp = {"Enroll", KC_REDP2P_UDP, 1, 0, {{0}}};
-    redp2p_registration ra = rp, rb = rp;
+    redp2p_registration rp = publication->registration;
+    redp2p_registration ra = one_pending->local, rb = two_pending->local;
     redp2p_udp_endpoint host, ea, eb, first, second;
     secure_result received = {0}, ar = {0}, br = {0};
     const uint8_t payload[] = {9, 0, 8};
@@ -3019,13 +3022,14 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     uint64_t limit = pa->expires_at < pb->expires_at ?
         pa->expires_at : pb->expires_at;
     uint64_t start = limit - 5000;
-    if (redp2p_direct_open(&pub, NULL, 0, NULL, 0) ||
-        redp2p_candidates_collect(pub, &rp) || !rp.count ||
-        redp2p_candidate_endpoint(&rp.candidates[0], &host) ||
-        redp2p_direct_open(&a, host.host, 0, NULL, 0) ||
-        redp2p_direct_open(&b, host.host, 0, NULL, 0) ||
-        redp2p_candidates_collect(a, &ra) ||
-        redp2p_candidates_collect(b, &rb) ||
+    uint8_t probe[REDP2P_PROBE_SIZE] = {0x80, 0x52, 1, 2};
+    char unknown[33] = "00000000000000000000000000000000";
+    while (!strcmp(unknown, pa->connection) ||
+        !strcmp(unknown, pb->connection)) ++unknown[0];
+    memcpy(probe + 4, unknown, 32);
+    if (redp2p_direct_mapping(pub, &host) ||
+        redp2p_direct_mapping(a, &ea) || ea.port != ra.port ||
+        redp2p_direct_mapping(b, &eb) || eb.port != rb.port ||
         redp2p_direct_local(a, &ea) || redp2p_direct_local(b, &eb) ||
         redp2p_sessions_open(&publisher, pub, REDP2P_SESSION_PUBLISHER, 2) ||
         redp2p_sessions_open(&one, a, REDP2P_SESSION_CONSUMER, 1) ||
@@ -3048,7 +3052,8 @@ static int secure_sessions_check(redp2p_enrollment *pa,
             payload, sizeof(payload)) != KC_REDP2P_EAUTH ||
         redp2p_record_seal(ca, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload), &wire, &size) ||
-        redp2p_direct_send(a, &host, wire, size)) goto done;
+        redp2p_direct_send(a, &host, wire, size) ||
+        redp2p_direct_send(a, &host, probe, sizeof(probe))) goto done;
     for (unsigned i = 0; i < 400; ++i) {
         uint64_t now = start + (uint64_t)i * 10;
         if (redp2p_sessions_service(publisher, now, capture_secure, &received) ||
@@ -3065,7 +3070,9 @@ static int secure_sessions_check(redp2p_enrollment *pa,
         }
         pause_ms(10);
     }
-    if (!established) goto done;
+    if (!established ||
+        redp2p_sessions_endpoint(publisher, unknown, start, &first) !=
+            KC_REDP2P_NOT_FOUND) goto done;
     free(wire);
     wire = NULL;
     if (redp2p_record_seal(ca, REDP2P_RECORD_PAYLOAD, payload,
@@ -3108,9 +3115,6 @@ done:
     redp2p_sessions_close(publisher);
     redp2p_sessions_close(one);
     redp2p_sessions_close(two);
-    redp2p_direct_close(pub);
-    redp2p_direct_close(a);
-    redp2p_direct_close(b);
     return ok;
 }
 
@@ -3467,6 +3471,23 @@ static int enrollment_case(int scenario) {
         fixture_rendezvous_open(&a, &target, consumer, reg.id, 0) ||
         fixture_rendezvous_open(&b, &target, consumer, reg.id, 0))
         goto done;
+    if (scenario == 5) {
+        redp2p_registration remote;
+        if (redp2p_candidates_consumer_post(&a, &a.local) ||
+            redp2p_candidates_consumer_post(&b, &b.local) ||
+            redp2p_candidates_take(&target, &pub.grant, a.connection,
+                reg.mode, &remote) ||
+            !redp2p_candidates_equal(&remote, &a.local) ||
+            redp2p_candidates_take(&target, &pub.grant, b.connection,
+                reg.mode, &remote) ||
+            !redp2p_candidates_equal(&remote, &b.local) ||
+            redp2p_candidates_post(&target, &pub.grant, a.connection, &reg) ||
+            redp2p_candidates_post(&target, &pub.grant, b.connection, &reg) ||
+            redp2p_candidates_consumer_take(&a, &remote) ||
+            !redp2p_candidates_equal(&remote, &reg) ||
+            redp2p_candidates_consumer_take(&b, &remote) ||
+            !redp2p_candidates_equal(&remote, &reg)) goto done;
+    }
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
         redp2p_enrollment_open(&pa, &target, &pub.grant, a.connection,
@@ -3529,7 +3550,8 @@ static int enrollment_case(int scenario) {
 #ifdef REDP2P_TEST_ENTROPY_WRAP
     if (scenario == 6 && !entropy_check(&pa, &ca)) goto done;
 #endif
-    if (scenario == 5 && !secure_sessions_check(&pa, &pb, &ca, &cb))
+    if (scenario == 5 &&
+        !secure_sessions_check(&pa, &pb, &ca, &cb, &pub, &a, &b))
         goto done;
     if (scenario == 3) {
         if (fixture_rendezvous_close(&a) || fixture_rendezvous_close(&b) ||
@@ -4568,6 +4590,55 @@ done:
 }
 
 /**
+ * Verify changed Binding evidence retires a posted consumer snapshot.
+ * @return Nonzero on success.
+ */
+static int private_mapping_change(const redp2p_index_target *target,
+    redp2p_publication *pub, kc_pact_t *trust) {
+    const char *id = "0123456789abcdef0123456789abcdef";
+    redp2p_index_grant grant = {0};
+    redp2p_stun_credential credential = {0};
+    redp2p_direct *first = NULL, *second = NULL;
+    redp2p_registration snapshot = pub->registration, received;
+    redp2p_udp_endpoint before, after;
+    direct_result unexpected = {0};
+    uint8_t wire[REDP2P_CANDIDATE_SIGNAL_MAX];
+    size_t length;
+    unsigned duration;
+    int ok = 0;
+    if (fixture_socket(&first, &snapshot) ||
+        redp2p_index_enroll(target, trust, &snapshot, id, NULL, &grant) ||
+        redp2p_index_stun_authorize(target, &grant, &credential) ||
+        redp2p_direct_authorize(first, credential.host, credential.port,
+            credential.username, credential.key, 2000) ||
+        !wait_mapping(first, &before, &unexpected) ||
+        redp2p_candidates_collect(first, &snapshot) ||
+        redp2p_index_activate(target, &grant, &snapshot, &duration))
+        goto done;
+    wire[0] = 1;
+    if (redp2p_registration_encode(&snapshot, wire + 1,
+        sizeof(wire) - 1, &length) ||
+        redp2p_signal_post(target, &grant, id, wire, length + 1) ||
+        redp2p_direct_open(&second, NULL, 0, NULL, 0) ||
+        redp2p_direct_authorize(second, credential.host, credential.port,
+            credential.username, credential.key, 2000) ||
+        !wait_mapping(second, &after, &unexpected) ||
+        before.port == after.port || unexpected.count ||
+        redp2p_candidates_take(target, &pub->grant, id, snapshot.mode,
+            &received) != KC_REDP2P_NOT_FOUND ||
+        redp2p_candidates_post(target, &pub->grant, id,
+            &pub->registration) != KC_REDP2P_NOT_FOUND ||
+        !publication_visible(target, &pub->registration)) goto done;
+    ok = 1;
+done:
+    redp2p_index_stun_clear(&credential);
+    redp2p_direct_close(first);
+    redp2p_direct_close(second);
+    if (redp2p_index_grant_close(&grant)) ok = 0;
+    return ok;
+}
+
+/**
  * Verify authenticated refresh and revoked mapping timeout on one socket.
  * @return Nonzero on success.
  */
@@ -4609,6 +4680,7 @@ static int direct_private_stun_case(void) {
         redp2p_direct_refresh(pub.direct, 2000) ||
         !wait_mapping(pub.direct, &refreshed, &unexpected) ||
         refreshed.port != mapped.port || strcmp(refreshed.host, mapped.host) ||
+        !private_mapping_change(&target, &pub, trust) ||
         redp2p_index_stun_authorize(&target, &pub.grant, &rotated) ||
         pub.grant.stun_generation != 2 ||
         redp2p_direct_refresh(pub.direct, 100)) goto done;
