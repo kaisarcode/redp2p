@@ -1543,7 +1543,7 @@ static int stun_host(kc_redp2p_index_t *idx,
         host = o->public_url;
         if (!strncmp(host, "http://", 7)) host += 7;
         else if (strncmp(host, "https://", 8)) return KC_REDP2P_EINVAL;
-        if (redp2p_index_target_init(&target, host, NULL, 0))
+        if (redp2p_index_target_init(&target, host, 0))
             return KC_REDP2P_EINVAL;
     } else {
         if (!host) host = o->listen_host ? o->listen_host : "127.0.0.1";
@@ -1551,7 +1551,7 @@ static int stun_host(kc_redp2p_index_t *idx,
         int n = snprintf(authority, sizeof(authority),
             strchr(host, ':') ? "[%s]" : "%s", host);
         if (n <= 0 || (size_t)n >= sizeof(authority) ||
-            redp2p_index_target_init(&target, authority, NULL, 0) ||
+            redp2p_index_target_init(&target, authority, 0) ||
             strcmp(target.host, host)) return KC_REDP2P_EINVAL;
     }
     strcpy(idx->stun_public_host, target.host);
