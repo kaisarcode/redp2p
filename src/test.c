@@ -1324,9 +1324,9 @@ static int inactive_grant_case(void) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_index_entry_t *entries = NULL;
     endpoint ep = {0};
-    participant pub = {NULL, "", NULL, "Inactive", ""};
-    participant con = {NULL, "", NULL, "Inactive",
-        "0123456789abcdef0123456789abcdef"};
+    participant pub = {.publication = "Inactive", .connection = ""};
+    participant con = {.publication = "Inactive",
+        .connection = "0123456789abcdef0123456789abcdef"};
     redp2p_registration reg = {"Inactive", KC_REDP2P_TCP, 12345, 1,
         {{REDP2P_REFLEXIVE, 4, 12345, {10, 1, 2, 3}}}};
     uint8_t generation[8] = {0, 0, 0, 0, 0, 0, 0, 1};
@@ -1381,8 +1381,8 @@ static int confirmation_case(void) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
     endpoint ep = {0};
-    participant a = {NULL, "", NULL, "First", ""};
-    participant b = {NULL, "", NULL, "Second", ""};
+    participant a = {.publication = "First", .connection = ""};
+    participant b = {.publication = "Second", .connection = ""};
     char *first = NULL, *second = NULL;
     exchange x;
     int ok = 0;
@@ -1711,9 +1711,9 @@ static int admission_case(void) {
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     endpoint backend = {0}, front = {0};
-    participant ordinary = {NULL, "", NULL, "Blue", ""};
-    participant reserved = {NULL, "", NULL, "Gold", ""};
-    participant other = {NULL, "", NULL, "Other", ""};
+    participant ordinary = {.publication = "Blue", .connection = ""};
+    participant reserved = {.publication = "Gold", .connection = ""};
+    participant other = {.publication = "Other", .connection = ""};
     exchange x;
     kc_redp2p_index_entry_t *ids = NULL;
     size_t count;
@@ -1988,10 +1988,13 @@ static int rendezvous_case(void) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
     endpoint ep = {0};
-    participant pub = {NULL, "", NULL, "Site", ""};
-    participant a = {NULL, "", NULL, "Site", "0123456789abcdef0123456789abcdef"};
-    participant b = {NULL, "", NULL, "Site", "1123456789abcdef0123456789abcdef"};
-    participant c = {NULL, "", NULL, "Site", "2123456789abcdef0123456789abcdef"};
+    participant pub = {.publication = "Site", .connection = ""};
+    participant a = {.publication = "Site",
+        .connection = "0123456789abcdef0123456789abcdef"};
+    participant b = {.publication = "Site",
+        .connection = "1123456789abcdef0123456789abcdef"};
+    participant c = {.publication = "Site",
+        .connection = "2123456789abcdef0123456789abcdef"};
     const uint8_t post[] = {1, 17, 18, 19};
     const uint8_t take = 2, cancel = 3;
     exchange x;
@@ -2123,7 +2126,7 @@ static int limits_case(void) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
     endpoint ep = {0};
-    participant pub = {NULL, "", NULL, "Limit", ""};
+    participant pub = {.publication = "Limit", .connection = ""};
     uint8_t op = REDP2P_OP_REGISTER;
     uint8_t wire[REDP2P_INTENT_MAX], uid[KC_PACT_UID_SIZE] = {0};
     redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}};
@@ -2184,7 +2187,7 @@ static int expiry_case(void) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
     endpoint ep = {0};
-    participant pub = {NULL, "", NULL, "Expire", ""};
+    participant pub = {.publication = "Expire", .connection = ""};
     redp2p_field id = bytes(1, "Expire", 6);
     exchange x;
     int ok = 0;
