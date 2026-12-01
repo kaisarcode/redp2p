@@ -126,9 +126,9 @@ corresponding milestone. Unexecuted validation remains open.
     provisional route selection. Authentication is required in stage 5.
 - [x] Implement shared publisher transport and bounded per-session dispatch;
     only authorized signaling may create a session.
-- [ ] Implement runtime-owned mapping keepalive, refresh scheduling and
+- [x] Implement runtime-owned mapping keepalive, refresh scheduling and
     mapping/path failure handling.
-- [ ] Test candidate rejection, concurrent routes, unknown session traffic,
+- [x] Test candidate rejection, concurrent routes, unknown session traffic,
     mapping changes and failed establishment with a local STUN responder.
 
 ## 5. Secure channels
@@ -522,5 +522,12 @@ integration and authenticated route recovery belong to stages 5 and 6.
 
 Extended the session dispatch test and added a local controllable STUN
 responder test for keepalive, changed mapping, timeout, withdrawal and
-recovery without rebinding. The suite declares 33 cases. Mapping and
-direct-connectivity acceptance remain pending local validation.
+recovery without rebinding. The suite declares 33 cases. The user reported
+KCS failures at `e101040`; the candidate DocBlock was corrected at
+`19eeb8b`. The user confirmed the subsequent validation checkpoint and
+requested continuing. No separate command output was supplied for that
+successful run. All stage 4 private connectivity tasks are complete.
+
+Next: stage 5, implicit peer Pact enrollment through authorized signaling,
+connection binding, invitation expiry and cleanup. Authenticated route
+establishment and public role integration remain pending.

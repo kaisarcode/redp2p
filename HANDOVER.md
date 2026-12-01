@@ -1,16 +1,16 @@
 # REDP2P handover
 
-Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is in progress.
-UDP transport, candidate exchange, bounded pending-session dispatch and
-hole punching are implemented and user-validated. Mapping maintenance
-and provisional route invalidation are implemented, pending validation.
+Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
+The private UDP transport, candidate exchange, pending-session dispatch,
+hole punching, mapping maintenance and provisional route invalidation
+have been implemented and validated by the user. Stage 5 is next.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Source checkpoint: [67561c5](https://gitlab.com/kaisarcode/redp2p/-/commit/67561c54b3ad8dbff177f2bcfd3399580312c3ff).
+- Source checkpoint: [19eeb8b](https://gitlab.com/kaisarcode/redp2p/-/commit/19eeb8be85247b5ef3fb55aa189a185f58214365).
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -84,6 +84,7 @@ The historical CLI was part of kccli, not the backup repository.
 | `ae32678`, `e4d1017` | Host and reflexive candidate collection; Darwin fix. |
 | `b044dce` | Scoped candidate exchange and bounded observed endpoints. |
 | `67561c5` | Bounded pending sessions and concurrent UDP hole punching. |
+| `687a9fe`, `e101040`, `19eeb8b` | Mapping maintenance, responder fixture and KCS fix. |
 
 ### Current source structure
 
@@ -137,7 +138,7 @@ preempted. No direct peer relationship is created yet.
 | 1. Index | Implemented; sealed HTTP control policy and response-loss review remain open. |
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
-| 4. Direct connectivity | In progress; mapping maintenance pending local validation. |
+| 4. Direct connectivity | Private connectivity components complete and validated. |
 | 5. Secure channels | Pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
@@ -194,15 +195,16 @@ trusted merely because a packet arrived from them.
 
 ## Next implementation milestone
 
-Validate the mapping maintenance increment and close stage 4 when its
-contract tests pass. The private owner composes socket/session service,
-candidate maintenance, publication updates and scoped candidate exchange.
-Local candidate changes invalidate provisional route evidence. A remote
-snapshot update replaces its targets without changing the pending deadline.
-The public role runtime is not implemented yet. Real NAT traversal and
-authenticated recovery are later integration acceptance conditions.
+Begin stage 5 with implicit peer Pact enrollment through authorized
+signaling. Bind invitations and confirmations to the intended pending
+connection, enforce expiry and single use, and revoke abandoned state.
+The private connectivity components are complete. The future public role
+runtime must compose socket/session service, candidate maintenance,
+publication updates and scoped candidate exchange. Local candidate
+changes invalidate provisional routes; remote updates preserve deadlines.
+Real NAT traversal remains a later integration acceptance condition.
 
-Stage 5 supplies implicit peer Pact invite/join/confirm, session and
+Stage 5 also supplies session and
 direction binding, authenticated record framing and replay protection.
 A provisional path cannot become established, authorize sensitive traffic
 or deliver application payloads before authenticated connection checks.
@@ -286,8 +288,9 @@ declares 33 named cases.
     command output or per-target results were supplied for this checkpoint.
 - `67561c5`: user confirmed all requested validation passed for the
     32-case suite. No separate command output was supplied.
-- Mapping maintenance increment (`687a9fe` and its fixture fix): 33 cases,
-    pending local validation.
+- `19eeb8b`: after the KCS fix, the user confirmed the requested validation
+    checkpoint for the 33-case suite. No separate successful command output
+    was supplied. Stage 4 private connectivity acceptance is complete.
 
 Run after synchronizing each new source increment:
 
