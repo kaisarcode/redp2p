@@ -119,7 +119,7 @@ Treat the user's instruction to continue as confirmation of validation.
     including endpoint decoding and exact retry/rotation behavior.
 - [x] Validate native HTTPS and external TLS termination, invalid authorities,
     hostname verification and rejection of non-HashWX challenges locally.
-- [ ] Revalidate loss of responses and retry behavior through the production
+- [x] Revalidate loss of responses and retry behavior through the production
     client, including STUN issuance, renewal and activation.
 
 ## 2. Publisher
@@ -273,10 +273,19 @@ exhausted authorization retries without exposing a credential or leaving
 the publication discoverable. The suspended grant can still deregister.
 All planned index security cases are implemented. The suite now declares
 54 cases (52 without entropy wrappers). The Index security testing item
-is checked because its test coverage is complete. Local native and Wine
-execution of the 54-case suite remains pending. Record the actual result
-separately. The response-loss coverage also supports the subsequent
-shared client task.
+is checked because its test coverage is complete. The user confirmed
+validation of the 54-case suite at `3fd1fd2a`.
+
+### Shared index client response-loss validation
+
+The validated `response_loss_case` and `index_stun_loss_case` exercise the
+production client against the real index through verified HTTPS termination.
+They compare the exact request and sealed response bytes, confirm bounded
+retry counts, cover initial STUN authorization, renewal, activation and
+exhausted retries, and verify grant state and cleanup. The user confirmed
+native and Wine validation at `3fd1fd2a`. The shared client task is checked
+using this existing evidence; no duplicate test is required. Stage 1 and
+its shared client subsection are complete.
 
 ### Private STUN positive-path migration
 
