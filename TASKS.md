@@ -18,12 +18,17 @@ corresponding milestone. Unexecuted validation remains open.
 ## Contract
 
 - [x] Define index, publisher, consumer and publisher-client public handles.
-- [x] Define options, errors, callback lifetimes, ownership and concurrency.
+- [ ] Reconcile options and readiness with index-owned private STUN; remove
+    client STUN configuration and preserve errors, ownership and concurrency.
 - [x] Define bound index port query, publisher registration success and
     backpressure versus oversized-send statuses.
-- [x] Define publication, pending connection and channel state machines.
-- [x] Specify wire operations, bounded encoding and security invariants.
-- [x] Specify retry, restart, timeout, cancellation and cleanup behavior.
+- [ ] Reconcile publication, pending connection and channel state machines
+    with inactive grants, STUN authorization and activation.
+- [ ] Freeze exact sealed STUN operation fields, credential format, endpoint
+    encoding, numeric limits, TTLs, rate policy and activation invariants
+    in the protocol before implementing.
+- [ ] Reconcile retry, renewal, restart, timeout, cancellation and cleanup
+    with STUN credential generations and grant revocation.
 - [x] Verify public contracts against the native backup and agreed exclusions.
 
 ## Protocol codec
@@ -36,7 +41,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement operation, status, flag, version and payload validation.
 - [x] Cover exact bytes, round trips, malformed input, truncation, trailing
     octets, oversized bodies, oversized fields and capacity failures.
-- [x] Preserve the existing registration intent codec and its tests unchanged.
+- [ ] Extend operation validation and codec tests for the three new sealed
+    operations; verify zero-candidate inactive registration encoding.
 
 ## Build foundation
 
@@ -75,12 +81,25 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement registration, global password and VIP admission.
 - [x] Enforce total and reserved seats and active-ID replacement protection.
 - [x] Implement private control credentials and monotonic sequences.
-- [x] Implement authenticated heartbeat, candidate updates and deregistration.
-- [x] Implement public lookup and listing of live publishers.
+- [ ] Gate publication and rendezvous activity on private STUN authorization
+    and activation; preserve authenticated heartbeat and deregistration.
+- [ ] Restrict lookup/list and publisher polling to activated grants; suspend
+    new work on invalid publisher authorization or mapping.
 - [x] Implement per-source and per-publisher connection rate limiting.
 - [x] Enforce per-publisher/global pending limits and signaling byte bounds.
 - [x] Implement scoped pending request retrieval and enrollment signaling.
-- [x] Implement expiry, atomic mutations and cleanup of associated state.
+- [ ] Compose index UDP listener and borrowed libstun server; advertise the
+    public endpoint through protected control.
+- [ ] Implement grant-scoped positive HashWX STUN challenge and credential
+    issuance/renewal with OS entropy and exact sealed retries.
+- [ ] Enforce HMAC-SHA256, silent discard, transaction/source replay policy,
+    bounded per-IP/credential/global traffic and capacity.
+- [ ] Record Binding evidence and verify activation and candidate updates.
+- [ ] Implement expiry, atomic rotation, revocation and cleanup of credentials,
+    challenges, evidence and replay state on every grant removal path.
+- [ ] Test inactive grants, proof policy with registration PoW disabled,
+    credential isolation, invalid HMAC, replay, rate/capacity, entropy failure,
+    rotation, lost responses, activation and cleanup in native and Wine.
 - [x] Test direct HTTP, native HTTPS, external TLS termination, invalid
     certificates, no insecure downgrade and spoofed forwarding headers.
 - [x] Test malformed requests, admission, capacity, authorization, replay,
@@ -92,44 +111,54 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement private HTTPS authority parsing and bounded HTTP/TLS exchanges.
 - [x] Implement HashWX challenge handling and Pact grant enrollment.
 - [x] Implement monotonic authenticated commands and exact transport retries.
+- [ ] Implement sealed STUN challenge, authorize and activate client exchanges,
+    including endpoint decoding and exact retry/rotation behavior.
 - [x] Validate native HTTPS and external TLS termination, invalid authorities,
     hostname verification and rejection of non-HashWX challenges locally.
-- [x] Verify loss of responses and retry behavior through the production client.
+- [ ] Revalidate loss of responses and retry behavior through the production
+    client, including STUN issuance, renewal and activation.
 
 ## 2. Publisher
 
-- [x] Implement private publisher registration and lease maintenance.
-- [x] Implement controlled registration recovery and candidate refresh.
-- [x] Implement bounded authenticated pending-work retrieval and deregistration.
-- [x] Validate publisher lease renewal, updates, recovery and replacement
+- [ ] Implement inactive publisher registration and implicit STUN authorization,
+    authenticated mapping and activation before discovery.
+- [ ] Reconcile lease maintenance, recovery, credential renewal and candidate
+    refresh, suspending discovery when required.
+- [ ] Reconcile bounded authenticated pending-work retrieval and deregistration
+    with activation and STUN revocation.
+- [ ] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
 
 ## 3. Consumer
 
 - [x] Implement private consumer discovery and transport selection by ID.
-- [x] Implement independent index grants, pending deadlines and scoped signaling.
-- [x] Validate consumer discovery, signaling isolation, cancellation and
+- [ ] Implement inactive consumer grants, implicit STUN authorization, mapping
+    and activation within the original deadline before scoped signaling.
+- [ ] Validate consumer discovery, signaling isolation, cancellation and
     timeout cases in the local native and Wine suites.
 
 ## 4. Direct connectivity
 
 - [x] Open a persistent strictly bound UDP socket and query its actual endpoint.
-- [x] Compose optional libstun mapping and datagram transport on that socket.
+- [ ] Compose authenticated index STUN mapping and datagram transport on that
+    socket; remove anonymous/external STUN paths from production clients.
 - [x] Bound socket output and the callback-to-runtime receive queue.
-- [x] Provide mapping poll, keepalive and refresh operations on the same socket.
-- [x] Test no-STUN binding, multidestination sends, source-port preservation,
-    local STUN mapping, refresh and mapping timeout.
-- [x] Collect and validate eligible host and server-reflexive candidates.
-- [x] Exchange bounded candidate sets through scoped signaling and maintain
+- [ ] Provide authenticated mapping poll, keepalive, renewal and refresh on
+    the same socket with grant-scoped credential replacement.
+- [ ] Test strict binding, multidestination sends, source-port preservation,
+    authenticated private index mapping, refresh and mapping timeout.
+- [ ] Collect and validate eligible host and authenticated server-reflexive
+    candidates; require mapping evidence for initial activation.
+- [ ] Exchange bounded candidate sets only after activation and maintain
     observed UDP sources as provisional path evidence in private session state.
 - [x] Implement bounded UDP hole punching, probe scheduling, timeouts and
     provisional route selection. Authentication is required in stage 5.
 - [x] Implement shared publisher transport and bounded per-session dispatch;
     only authorized signaling may create a session.
-- [x] Implement runtime-owned mapping keepalive, refresh scheduling and
-    mapping/path failure handling.
-- [x] Test candidate rejection, concurrent routes, unknown session traffic,
-    mapping changes and failed establishment with a local STUN responder.
+- [ ] Reconcile runtime-owned mapping keepalive, refresh scheduling and
+    mapping/path failure handling with credential expiry and revocation.
+- [ ] Test candidate rejection, concurrent routes, unknown session traffic,
+    mapping changes and failed establishment with the private index responder.
 
 ## 5. Secure channels
 
@@ -141,7 +170,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Verify secure path challenge generation and source-bound expiry.
 - [ ] Exercise OS entropy failure without weakening production behavior.
 - [x] Protect payload and transport-control records.
-- [x] Integrate rendezvous with peer enrollment and authenticated direct
+- [ ] Revalidate rendezvous activation with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
 - [ ] Expose established channels without application-specific trust policy.
 - [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
@@ -169,13 +198,14 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## 7. CLI
 
-- [x] Implement idx command with HTTP/HTTPS listener and index policy options;
-    require TLS identity only for native HTTPS.
+- [ ] Extend idx with private STUN bind/advertised endpoint and positive PoW
+    policy; preserve HTTP/HTTPS and native TLS identity rules.
 - [ ] Implement pub and con commands using the public library only, with
     `id@host[:port]`, implicit verified HTTPS and `--tcp` or `--udp` endpoints.
 - [x] Reject non-HTTPS index client transports and non-HashWX challenges in
     the shared client.
-- [ ] Verify pub/con argument handling preserves those client requirements.
+- [ ] Verify pub/con argument handling preserves those client requirements
+    and needs no manual STUN endpoint or credentials.
 - [ ] Implement local TCP/UDP endpoint composition and independent concurrent
     connections using libnetl's directional TCP API.
 - [x] Implement help, version, argument validation and meaningful exit status.
@@ -188,7 +218,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Reconcile relevant native backup tests with the new implementation.
 - [ ] Verify bounded state, failure cleanup and callback lifetime under load.
 - [ ] Run local native end-to-end tests over native HTTPS and externally
-    terminated HTTPS, with isolated STUN and Pact state.
+    terminated HTTPS, with private index STUN and isolated Pact state.
 - [x] Verify self-contained static archive, shared library and CLI dependencies.
 - [x] Run KCS and resolve introduced violations.
 - [x] Build and test applicable platform targets; record actual results.
@@ -199,6 +229,18 @@ corresponding milestone. Unexecuted validation remains open.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN contract revision
+
+The accepted private STUN design supersedes the optional external STUN
+path and immediate grant activation. PLAN.md and doc/protocol.md record the
+new contract. Reopened tasks require implementation and validation in order;
+prior evidence remains historical. The public libstun 1.0.1 header exposes
+borrowed client/server transport, decode, integrity verification, credentials
+and SHA256 mode. No dependency extension or production implementation is
+included in this revision. The OS entropy fault test at 29b9d271 remains
+pending native and Wine confirmation (45 tests expected); no validation is
+claimed here.
 
 The checkpoints below are historical evidence. Earlier dependency acquisition
 and socket workarounds are superseded by the manifest resolver and libnetl

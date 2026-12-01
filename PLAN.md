@@ -9,6 +9,7 @@ connect concurrently without replacing the publication or each other.
 
 The index coordinates discovery and connection establishment over HTTP, with
 optional TLS supplied by REDP2P or an external reverse proxy or tunnel.
+The index also provides a private authenticated UDP STUN service.
 Application traffic travels directly between peers over UDP. TCP stream
 semantics are provided by librstrm (KCP); UDP retains datagram semantics.
 
@@ -43,7 +44,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 | libkv.c | 1.0.1 | Bounded index and session state where appropriate. |
 | libpow.c | 1.0.1 | Opaque proof-of-work challenges and solutions. |
 | libpact.c | 1.1.0 | Noise enrollment and protected messages. |
-| libstun.c | 1.0.1 | UDP mapping, STUN transactions and datagram I/O. |
+| libstun.c | 1.0.1 | Authenticated STUN Binding client and server over borrowed UDP transport. |
 | librstrm.c | 1.0.1 | Reliable ordered full-duplex KCP streams. |
 | libb64.c | 1.0.1 | Binary encoding only if directly required. |
 
@@ -94,10 +95,11 @@ the handle on return.
 
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
-effort, trusted proxies and optional index TLS. `kc_redp2p_index_port` exposes the
+effort, trusted proxies, private STUN bind and advertised UDP endpoint,
+positive STUN PoW effort, credential lifetime and limits, and optional index TLS. `kc_redp2p_index_port` exposes the
 effective listener port when zero requests an ephemeral port. Publisher and
 consumer options cover the index URL, publication ID, transport, admission
-password, STUN endpoint, local bind address, queue limits, connect timeout,
+password, local bind address, queue limits, connect timeout,
 TLS verification and the callbacks above. The shared TLS option supplies an index certificate and key
 for native HTTPS or CA and host verification for HTTPS clients; no HTTPS
 connection is downgraded to HTTP.
@@ -149,20 +151,24 @@ rules are specified in [Design decisions](doc/protocol.md#design-decisions).
 | Operation | Required behavior |
 | --- | --- |
 | challenge | Issue a bounded, expiring, server-originated PoW challenge. |
-| register | Verify challenge, admission policy and ID availability atomically. |
+| register | Verify challenge, admission policy and ID availability; reserve an inactive publication. |
 | lookup | Resolve only a live publication and its transport/candidates. |
 | list | Return live public publication IDs without private state. |
 | heartbeat | Authenticate owner, reject replay, renew lease and update candidates. |
-| punch request | Admit bounded connection requests for a live publisher. |
+| punch request | Reserve an inactive bounded connection for a live publisher. |
 | punch poll | Authenticate the publisher and retrieve only its pending work. |
 | signaling | Exchange enrollment and connection data scoped to one request. |
 | deregister | Authenticate owner, remove publication and associated pending state. |
+| stun_challenge | Issue a grant-bound HashWX challenge through sealed control. |
+| stun_authorize | Consume the challenge and issue or renew a scoped STUN credential. |
+| activate | Verify the grant, current STUN authorization and successful mapping before activating publication or rendezvous. |
 
 Use public libpow challenge, solve and verify operations; keep challenge
 entities opaque. Always explicitly select HashWX; never accept SHA-256 or AUTO
 as a REDP2P backend. Fail when enabled proof of work cannot use HashWX. `pow_effort` is the public API's expected nonce-attempt
 count, not a difficulty-bit count; it is passed unchanged and zero disables
-challenges. Bind issuance to its intended operation and relevant registration
+registration challenges only. STUN issuance and renewal always require
+positive HashWX effort. Bind issuance to its intended operation and relevant registration
 data in index state, enforce configured effort and expiration, and atomically
 consume valid challenges once. Bound challenge issuance by source and
 globally; prune expired entries and reject capacity exhaustion. Preserve any
@@ -205,9 +211,54 @@ relevant destination restrictions from the backup. Define TTL, cleanup,
 idempotency and failure behavior for every temporary state transition.
 An expired or removed registration must not leave usable pending work.
 
+## Private index STUN service
+
+The index owns the UDP listener through libnetl and composes the libstun
+server over borrowed transport. Advertise a reachable UDP host and port
+through the authenticated index response; HTTP reverse proxies and tunnels
+are independent of the UDP listener. Direct deployments may use the public
+index host and the same numeric TCP/UDP port; deployments with different
+public UDP routing configure the advertised endpoint at the index. No external
+STUN server, manual client credential or client STUN endpoint is supported.
+
+A confirmed but inactive publisher or consumer Pact grant can request a
+bounded, expiring HashWX challenge scoped to that grant and STUN issuance
+or renewal. Consume a valid proof once and return an independent random
+short-term username and key through sealed control over verified HTTPS.
+The positive STUN effort is independent of registration PoW. The index
+records credential expiry, successful Binding evidence and grant ownership.
+Revoke credentials, challenges and replay state on grant removal or expiry.
+Renewal rotates credentials without creating another grant or extending a
+pending connection deadline. Exact authenticated control retries are
+idempotent and do not consume another proof.
+
+Accept only authenticated STUN Binding requests with HMAC-SHA256 and a
+live scoped credential. Use libstun public decoding and integrity APIs
+before dispatching to the server. REDP2P enforces bounded per-source,
+per-credential and global rate/capacity limits, strict request size and
+silent discard of malformed, anonymous, unauthorized or replayed traffic.
+Permit exact same-endpoint retransmissions within bounded replay state;
+reject a reused transaction ID with a different endpoint or request. No
+credential is issued or renewed over UDP. Do not implement cryptography or
+extend libstun unless an actual public API limitation is demonstrated.
+
+Activation requires the grant's current authorization and a successful
+Binding on its actual peer UDP socket. Validate its advertised reflexive
+candidate against the index's observed endpoint. A failed initial mapping
+leaves the reservation inactive until bounded retry or cleanup. Loss of a
+publisher's valid mapping or authorization suspends discovery and new work
+until refreshed; existing authenticated direct channels remain independent.
+A consumer grant is retired at channel establishment, revoking its STUN
+credential; the established path uses direct peer traffic, with a fresh
+rendezvous required for a replacement mapping. No grant lifetime is extended
+solely by STUN traffic.
+
 ## Publisher and consumer lifecycle
 
-A publisher owns the registration, control credential, heartbeat and
+A publisher reserves its ID with an empty candidate set, confirms Pact,
+obtains STUN authorization, maps its bound socket and activates with valid
+candidates before becoming discoverable. A publisher owns the registration,
+control credential, heartbeat and
 signaling runtime, UDP transport and independent client sessions. Its ID
 must remain available while existing consumers are connected. Renew before
 expiry, recover registration when possible without taking over another
@@ -215,8 +266,10 @@ owner's ID, update mappings and deregister on orderly close. The publication,
 pending connection and channel state machines are specified in
 [Design decisions](doc/protocol.md#design-decisions).
 
-A consumer resolves the publisher ID, requests a connection, exchanges
-validated candidates and completes establishment within a bounded timeout.
+A consumer resolves the publisher ID, reserves an inactive connection,
+confirms its independent Pact grant, obtains STUN authorization, maps its
+bound socket and activates the rendezvous before candidate exchange or
+publisher polling. All steps share the original bounded timeout.
 The consumer does not consume a publisher registration seat.
 
 Use a distinct unguessable connection identifier and bounded handshake
@@ -232,10 +285,11 @@ publication.
 ## UDP path and session dispatch
 
 Use libnetl 1.2.1 as the sole UDP socket owner in explicit bind mode.
-Query the actual local endpoint with `kc_netl_local()`. Compose optional
+Query the actual local endpoint with `kc_netl_local()`. Compose authenticated
 libstun mapping transactions through borrowed transport on this socket.
-Host-only operation remains possible without STUN; filter wildcard and
-other ineligible addresses before advertising candidates. Support host,
+Initial activation requires private STUN authorization and mapping; host
+candidates supplement the reflexive candidate. Filter wildcard and other
+ineligible addresses before advertising candidates. Support host,
 server-reflexive and index-observed candidates without TURN. Select viable
 direct routes using bounded, authenticated connection checks and
 retry/timeouts. Do not treat an observed IP and declared port as proof of a
@@ -341,7 +395,7 @@ The index command configures an HTTP or HTTPS listener, certificate and key
 only for native TLS,
 admission policy, seats, TTL and PoW. Publisher and consumer commands accept
 a compact `id@host[:port]` address, implicit verified HTTPS, trust configuration
-and optional STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
+and no client STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
 also accepting `HOST:PORT` and bracketed IPv6. Bare local ports bind or connect
 to loopback. Use concise long options for additional configuration.
 The publisher bridges to a local TCP or UDP service; the consumer exposes
@@ -360,16 +414,18 @@ precede the eight functional stages. TASKS.md records their detailed
 acceptance conditions and implementation evidence.
 
 1. **Index.** Implement the index, admission policy, bounded signaling,
-    HTTPS index client and authenticated index control. Test transport,
-    authorization, capacity, leases and retries.
+    HTTPS index client and authenticated index control, private UDP STUN,
+    grant-bound PoW authorization and inactive-to-active gates. Test
+    transport, authorization, capacity, leases and retries.
 2. **Publisher.** Implement the private publication lifecycle:
-    registration, renewal, recovery, candidate updates, pending work and
-    deregistration. Validate independently of direct channels.
+    inactive registration, authorization, activation, renewal, recovery,
+    candidate updates, pending work and deregistration. Validate independently of direct channels.
 3. **Consumer.** Implement discovery, protocol selection, independent
-    grants, scoped rendezvous signaling, deadlines and cancellation.
+    inactive grants, STUN authorization, activation, scoped rendezvous
+    signaling, deadlines and cancellation.
     Validate independently of direct channels.
-4. **Direct connectivity.** Compose strict UDP bind and optional STUN on
-    the same socket; gather and exchange validated candidates, implement
+4. **Direct connectivity.** Compose strict UDP bind and authenticated
+    index STUN on the same socket; gather and exchange validated candidates, implement
     bounded UDP hole punching, provisional route selection and session
     multiplexing. Keep mapping maintenance and receive resources bounded.
     Establishment remains gated on the authenticated checks in stage 5.
@@ -404,7 +460,7 @@ backpressure, half-close, concurrency and cleanup.
 
 Exercise direct HTTP, native HTTPS and external TLS termination over an
 HTTP backend, including trusted-proxy handling and rejection of spoofed
-forwarding headers. Use a local STUN responder, test TLS credentials and isolated
+forwarding headers. Use the local private index STUN responder, test TLS credentials and isolated
 Pact state to make local integration tests reproducible. Test independent
 idx, pub and con processes. Local tests are not evidence of interoperability
 across all NAT configurations; record actual network and platform results.

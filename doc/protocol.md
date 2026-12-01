@@ -7,11 +7,14 @@ contracts of the
 behavioral reference. The public API is defined in `src/libredp2p.h`. The
 private binary envelope, bounded field codec, HTTP/TLS transport, index
 operations and authenticated rendezvous are implemented. Publisher and
-consumer runtimes and direct peer connections remain future work.
+consumer public runtimes remain future work. The private STUN contract
+below supersedes the previously implemented optional STUN and activation
+behavior; the existing implementation is pending reconciliation.
 
 ## Topology
 
-- The index provides HTTP signaling and discovery, with optional TLS.
+- The index provides HTTP signaling and discovery, with optional TLS,
+    and an authenticated private UDP STUN responder.
 - A publisher registers a service and remains available for new connections.
 - Multiple consumers connect independently to the same publisher ID.
 - Each connection has independent transport, cryptographic and lifecycle state.
@@ -74,7 +77,7 @@ sequencing, replay handling and cleanup; each dependency supplies only its
 public, stated mechanism. The native JSON/HMAC and control-secret encryption
 format is not reproduced and no compatibility with it is claimed.
 
-### Verified local endpoints and optional STUN
+### Verified local endpoints and private STUN
 
 libnetl 1.2.1 provides strict UDP bind and an actual local endpoint query.
 The existing TCP index uses its bounded random-port selection for zero
@@ -87,10 +90,10 @@ with `KC_NETL_UDP_BIND`. A zero port requests an OS-assigned port;
 terminal. The requested port and a remote peer's port are never used as
 proof of a bound local endpoint.
 
-STUN is optional. When configured, libstun uses a borrowed transport
-that sends on this same socket. The owning runtime dispatches correlated
-STUN responses and drives polling, refresh and keepalive. A failed mapping
-does not close the local socket. The private UDP transport bounds its
+STUN is provided exclusively by the index. libstun uses a borrowed transport
+that sends on this same socket. The owning runtime dispatches authenticated,
+correlated responses and drives polling and refresh. A failed mapping does
+not close the local socket, but initial activation requires a valid mapping. The private UDP transport bounds its
 receive queue to 16 datagrams and its output queue to 1 MiB. Non-STUN
 datagrams are untrusted runtime input, not application messages.
 
@@ -99,6 +102,82 @@ bound port. Wildcard addresses are not advertised; server-reflexive
 candidates require a successful Binding transaction. A TCP index source
 address and a declared UDP port are not proof of UDP reachability.
 Session authentication and direct candidate checks precede delivery.
+
+### Private STUN authorization and activation
+
+The index binds a separate UDP listener through libnetl and passes a borrowed
+transport to kc_stun_server. The authenticated control response advertises
+its public UDP endpoint, independently of HTTP/TLS termination. For direct
+deployments the public index host and numeric TCP/UDP port may coincide;
+the index can configure a different UDP bind and advertised endpoint.
+Clients never configure an external STUN server or manual credentials.
+
+1. Register with zero candidates or request rendezvous. Reserve bounded
+    inactive state and complete Pact enrollment through protected HTTPS.
+    Reserved IDs count against seats; inactive connections count against
+    pending limits. Neither is discoverable or pollable.
+2. Send sealed stun_challenge for issuance or renewal. Bind the opaque
+    HashWX challenge to the grant, role, publication/connection, purpose
+    and credential generation; expire it within the grant lifetime.
+3. Send sealed stun_authorize with the challenge and proof. Verify and
+    consume once. Return the advertised endpoint, random independent
+    username and key, and bounded credential lifetime through sealed
+    control. STUN effort has a mandatory positive minimum independent of
+    registration effort. Entropy failure leaves no usable credential.
+4. Perform authenticated Binding from the actual bound peer UDP socket.
+    Accept only a verified response from the advertised endpoint with the
+    matching transaction ID and HMAC-SHA256. The server records the observed
+    endpoint as evidence scoped to the current credential.
+5. Send sealed activate with the candidate snapshot. Require a current
+    confirmed grant, valid STUN authorization and successful Binding
+    evidence matching the reflexive candidate. Atomically activate the
+    publication or make the pending connection eligible for publisher
+    polling. Reject all pre-activation signaling and candidate admission.
+
+Use kc_stun_decode, kc_stun_verify_integrity and the public message
+attributes to require exactly one username and SHA256 integrity attribute
+and reject SHA1-only or ambiguous authentication. Verify the complete
+request before dispatch to kc_stun_server_receive; configure
+KC_STUN_HMAC_SHA256 and resolve credentials only from live grant state.
+The borrowed send callback permits responses only to the admitted source.
+Unauthenticated, malformed, expired, revoked or rate-limited requests
+produce no datagram, including errors. Bound input bytes before decoding,
+state allocation, response bytes and per-source, per-credential and global
+traffic. Do not create state for unknown usernames.
+
+Replay state is bounded by count, bytes and TTL and keyed by credential
+generation and 96-bit transaction ID. A byte-identical authenticated retry
+from the same source IP and UDP port may receive the cached response under
+the traffic limits; a changed request or source for the same transaction
+is discarded. Do not evict live replay entries to accept more transactions;
+fail closed at capacity. Recheck credential validity before sending a
+cached response. No new proof is needed for Binding retransmissions.
+
+Renew credentials using a new sealed challenge and proof; exact control
+retries return the same sealed response without rotating twice. Replace
+the previous generation atomically; cancel its transactions, clear its
+replay state and reject its datagrams. Obtain fresh Binding evidence before
+using a renewed credential for activation or candidate updates. Renewal
+does not extend the grant or pending deadline. Retire credential, mapping
+evidence, challenges and replay state on grant cancellation, deregistration,
+expiry or index restart; release all state on close. Synchronize grant
+revocation and UDP admission so no response can be authorized after removal.
+
+The publisher maintains its authorization and mapping while its publication
+lives. On loss, suspend new discovery/pending work until refreshed and
+reactivated; established authenticated routes remain independent. The
+consumer's original pending deadline includes authorization and Binding.
+Retiring the consumer rendezvous at establishment revokes its STUN
+credential. Established consumer paths rely on direct peer traffic; a
+replacement mapping requires a new authorized rendezvous. STUN activity
+never renews a publication lease or pending deadline.
+
+The three new sealed operations extend the existing 12-octet envelope:
+stun_challenge (10), stun_authorize (11), activate (12). Use the existing
+control context and exact-retry rules. Freeze exact inner field ordering,
+lengths, numeric defaults and bounds in this document before implementing
+the codec and handlers; the historical implemented request table below
+describes the pre-STUN revision only.
 
 ### Handle lifetime and termination
 
@@ -122,16 +201,18 @@ callback observes freed state.
 | Publication | Meaning and next states |
 | --- | --- |
 | NEW | Options validated; no index state. Moves to REGISTERING. |
-| REGISTERING | Challenge solved, intent sent, enrollment pending. Moves to ACTIVE or FAILED. |
-| ACTIVE | Registration and enrollment accepted, lease running, consumers admitted. Moves to RENEWING or RECOVERING. |
+| REGISTERING | Challenge solved, intent sent, enrollment pending. Moves to INACTIVE or FAILED. |
+| INACTIVE | ID reserved, enrollment confirmed; acquire STUN authorization, map and activate within the reservation deadline. Moves to ACTIVE or FAILED. |
+| ACTIVE | Activation accepted, lease running, consumers admitted. Moves to RENEWING or RECOVERING. |
 | RENEWING | Heartbeat in flight; externally still ACTIVE. Returns to ACTIVE or moves to RECOVERING. |
-| RECOVERING | Lease response lost or expired; re-registers only when the index confirms the ID is free. Moves to ACTIVE with a fresh credential, or FAILED on conflict. |
+| RECOVERING | Lease response lost or expired; re-registers only when the index confirms the ID is free. Moves through INACTIVE with a fresh grant, or FAILED on conflict. |
 | DEREGISTERING | Orderly delete attempted best effort. Moves to CLOSED. |
 | FAILED / CLOSED | No further callbacks; an owned handle stays valid until close. |
 
 | Pending connection | Meaning and next states |
 | --- | --- |
-| RECEIVED | Rate, policy and live-publication checks pass. Moves to QUEUED or CLOSED. |
+| RECEIVED | Rate, policy and live-publication checks pass. Moves to INACTIVE or CLOSED. |
+| INACTIVE | Slot reserved; confirm Pact, obtain STUN authorization, map and activate before poll or signaling. Moves to QUEUED or EXPIRED. |
 | QUEUED | One bounded slot with unguessable connection ID and TTL, scoped to one publisher. Moves to DELIVERED or EXPIRED. |
 | DELIVERED | Retrieved once by the owning publisher. Moves to AUTHORIZED or CLOSED. |
 | AUTHORIZED | Enrollment and candidate exchange bound to that ID. Moves to CLOSED when the channel is established. |
@@ -140,7 +221,7 @@ callback observes freed state.
 | Connection and channel | Meaning and next states |
 | --- | --- |
 | DISCOVERING | Lookup pending; consumer only. Moves to REQUESTING. |
-| REQUESTING | Punch request sent; consumer only. Moves to WAITING. |
+| REQUESTING | Punch request, Pact confirmation, STUN authorization, Binding and activation; consumer only. Moves to WAITING or FAILED. |
 | WAITING | Bounded poll for the pending slot; consumer only. Moves to ENROLLING or FAILED. |
 | ENROLLING | Pact invite/join/confirm through authorized signaling. Moves to PROBING or FAILED. |
 | PROBING | Bounded authenticated candidate checks. Moves to ESTABLISHED or FAILED. |
@@ -208,6 +289,9 @@ payload bound, an arithmetic overflow, any truncation and any trailing octet.
 | punch_poll | 7 |
 | signaling | 8 |
 | deregister | 9 |
+| stun_challenge | 10 |
+| stun_authorize | 11 |
+| activate | 12 |
 
 | Wire status | Public status | Wire status | Public status |
 | --- | --- | --- | --- |
@@ -241,6 +325,9 @@ before verification or decryption.
 | punch_poll | Sealed control frame; returns only pending work owned by that publisher. |
 | signaling | Connection ID and enrollment or candidate record; one-use exchange scoped to that connection. |
 | deregister | Sealed control frame; removes the publication and all associated state. |
+| stun_challenge | Sealed control frame; returns a grant-bound HashWX challenge. |
+| stun_authorize | Sealed control frame; consumes proof and issues or renews STUN credentials. |
+| activate | Sealed control frame; verifies mapping evidence and activates the grant with validated candidates. |
 
 Payload fields are validated before allocation: IDs follow the 1..63
 alphanumeric grammar, candidates use the registration codec, connection IDs
@@ -253,7 +340,7 @@ challenges and no conversion is performed. HTTP status carries the
 transport-level outcome; the body status field carries the public REDP2P
 status.
 
-### Implemented index behavior
+### Implemented index behavior (before private STUN)
 
 The index listener accepts one bounded HTTP/1.1 request per TCP connection,
 rejects conflicting, chunked, oversized and truncated framing, and closes the
@@ -312,7 +399,8 @@ verified native TLS session through `kc_tls_open`, or HTTPS terminated by an
 explicitly trusted proxy whose backend hop is also protected and whose client
 address information is trusted only for source policy. Protected signaling
 is required for register, punch_req, heartbeat, punch_poll, signaling and
-deregister, including every Pact-sealed control frame. Unprotected HTTP
+deregister, stun_challenge, stun_authorize and activate, including every
+Pact-sealed control frame. Unprotected HTTP
 supports only unsealed challenge, lookup and list. Reject unprotected
 control frames with KC_REDP2P_EAUTH and no sealed response before control
 authentication, replay-cache lookup or command mutation. An exact retry
@@ -340,7 +428,8 @@ Credential establishment uses Pact only inside protected signaling:
 3. The index calls `kc_pact_seal` for responses and the publisher calls it for
     requests. Receivers use `kc_pact_size` and `kc_pact_unseal`; plaintext
     control records are never accepted. `publisher_open` returns only after
-    registration, enrollment and the first authenticated heartbeat.
+    registration, enrollment private STUN authorization, successful mapping, activation and the first
+authenticated heartbeat.
 
 UID direction is explicit. The index is the inviter: the UID returned by
 `kc_pact_invite` is the remote publisher UID at the index and the local UID at
@@ -552,11 +641,16 @@ delivered by the pending-session module.
 ## Mapping maintenance
 
 The transport owner calls maintenance after servicing the shared socket.
-A successful binding schedules keepalive every 15 seconds and a new binding
-after 60 seconds. While a refresh is pending the previous successful mapping
+For an authorized grant, a successful Binding schedules authenticated
+Binding keepalive every 15 seconds and mapping refresh after 60 seconds.
+Renew the credential before expiry using sealed control and fresh HashWX
+proof. Do not use anonymous indications or external STUN. While a refresh is pending the previous successful mapping
 is retained provisionally. A failed transaction withdraws it and schedules
 a retry after five seconds. Keepalive send failure brings refresh forward.
-Mapping failure alone does not close or rebind the transport.
+Mapping failure alone does not close or rebind the transport. Suspend
+publisher discovery and new pending work when current authorization or
+mapping is invalid. Consumer mapping maintenance ends when the grant is
+retired; established routes remain independent.
 
 Candidate maintenance gathers host addresses at most every five seconds
 unless the mapping changes sooner. It reports candidate snapshot changes
@@ -699,8 +793,8 @@ serialize access and keep application admission separate from path proof.
 
 The private connection controller composes the existing index and UDP
 components without owning the shared transport. The consumer discovers
-the publisher, creates its authorized pending rendezvous, and reserves a
-session slot. The publisher reserves an ID delivered by authenticated
+the publisher, creates an inactive pending rendezvous, obtains private STUN authorization,
+maps and activates it, and reserves a session slot. The publisher reserves an ID delivered by authenticated
 polling before consuming its mailbox. The consumer posts its candidate
 snapshot, the publisher consumes it and posts its own, and both progress
 to the enrollment exchange. The publisher's invitation can only occupy
