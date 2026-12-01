@@ -17,6 +17,7 @@
 #include "transport.h"
 #include "candidate.h"
 #include "session.h"
+#include "enrollment.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -343,10 +344,10 @@ static int setup(void) {
  * @return Nonzero for clean state.
  */
 static int cleanup(void) {
-    const char *sides[] = {"index", "client"};
+    const char *sides[] = {"index", "client", "publisher", "consumer"};
     const char *dirs[] = {"pending", "peers", "local"};
     char path[600];
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
         for (size_t j = 0; j < 3; ++j) {
             snprintf(path, sizeof(path), "%s/%s/%s", test_root, sides[i], dirs[j]);
             remove_dir(path);
@@ -1992,6 +1993,165 @@ static int consumer_deadline_case(void) {
         == KC_REDP2P_ECLOSED && !body && !length;
 }
 
+/**
+ * Check that two enrolled credentials encrypt and decrypt in both directions.
+ * @return Nonzero on success.
+ */
+static int peer_message(redp2p_enrollment *from, redp2p_enrollment *to) {
+    const uint8_t payload[] = {5, 0, 7};
+    void *sealed = NULL, *plain = NULL;
+    size_t size = 0, length = 0;
+    int ok = from->remote && to->remote &&
+        !strcmp(from->remote, to->local) &&
+        !strcmp(from->local, to->remote) &&
+        !kc_pact_seal(from->grant->trust, from->remote,
+            payload, sizeof(payload), &sealed, &size) &&
+        !kc_pact_unseal(to->grant->trust, to->local, sealed, size,
+            &plain, &length) && length == sizeof(payload) &&
+        !memcmp(plain, payload, length);
+    kc_pact_free(sealed);
+    kc_pact_free(plain);
+    return ok;
+}
+
+/**
+ * Exercise real scoped enrollment, cross-confirmation and local expiry.
+ * @return Nonzero on success.
+ */
+static int enrollment_case(int scenario) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *publisher = NULL, *consumer = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_rendezvous a = {0}, b = {0};
+    redp2p_enrollment pa = {0}, pb = {0}, ca = {0}, cb = {0};
+    redp2p_registration reg = {"Enroll", KC_REDP2P_UDP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_pending_batch batch;
+    uint16_t port;
+    char address[64], retired[KC_PACT_UID_SIZE + 1] = {0};
+    void *body = NULL;
+    size_t length = 0;
+    int ok = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 30000) ||
+        !use_store("publisher") || kc_pact_init(&publisher) ||
+        redp2p_publication_open(&pub, &target, publisher, &reg, NULL) ||
+        !use_store("consumer") || kc_pact_init(&consumer) ||
+        redp2p_rendezvous_open(&a, &target, consumer, reg.id, 0) ||
+        redp2p_rendezvous_open(&b, &target, consumer, reg.id, 0))
+        goto done;
+    pub.poll_at = 0;
+    if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
+        redp2p_enrollment_open(&pa, &target, &pub.grant, a.connection,
+            a.expires_at) ||
+        redp2p_enrollment_open(&pb, &target, &pub.grant, b.connection,
+            b.expires_at) ||
+        redp2p_enrollment_open(&ca, &target, &a.grant, a.connection,
+            a.expires_at) ||
+        redp2p_enrollment_open(&cb, &target, &b.grant, b.connection,
+            b.expires_at) ||
+        pa.expires_at != a.expires_at || ca.expires_at != a.expires_at ||
+        !strcmp(pa.remote, pb.remote) ||
+        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&pa) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&pb) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&cb) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&cb) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    if (scenario == 1) {
+        if (redp2p_signal_take(&target, &pub.grant, a.connection,
+            &body, &length) || length <= 2 + strlen(reg.id) + 32)
+            goto done;
+        if (redp2p_signal_post(&target, &a.grant, b.connection,
+            body, length) != KC_REDP2P_EAUTH ||
+            redp2p_signal_post(&target, &a.grant, a.connection,
+                body, length)) goto done;
+        void *original = NULL;
+        size_t n = 0;
+        if (redp2p_signal_take(&target, &pub.grant, b.connection,
+            &original, &n)) {
+            kc_pact_free(original);
+            goto done;
+        }
+        kc_pact_free(original);
+        memcpy((uint8_t *)body + 2 + strlen(reg.id), b.connection, 32);
+        strcpy(retired, pb.remote);
+        if (redp2p_signal_post(&target, &b.grant, b.connection,
+            body, length) ||
+            redp2p_enrollment_service(&pb) != KC_REDP2P_EAUTH ||
+            pb.remote || !kc_pact_revoke(publisher, retired))
+            goto done;
+    } else if (scenario == 2) {
+        strcpy(retired, pb.remote);
+        pb.expires_at = 0;
+        if (redp2p_enrollment_service(&pb) != KC_REDP2P_ETIMEOUT ||
+            pb.remote || !kc_pact_revoke(publisher, retired)) goto done;
+    } else {
+        if (redp2p_enrollment_service(&pb) != KC_REDP2P_NOT_FOUND ||
+            redp2p_enrollment_service(&pb) ||
+            redp2p_enrollment_service(&cb) ||
+            !peer_message(&pb, &cb) || !peer_message(&cb, &pb)) goto done;
+    }
+    if (redp2p_enrollment_service(&pa) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(&pa) ||
+        redp2p_enrollment_service(&ca) ||
+        !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
+    if (!scenario) {
+        if (redp2p_enrollment_close(&pb) ||
+            redp2p_enrollment_close(&cb) ||
+            !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
+    }
+    ok = 1;
+done:
+    kc_pact_free(body);
+    if (redp2p_enrollment_close(&pa)) ok = 0;
+    if (redp2p_enrollment_close(&pb)) ok = 0;
+    if (redp2p_enrollment_close(&ca)) ok = 0;
+    if (redp2p_enrollment_close(&cb)) ok = 0;
+    if (redp2p_rendezvous_close(&a)) ok = 0;
+    if (redp2p_rendezvous_close(&b)) ok = 0;
+    if (redp2p_publication_close(&pub)) ok = 0;
+    kc_pact_close(publisher);
+    kc_pact_close(consumer);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Verify concurrent peer relationships and independent revocation.
+ * @return Nonzero on success.
+ */
+static int enrollment_success_case(void) {
+    return enrollment_case(0);
+}
+
+/**
+ * Reject a substituted confirmation without consuming the other invitation.
+ * @return Nonzero on success.
+ */
+static int enrollment_cross_case(void) {
+    return enrollment_case(1);
+}
+
+/**
+ * Reject a confirmation after its local invitation deadline.
+ * @return Nonzero on success.
+ */
+static int enrollment_expiry_case(void) {
+    return enrollment_case(2);
+}
+
 typedef struct {
     size_t count;
     redp2p_udp_endpoint source;
@@ -2571,6 +2731,9 @@ int main(void) {
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
         {"consumer: expired pending operations and close", consumer_deadline_case},
+        {"peer enrollment: concurrent scoped relationships", enrollment_success_case},
+        {"peer enrollment: cross-connection confirmation", enrollment_cross_case},
+        {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},

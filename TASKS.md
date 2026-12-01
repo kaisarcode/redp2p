@@ -642,3 +642,24 @@ Eight pins advance; libpact remains at v1.1.0.
 The manifest, plan dependency baseline and handover reflect the exact
 published tags. No REDP2P implementation or acceptance item changed.
 Consumer integration validation remains pending (34 declared cases).
+
+### Private peer enrollment
+
+Implemented a private enrollment state machine after candidate exchange.
+Publisher invite, consumer join and scoped confirmation, and publisher
+ack use the existing authorized index mailbox. Records carry the exact
+publication and connection context; confirmation and ack contain
+Pact-sealed domain-separated proofs of context, direction and both UIDs.
+The state retains one invite or confirmation for a busy mailbox retry,
+uses the original monotonic pending deadline capped at 30 seconds,
+and revokes only its own credential on failure, expiry or close.
+No public API or dependency contract changes. The owner must preserve
+one enrollment per pending connection, serialize grant access, retire
+the index slot separately and retry failed local revocation.
+
+Added three artifact cases for concurrent peer credentials, cross-session
+confirmation with unauthorized mailbox use, and expiry before confirmation.
+The suite declares 37 cases. The prior dependency-only checkpoint has no
+separate test evidence. Local KCS, build and test validation of this
+increment remain pending. Direct route authentication, peer record framing,
+replay and public runtime composition remain open.

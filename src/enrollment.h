@@ -1,0 +1,55 @@
+/**
+ * enrollment.h - Scoped peer Pact enrollment.
+ * Summary: Manage one connection's expiring peer relationship.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef REDP2P_ENROLLMENT_H
+#define REDP2P_ENROLLMENT_H
+
+#include "rendezvous.h"
+
+typedef struct {
+    redp2p_index_target target;
+    redp2p_index_grant *grant;
+    char connection[33];
+    char local[KC_PACT_UID_SIZE + 1];
+    char *remote;
+    uint64_t expires_at;
+    unsigned phase;
+    int failure;
+    size_t size;
+    uint8_t wire[REDP2P_SIGNAL_MAX];
+} redp2p_enrollment;
+
+/**
+ * Start one authorized enrollment after both candidate mailboxes drain.
+ * Borrow the grant; its owner serializes access and preserves its lifetime.
+ * Supply the original absolute monotonic deadline, never a renewed one.
+ * Zero-initialize state and close it even if initialization fails.
+ * @return Status.
+ */
+int redp2p_enrollment_open(redp2p_enrollment *peer,
+    const redp2p_index_target *target, redp2p_index_grant *grant,
+    const char *connection, uint64_t deadline);
+
+/**
+ * Drive one scoped mailbox operation and its local transition.
+ * OK means enrolled, NOT_FOUND means pending; other errors are terminal.
+ * Ready credentials remain owned until close. Direct route checks follow.
+ * @return Status.
+ */
+int redp2p_enrollment_service(redp2p_enrollment *peer);
+
+/**
+ * Revoke only this enrollment's owned relationship and wipe its buffers.
+ * Keep the state on local revocation failure so cleanup can be retried.
+ * The owner separately retires the index rendezvous.
+ * @return Status.
+ */
+int redp2p_enrollment_close(redp2p_enrollment *peer);
+
+#endif

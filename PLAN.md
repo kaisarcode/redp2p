@@ -267,7 +267,9 @@ a trusted backend hop, or another independently protected transport. Plain
 HTTP over an untrusted path does not provide that protection.
 Keep invitation and confirmation details out of the public application API
 and CLI. Enforce one-use enrollment, timeout, confirmation binding and
-revocation on failed or completed lifecycles as appropriate. Manage Pact's
+revocation on failed or completed lifecycles as appropriate. Limit the
+invitation to the original pending connection deadline, capped at 30 seconds;
+no separate invitation TTL setting. Manage Pact's
 persistent scoped records explicitly; do not leave unbounded abandoned
 invitations or per-connection trust state.
 

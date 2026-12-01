@@ -573,4 +573,38 @@ The pinned libpact 1.1.0 release rejects occupied UIDs under the store
 lock without allocating outputs or modifying the existing relationship.
 The caller retains the first confirmation for signaling retries.
 REDP2P owns invitation expiry and abandoned enrollment cleanup.
-Peer enrollment remains pending consumer integration validation.
+The private enrollment implementation is described below; integration
+validation remains pending.
+
+## Peer enrollment exchange
+
+After both candidate snapshots are consumed, the owner initializes one
+enrollment per authorized pending connection. The publisher invites and
+the consumer joins. The signaling header contains the type byte, one
+publication-length byte, the publication identifier, and the exact 32
+lowercase hexadecimal connection bytes.
+
+- Type 2: invited endpoint UID (36 bytes) followed by the opaque code.
+- Type 3: inviter UID (36 bytes), two-byte big-endian confirmation length,
+    opaque confirmation, and Pact-sealed confirmation proof.
+- Type 4: Pact-sealed acknowledgment proof.
+
+The sealed proof contains the ASCII domain REDP2P-ENROLL-v1, the same
+canonical signaling header, sender UID and recipient UID. The publisher
+confirms against the remote UID it owns, validates the confirmation proof,
+then seals the acknowledgment for that remote UID. The consumer verifies
+the acknowledgment before reporting readiness. Exact framing, kind and
+context are checked before processing opaque Pact values. The index remains
+the trusted signaling intermediary. No private Pact encoding is inspected.
+
+The caller supplies the original monotonic pending deadline; enrollment
+caps it at 30 seconds from opening and never extends it. Check before
+and after mailbox operations, including before processing received data.
+Mailbox pressure retains the original outgoing record. Transport errors,
+malformed or unauthenticated records and expiry terminate the attempt,
+wipe buffered messages and revoke the owned peer credential. Closing
+revokes established or pending credentials; failed revocation retains
+ownership for retry. The owner separately retires the index relationship.
+No invitation TTL is exposed in the public API. Credential readiness is
+not direct route establishment. Authenticated path checks and payload
+framing follow in later increments.
