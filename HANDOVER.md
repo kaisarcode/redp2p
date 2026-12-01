@@ -20,8 +20,9 @@ The user validated the 58-case maintenance suite. Stage 4 implementation
 and coverage are complete and the updated private index integration tests
 are user-validated at `8e26dd39`. Stage 5 rendezvous, peer enrollment and
 authenticated route revalidation is complete. Existing private channel
-exposure satisfies the application-independent trust contract. Continue
-with Stage 5 security and isolation test coverage.
+exposure satisfies the application-independent trust contract. Stage 5
+security and isolation coverage is complete using the validated suite.
+Continue with application admission before sensitive data transmission.
 
 ## Repository and scope
 
@@ -174,7 +175,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
-| 5. Secure channels | Private channel exposure complete; security and admission tests next. |
+| 5. Secure channels | Security and isolation coverage complete; admission validation next. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |

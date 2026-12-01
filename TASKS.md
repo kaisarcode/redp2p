@@ -177,7 +177,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Revalidate rendezvous activation with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
 - [x] Expose established channels without application-specific trust policy.
-- [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
+- [x] Test tampering, replay, cross-session substitution, unauthorized signaling,
     failed enrollment, revocation and independent concurrent sessions.
 - [ ] Verify that application admission can occur before sensitive data is sent.
 
@@ -233,6 +233,26 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Secure channel security and isolation coverage
+
+Reviewed the existing tests at the user-validated `8e26dd39` checkpoint.
+`peer_records_case` rejects altered and truncated records, wrong direction,
+wrong connection, substituted connection identifiers, duplicate records
+and records outside the replay window. `peer_route_case` rejects premature
+payloads and wrong-source, expired and replayed path responses.
+`enrollment_cross_case` rejects unauthorized cross-slot signaling and
+substituted confirmation, revokes the failed enrollment and leaves the
+other relationship usable. `enrollment_expiry_case` verifies expiry and
+credential revocation. `consumer_rendezvous_case` rejects cross-grant
+mailbox access and cancellation. `secure_sessions_case` exercises concurrent
+authenticated routes on the actual private-STUN-activated sockets, rejects
+cross-session traffic and verifies independent session removal. The
+connection timeout, obsolete candidate and revoked mapping cases verify
+owned credential cleanup without stopping the publication. The private
+STUN security case verifies credential isolation, rotation and revocation.
+All required coverage is present in the validated 58-case suite; no
+additional test cases or source changes are required.
 
 ### Established channel exposure
 
