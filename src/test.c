@@ -5812,12 +5812,25 @@ static int public_channels_check(int mode) {
     phase = "surviving consumer transfer";
     if (kc_redp2p_consumer_send(two, "more", 4) ||
         !public_bytes(&b, "twomore")) goto done;
-    phase = "reconnection";
+    phase = "reconnection open";
     c.userdata = &z;
-    if (kc_redp2p_consumer_open(&three, &c) ||
-        !public_count(&publisher.connected, 3) ||
-        kc_redp2p_consumer_send(three, "new", 3) ||
-        !public_bytes(&z, "new")) goto done;
+    int reconnect = kc_redp2p_consumer_open(&three, &c);
+    if (reconnect) {
+        fprintf(stderr, "reconnection open: %s (%d)\n",
+            kc_redp2p_strerror(reconnect), reconnect);
+        goto done;
+    }
+    phase = "reconnection admission";
+    if (!public_count(&publisher.connected, 3)) goto done;
+    phase = "reconnection send";
+    reconnect = kc_redp2p_consumer_send(three, "new", 3);
+    if (reconnect) {
+        fprintf(stderr, "reconnection send: %s (%d)\n",
+            kc_redp2p_strerror(reconnect), reconnect);
+        goto done;
+    }
+    phase = "reconnection receive";
+    if (!public_bytes(&z, "new")) goto done;
     phase = "publisher-wide shutdown";
     kc_redp2p_publisher_close(pub);
     pub = NULL;
@@ -5832,7 +5845,15 @@ static int public_channels_check(int mode) {
         !atomic_load(&a.failed) && !atomic_load(&b.failed) &&
         !atomic_load(&z.failed);
 done:
-    if (!ok) fprintf(stderr, "public channel failure: %s\n", phase);
+    if (!ok) {
+        fprintf(stderr, "public channel failure: %s\n", phase);
+        fprintf(stderr, "publisher: connected=%d disconnected=%d error=%d\n",
+            atomic_load(&publisher.connected),
+            atomic_load(&publisher.disconnected), atomic_load(&publisher.failed));
+        fprintf(stderr, "third consumer: bytes=%u eof=%d disconnected=%d error=%d\n",
+            atomic_load(&z.size), atomic_load(&z.eof),
+            atomic_load(&z.disconnected), atomic_load(&z.failed));
+    }
     kc_redp2p_consumer_close(three);
     kc_redp2p_consumer_close(two);
     kc_redp2p_consumer_close(one);
@@ -7109,7 +7130,7 @@ int main(int argc, char **argv) {
         int rc = script_host();
         return !cleanup() || rc;
     }
-    if (argc != 1) return 2;
+    if (argc > 2) return 2;
     const struct {
         const char *name;
         int (*run)(void);
@@ -7189,15 +7210,23 @@ int main(int argc, char **argv) {
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
-    size_t failed = 0;
+    size_t first = 0, end = count, failed = 0;
+    if (argc == 2) {
+        char *tail;
+        unsigned long selected = strtoul(argv[1], &tail, 10);
+        if (*tail || !selected || selected > count) return 2;
+        first = (size_t)selected - 1;
+        end = first + 1;
+    }
     if (!setup()) return 1;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = first; i < end; ++i) {
         int ok = cases[i].run();
         printf("[%zu/%zu] [%s] %s\n", i + 1, count, ok ? "PASS" : "FAIL",
             cases[i].name);
         if (!ok) ++failed;
     }
-    printf("%zu tests run, %zu failed\n", count, failed);
+    if (end != count && !cleanup()) return 1;
+    printf("%zu tests run, %zu failed\n", end - first, failed);
     return failed != 0;
 }
 #endif
