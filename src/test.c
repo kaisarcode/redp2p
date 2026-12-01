@@ -5630,7 +5630,7 @@ static int public_index(kc_redp2p_index_t **idx, char address[64],
     if (!use_store("index")) return KC_REDP2P_EAUTH;
     int rc = fixture_index_open(idx, &options);
     if (!rc) rc = kc_redp2p_index_port(*idx, &port);
-    if (!rc) snprintf(address, 64, "127.0.0.1:%u", (unsigned)port);
+    if (!rc) snprintf(address, 64, "%s:%u", "127.0.0.1", (unsigned)port);
     return rc;
 }
 
@@ -5959,6 +5959,10 @@ static int public_bridge_udp_case(void) {
     return public_bridge_check(KC_REDP2P_UDP);
 }
 
+/**
+ * Execute all configured contract tests.
+ * @return Zero when every case passes.
+ */
 int main(void) {
     const struct {
         const char *name;

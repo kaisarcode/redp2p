@@ -992,6 +992,10 @@ static void destroy(runtime *r) {
 #ifdef _WIN32
 static DWORD WINAPI worker(void *context) {
 #else
+/**
+ * Run the owning runtime, serializing channel state and callbacks.
+ * @return Platform thread result.
+ */
 static void *worker(void *context) {
 #endif
     runtime *r = context;

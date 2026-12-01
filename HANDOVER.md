@@ -33,7 +33,9 @@ composition and direct library tests. UDP datagram semantics are complete;
 the 59-case suite was user-confirmed at `ba524a35`. A public runtime
 and bridge implementation is now present. Stage 6 implementation and
 coverage are complete with 63 named tests; local build and validation are
-pending. Continue with Stage 7 only after correcting any reported failures.
+pending. The first local run stopped at three KCS diagnostics; the
+DocBlocks and address formatting have been corrected. Build and tests
+have not yet run. Continue with Stage 7 only after local validation.
 
 ## Repository and scope
 

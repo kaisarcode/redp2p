@@ -242,6 +242,14 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Stage 6 KCS correction
+
+Local validation at `225953c7` stopped at KCS with two missing function
+DocBlocks and a numeric address format diagnostic. Added the missing
+POSIX worker and test entry-point DocBlocks and used the existing
+host/port formatting convention. Runtime behavior is unchanged. Build
+and both test runners have not yet been reached.
+
 ### Public runtime and bridge implementation checkpoint
 
 Added a public publisher and consumer runtime, bounded per-channel queues,
