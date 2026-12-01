@@ -149,7 +149,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Bound socket output and the callback-to-runtime receive queue.
 - [x] Provide authenticated mapping poll, keepalive, renewal and refresh on
     the same socket with grant-scoped credential replacement.
-- [ ] Test strict binding, multidestination sends, source-port preservation,
+- [x] Test strict binding, multidestination sends, source-port preservation,
     authenticated private index mapping, refresh and mapping timeout.
 - [ ] Collect and validate eligible host and authenticated server-reflexive
     candidates; require mapping evidence for initial activation.
@@ -233,6 +233,16 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private mapping refresh and timeout
+
+Added a real private index test that opens an activated publication, refreshes
+its authenticated mapping through keepalive and explicit Binding, rotates the
+grant credential and verifies the old client times out on the same socket.
+The case checks mapping withdrawal and peer datagram delivery with the
+original source port after timeout. Existing strict bind, multidestination,
+source-port and borrowed mapping tests remain intact. Coverage is complete;
+the 57-case suite (55 without entropy wrappers) awaits local validation.
 
 ### Authenticated mapping operations
 

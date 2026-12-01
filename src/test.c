@@ -4533,6 +4533,85 @@ done:
 }
 
 /**
+ * Verify authenticated refresh and revoked mapping timeout on one socket.
+ * @return Nonzero on success.
+ */
+static int direct_private_stun_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_stun_credential rotated = {0};
+    redp2p_registration reg = {"PrivateMapping", KC_REDP2P_UDP, 1, 0,
+        {{0}}};
+    redp2p_direct *peer = NULL;
+    redp2p_udp_endpoint local, mapped, refreshed, after, destination;
+    direct_result unexpected = {0}, received = {0};
+    char address[64];
+    uint16_t port;
+    int ok = 0, expired = 0;
+    opt.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
+        redp2p_direct_local(pub.direct, &local) ||
+        redp2p_direct_mapping(pub.direct, &mapped) ||
+        mapped.port != local.port ||
+        redp2p_direct_keepalive(pub.direct) ||
+        redp2p_direct_mapping(pub.direct, &refreshed) !=
+            KC_REDP2P_NOT_FOUND ||
+        !wait_mapping(pub.direct, &refreshed, &unexpected) ||
+        refreshed.port != mapped.port || strcmp(refreshed.host, mapped.host) ||
+        redp2p_direct_refresh(pub.direct, 2000) ||
+        !wait_mapping(pub.direct, &refreshed, &unexpected) ||
+        refreshed.port != mapped.port || strcmp(refreshed.host, mapped.host) ||
+        redp2p_index_stun_authorize(&target, &pub.grant, &rotated) ||
+        pub.grant.stun_generation != 2 ||
+        redp2p_direct_refresh(pub.direct, 100)) goto done;
+    for (unsigned i = 0; i < 200; ++i) {
+        if (redp2p_direct_service(pub.direct, capture_direct, &unexpected))
+            goto done;
+        int status = redp2p_direct_mapping(pub.direct, &refreshed);
+        if (status == KC_REDP2P_ETIMEOUT) {
+            expired = 1;
+            break;
+        }
+        if (status != KC_REDP2P_NOT_FOUND) goto done;
+        pause_ms(10);
+    }
+    if (!expired || refreshed.port || refreshed.host[0] ||
+        redp2p_direct_local(pub.direct, &after) ||
+        after.port != local.port || strcmp(after.host, local.host) ||
+        redp2p_direct_open(&peer, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(peer, &destination) ||
+        redp2p_direct_send(pub.direct, &destination, "peer", 4))
+        goto done;
+    for (unsigned i = 0; i < 200 && !received.count; ++i) {
+        if (redp2p_direct_service(peer, capture_direct, &received)) goto done;
+        pause_ms(10);
+    }
+    ok = !unexpected.count && received.count == 1 &&
+        received.source.port == mapped.port && received.size == 4 &&
+        !memcmp(received.bytes, "peer", 4);
+done:
+    redp2p_index_stun_clear(&rotated);
+    redp2p_direct_close(peer);
+    if (fixture_publication_close(&pub)) ok = 0;
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Verify numeric candidate validation, deduplication and capacity.
  * @return Nonzero on success.
  */
@@ -4987,6 +5066,7 @@ int main(void) {
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
+        {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},
