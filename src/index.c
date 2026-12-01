@@ -60,6 +60,11 @@ typedef struct grant {
     char local[KC_PACT_UID_SIZE + 1];
     uint64_t deadline;
     uint64_t sequence;
+    uint64_t stun_generation;
+    uint64_t stun_deadline;
+    uint64_t mapping_deadline;
+    redp2p_candidate mapped;
+    int activated;
     int active;
     int delivered;
     int vip;
@@ -314,7 +319,8 @@ static int issue(kc_redp2p_index_t *idx, const char *source,
     size_t issued = 0;
     if (n != 2 || !layout(f, n, 1) || f[0].size != 1 ||
         f[0].value[0] != REDP2P_OP_REGISTER ||
-        redp2p_registration_decode(&r, f[1].value, f[1].size)) return KC_REDP2P_EPROTO;
+        redp2p_registration_decode(&r, f[1].value, f[1].size) || r.count)
+        return KC_REDP2P_EPROTO;
     if (!idx->effort) return KC_REDP2P_OK;
     for (size_t i = 0; i < 256; ++i) {
         challenge *c = &idx->challenges[i];
@@ -440,7 +446,7 @@ static int register_intent(kc_redp2p_index_t *idx, const char *source,
     int vip = 0;
     size_t ordinary = 0;
     if (n != 4 || !layout(f, n, 1) ||
-        redp2p_registration_decode(&intent, f[0].value, f[0].size))
+        redp2p_registration_decode(&intent, f[0].value, f[0].size) || intent.count)
         return KC_REDP2P_EPROTO;
     for (size_t i = 0; i < idx->vip_count; ++i) {
         if (!strcmp(idx->vips[i].id, intent.id)) {
@@ -488,6 +494,7 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     grant *g = calloc(1, sizeof(*g));
     if (!g) return KC_REDP2P_ENOMEM;
     strcpy(g->registration.id, id);
+    g->registration.mode = pub->registration.mode;
     strcpy(g->connection, conn);
     g->owner = pub;
     return invite(idx, g, reply, cap, size);
@@ -572,8 +579,73 @@ typedef struct {
     unsigned mailbox;
     int take;
     int close;
+    int renew;
     int activate;
 } mutation;
+
+/**
+ * Check current authorization and mapping evidence for a confirmed grant.
+ * @return Nonzero when both deadlines and the observed endpoint are valid.
+ */
+static int mapping_current(const grant *g, uint64_t now) {
+    return g->local[0] && g->deadline > now && g->stun_generation &&
+        g->stun_deadline > now && g->mapping_deadline > now &&
+        g->mapped.type == REDP2P_REFLEXIVE && redp2p_candidate_valid(&g->mapped);
+}
+
+/**
+ * Validate a snapshot against the grant and its observed UDP endpoint.
+ * @return Nonzero for exactly one matching reflexive candidate.
+ */
+static int mapping_matches(const grant *g, const redp2p_registration *r) {
+    size_t reflexive = 0;
+    if (strcmp(r->id, g->registration.id) ||
+        r->mode != g->registration.mode) return 0;
+    for (size_t i = 0; i < r->count; ++i) {
+        const redp2p_candidate *candidate = &r->candidates[i];
+        if (candidate->type != REDP2P_REFLEXIVE) continue;
+        if (candidate->family != g->mapped.family ||
+            candidate->port != g->mapped.port ||
+            memcmp(candidate->address, g->mapped.address, 16)) return 0;
+        ++reflexive;
+    }
+    return reflexive == 1;
+}
+
+/**
+ * Decode one activation request and prepare a grant-scoped transition.
+ * @return Authenticated operation status.
+ */
+static int activation(kc_redp2p_index_t *idx, mutation *m,
+    const uint8_t *body, size_t length, uint8_t *reply, size_t *size) {
+    grant *g = m->actor;
+    redp2p_field fields[2];
+    size_t count;
+    uint64_t generation = 0, now = now_ms();
+    if (redp2p_payload_decode(fields, 2, body, length, &count) ||
+        count != 2 || fields[0].id != 1 ||
+        fields[0].type != REDP2P_FIELD_U64 || fields[1].id != 2 ||
+        fields[1].type != REDP2P_FIELD_BYTES ||
+        redp2p_registration_decode(&m->update, fields[1].value,
+            fields[1].size)) return KC_REDP2P_EPROTO;
+    for (size_t i = 0; i < 8; ++i)
+        generation = (generation << 8) | fields[0].value[i];
+    if (!generation || generation != g->stun_generation ||
+        !mapping_current(g, now) || !mapping_matches(g, &m->update))
+        return KC_REDP2P_EAUTH;
+    if (g->owner && (!g->owner->active ||
+        !mapping_current(g->owner, now))) return KC_REDP2P_EAUTH;
+    if (!g->connection[0] && !g->activated) m->renew = 1;
+    uint32_t remaining = m->renew ? idx->lease :
+        (uint32_t)(g->deadline - now);
+    uint8_t duration[] = {(uint8_t)(remaining >> 24),
+        (uint8_t)(remaining >> 16), (uint8_t)(remaining >> 8),
+        (uint8_t)remaining};
+    redp2p_field field = {1, REDP2P_FIELD_U32, duration, sizeof(duration)};
+    int rc = redp2p_payload_encode(reply, SIGNAL_LIMIT, &field, 1, size);
+    if (!rc) m->activate = 1;
+    return rc;
+}
 
 /**
  * Plan a control operation without changing state before sealing its reply.
@@ -586,23 +658,28 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
     int consumer = !!g->connection[0];
     if (consumer && strcmp(g->connection, r->connection)) return KC_REDP2P_EAUTH;
     switch (r->operation) {
+        case REDP2P_OP_ACTIVATE:
+            if (!consumer && r->connection[0]) return KC_REDP2P_EAUTH;
+            return activation(idx, m, body, length, reply, size);
         case REDP2P_OP_HEARTBEAT:
-            if (consumer || r->connection[0]) return KC_REDP2P_EAUTH;
+            if (consumer || r->connection[0] || !g->activated)
+                return KC_REDP2P_EAUTH;
             m->update = g->registration;
             if (length && (redp2p_registration_decode(&m->update, body, length) ||
                 strcmp(m->update.id, g->registration.id) ||
                 m->update.mode != g->registration.mode)) return KC_REDP2P_EPROTO;
+            if (length && (!mapping_current(g, now_ms()) ||
+                !mapping_matches(g, &m->update))) return KC_REDP2P_EAUTH;
             reply[0] = (uint8_t)(idx->lease >> 24);
             reply[1] = (uint8_t)(idx->lease >> 16);
             reply[2] = (uint8_t)(idx->lease >> 8);
             reply[3] = (uint8_t)idx->lease;
             *size = 4;
-            m->activate = 1;
+            m->renew = 1;
             return KC_REDP2P_OK;
         case REDP2P_OP_PUNCH_REQ:
             if (!consumer || length) return KC_REDP2P_EPROTO;
-            m->activate = 1;
-            return KC_REDP2P_OK;
+            return KC_REDP2P_EAUTH;
         case REDP2P_OP_PUNCH_POLL: {
             if (!g->active || consumer || r->connection[0] || length)
                 return KC_REDP2P_EAUTH;
@@ -619,14 +696,20 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
                 m->poll_count, size);
         }
         case REDP2P_OP_SIGNALING: {
-            if (!g->active || !r->connection[0] || !length) return KC_REDP2P_EAUTH;
+            if (!r->connection[0] || !length) return KC_REDP2P_EAUTH;
             grant *p = find_grant(idx, r->publication, r->connection);
-            if (!p || !p->active) return KC_REDP2P_NOT_FOUND;
+            if (!p || p->deadline <= now_ms()) return KC_REDP2P_NOT_FOUND;
+            if ((consumer && p != g) || (!consumer && p->owner != g))
+                return KC_REDP2P_EAUTH;
             m->target = p;
             if (body[0] == 3 && length == 1) {
                 m->close = 1;
                 return KC_REDP2P_OK;
             }
+            if (!g->active || !p->active || !mapping_current(g, now_ms()) ||
+                !mapping_current(p, now_ms()) || !p->owner ||
+                !p->owner->active || !mapping_current(p->owner, now_ms()))
+                return KC_REDP2P_EAUTH;
             if (body[0] == 1 && length > 1) {
                 if (length - 1 > SIGNAL_LIMIT) return KC_REDP2P_ETOOBIG;
                 m->mailbox = !consumer;
@@ -659,11 +742,13 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
  * @return void.
  */
 static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
+    if (m->renew) {
+        m->actor->registration = m->update;
+        m->actor->deadline = now + idx->lease;
+    }
     if (m->activate) {
-        if (!m->actor->connection[0]) {
-            m->actor->registration = m->update;
-            m->actor->deadline = now + idx->lease;
-        }
+        m->actor->registration = m->update;
+        m->actor->activated = 1;
         m->actor->active = 1;
     }
     for (size_t i = 0; i < m->poll_count; ++i) m->polled[i]->delivered = 1;

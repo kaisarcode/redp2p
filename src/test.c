@@ -970,8 +970,7 @@ static redp2p_field bytes(unsigned id, const void *data, size_t size) {
 static int enroll_begin(endpoint ep, participant *p, const char *password,
     int pow, char **confirmation) {
     uint8_t op = REDP2P_OP_REGISTER;
-    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}};
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t length, n;
     redp2p_field args[4], parsed[2];
@@ -1153,6 +1152,61 @@ static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
     uint64_t seq, const void *data, size_t size, int retry, exchange *result) {
     return command_checked(ep, p, conn, op, seq, data, size, retry, NULL,
         result);
+}
+
+/**
+ * Confirmed ownership alone cannot publish or admit a rendezvous.
+ * @return Nonzero on success.
+ */
+static int inactive_grant_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_entry_t *entries = NULL;
+    endpoint ep = {0};
+    participant pub = {NULL, "", NULL, "Inactive", ""};
+    participant con = {NULL, "", NULL, "Inactive",
+        "0123456789abcdef0123456789abcdef"};
+    redp2p_registration reg = {"Inactive", KC_REDP2P_TCP, 12345, 1,
+        {{REDP2P_REFLEXIVE, 4, 12345, {10, 1, 2, 3}}}};
+    uint8_t generation[8] = {0, 0, 0, 0, 0, 0, 0, 1};
+    uint8_t intent[REDP2P_INTENT_MAX], body[REDP2P_INTENT_MAX + 16];
+    size_t length, size, count;
+    exchange x;
+    int ok = 0;
+    opt.tls = &identity;
+    ep.tls_host = "localhost";
+    redp2p_field id = bytes(1, pub.publication, strlen(pub.publication));
+    if (redp2p_registration_encode(&reg, intent, sizeof(intent), &length))
+        goto done;
+    redp2p_field fields[] = {
+        {1, REDP2P_FIELD_U64, generation, sizeof(generation)},
+        {2, REDP2P_FIELD_BYTES, intent, length}
+    };
+    if (redp2p_payload_encode(body, sizeof(body), fields, 2, &size) ||
+        !use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &ep.port) ||
+        enroll(ep, &pub, "", 0) ||
+        kc_redp2p_index_list(idx, &entries, &count) || count || entries ||
+        request(ep, REDP2P_OP_LOOKUP, 0, 9, &id, 1, &x) !=
+            KC_REDP2P_NOT_FOUND ||
+        enroll(ep, &con, "", 0) != KC_REDP2P_NOT_FOUND ||
+        command(ep, &pub, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 1, &x) !=
+            KC_REDP2P_EAUTH ||
+        command(ep, &pub, "", REDP2P_OP_ACTIVATE, 2, body, size, 1, &x) !=
+            KC_REDP2P_EAUTH ||
+        command(ep, &pub, "", REDP2P_OP_PUNCH_POLL, 3, NULL, 0, 1, &x) !=
+            KC_REDP2P_EAUTH ||
+        command(ep, &pub, "", REDP2P_OP_DEREGISTER, 4, NULL, 0, 1, &x) ||
+        request(ep, REDP2P_OP_LOOKUP, 0, 10, &id, 1, &x) !=
+            KC_REDP2P_NOT_FOUND) goto done;
+    leave(&pub);
+    ok = !enroll(ep, &pub, "", 0);
+done:
+    kc_redp2p_free(entries);
+    kc_redp2p_index_close(idx);
+    leave(&con);
+    leave(&pub);
+    return ok;
 }
 
 /**
@@ -3794,6 +3848,7 @@ int main(void) {
         {"index: HTTP framing and verified native TLS", transport_case},
         {"index: TLS termination, admission and authenticated retries", admission_case},
         {"index: independent rendezvous and cancellation", rendezvous_case},
+        {"index: inactive grants reject implicit activation", inactive_grant_case},
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},

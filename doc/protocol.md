@@ -292,8 +292,12 @@ an expired reservation; a replacement uses fresh grant and connection ID
 as applicable.
 
 The envelope codec and HTTP route tables include operations 10-12 and
-reject unsealed requests for them. Their index handlers and inner field
-semantics remain pending. The historical implemented request table describes
+reject unsealed requests for them. The index activation gate validates
+current credential generation and mapping evidence; registration reserves
+zero-candidate inactive state, and heartbeat and sealed punch_req cannot
+activate it. Authenticated cancellation remains available while inactive.
+STUN credential issuance, UDP Binding evidence and suspension handling
+remain pending; the gate fails closed until they are implemented. The historical implemented request table describes
 the pre-STUN revision.
 
 ### Handle lifetime and termination

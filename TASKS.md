@@ -82,7 +82,7 @@ when a reported failure requires a correction.
 - [x] Implement registration, global password and VIP admission.
 - [x] Enforce total and reserved seats and active-ID replacement protection.
 - [x] Implement private control credentials and monotonic sequences.
-- [ ] Gate publication and rendezvous activity on private STUN authorization
+- [x] Gate publication and rendezvous activity on private STUN authorization
     and activation; preserve authenticated heartbeat and deregistration.
 - [ ] Restrict lookup/list and publisher polling to activated grants; suspend
     new work on invalid publisher authorization or mapping.
@@ -230,6 +230,20 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN activation gate checkpoint
+
+The index requires zero initial candidates and a confirmed grant. Heartbeat
+and sealed punch_req no longer activate grants. Only sealed activate can
+transition a grant after checking generation, expiry and matching Binding
+evidence. Heartbeat renewal is independent of activation and cancellation
+and deregistration remain available without a current mapping. A new
+inactive-grant test exercises denial, visibility and cleanup. The credential
+issuer and UDP evidence producer remain pending; the gate fails closed.
+Existing positive rendezvous tests still use the old activation sequence
+and cannot pass until the private STUN path and test fixtures are migrated.
+The suite declares 48 cases on Linux/Wine (47 elsewhere). No local build
+or test execution is claimed. Next: lookup/list/poll eligibility and suspension.
 
 ### Private STUN codec checkpoint
 
