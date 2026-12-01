@@ -42,7 +42,7 @@ when a reported failure requires a correction.
 - [x] Implement operation, status, flag, version and payload validation.
 - [x] Cover exact bytes, round trips, malformed input, truncation, trailing
     octets, oversized bodies, oversized fields and capacity failures.
-- [ ] Extend operation validation and codec tests for the three new sealed
+- [x] Extend operation validation and codec tests for the three new sealed
     operations; verify zero-candidate inactive registration encoding.
 
 ## Build foundation
@@ -230,6 +230,19 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN codec checkpoint
+
+Extended the existing 12-octet codec with operation IDs 10-12 and mandatory
+CONTROL on requests for these operations. Response flags remain zero.
+Updated all HTTP route tables to cover the expanded operation range.
+Added exact request/response, missing control flag, truncation and trailing
+byte regressions, and an exact zero-candidate registration intent case.
+The existing registration codec is unchanged. Unknown operation tests now
+reject 13 and 255. The index handlers and client command support remain
+pending in their ordered stages; no STUN authorization is implemented yet.
+The suite declares 47 cases on Linux and Wine (46 elsewhere); local KCS,
+all-target build and test validation remain pending.
 
 ### Private STUN contract completion
 

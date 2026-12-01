@@ -291,7 +291,10 @@ Failed local cleanup remains retryable. No automatic recovery extends
 an expired reservation; a replacement uses fresh grant and connection ID
 as applicable.
 
-The historical implemented request table describes the pre-STUN revision.
+The envelope codec and HTTP route tables include operations 10-12 and
+reject unsealed requests for them. Their index handlers and inner field
+semantics remain pending. The historical implemented request table describes
+the pre-STUN revision.
 
 ### Handle lifetime and termination
 

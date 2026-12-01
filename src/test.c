@@ -534,7 +534,8 @@ static int request(endpoint ep, uint8_t op, uint8_t flags, uint32_t seq,
     const redp2p_field *fields, size_t n, exchange *x) {
     static const char *const routes[] = {NULL, "/v1/challenge", "/v1/register",
         "/v1/lookup", "/v1/list", "/v1/heartbeat", "/v1/punch_req",
-        "/v1/punch_poll", "/v1/signaling", "/v1/deregister"};
+        "/v1/punch_poll", "/v1/signaling", "/v1/deregister",
+        "/v1/stun_challenge", "/v1/stun_authorize", "/v1/activate"};
     uint8_t wire[REDP2P_MESSAGE_MAX], payload[REDP2P_PAYLOAD_MAX];
     kc_http_field_t headers[] = {{"Host", "localhost"},
         {"X-Forwarded-For", ep.forwarded}, {"X-Forwarded-Proto", "https"}};
@@ -589,6 +590,37 @@ static int registration_case(void) {
     if (!redp2p_registration_decode(&parsed, wire, size)) return 0;
     return redp2p_registration_encode(&r, wire, sizeof(expected) - 1,
         &size) == KC_REDP2P_EFULL && size == 0;
+}
+
+/**
+ * Verify exact inactive registration encoding with no advertised candidates.
+ * @return Nonzero on success.
+ */
+static int inactive_registration_case(void) {
+    const uint8_t expected[] = {1, 2, 0x12, 0x34, 2, 0, 'A', '9'};
+    redp2p_registration r = {"A9", KC_REDP2P_UDP, 0x1234, 0, {{0}}};
+    redp2p_registration parsed = {0};
+    uint8_t wire[REDP2P_INTENT_MAX];
+    size_t size = 0;
+    if (redp2p_registration_encode(&r, wire, sizeof(wire), &size) ||
+        size != sizeof(expected) || memcmp(wire, expected, size) ||
+        redp2p_registration_decode(&parsed, wire, size) ||
+        strcmp(parsed.id, r.id) || parsed.mode != r.mode ||
+        parsed.port != r.port || parsed.count) return 0;
+    wire[size] = 0;
+    if (redp2p_registration_decode(&parsed, wire, size + 1) !=
+        KC_REDP2P_EPROTO) return 0;
+    wire[5] = 1;
+    if (redp2p_registration_decode(&parsed, wire, size) !=
+        KC_REDP2P_EPROTO) return 0;
+    wire[5] = 0;
+    wire[2] = 0;
+    wire[3] = 0;
+    if (redp2p_registration_decode(&parsed, wire, size) !=
+        KC_REDP2P_EPROTO) return 0;
+    r.port = 0;
+    return redp2p_registration_encode(&r, wire, sizeof(wire), &size) ==
+        KC_REDP2P_EINVAL && !size;
 }
 
 /**
@@ -678,6 +710,61 @@ static int protocol_envelope_case(void) {
 }
 
 /**
+ * Verify STUN operation envelope identifiers and mandatory request sealing.
+ * @return Nonzero on success.
+ */
+static int stun_protocol_case(void) {
+    const uint8_t ops[] = {REDP2P_OP_STUN_CHALLENGE,
+        REDP2P_OP_STUN_AUTHORIZE, REDP2P_OP_ACTIVATE};
+    const uint8_t payload[] = {1, 5, 0, 1, 42};
+    uint8_t expected[] = {1, 10, 1, 0, 1, 2, 3, 4, 0, 0, 0, 5,
+        1, 5, 0, 1, 42};
+    uint8_t wire[sizeof(expected) + 1];
+    redp2p_message parsed;
+    for (size_t i = 0; i < sizeof(ops); ++i) {
+        redp2p_message msg = {1, ops[i], REDP2P_FLAG_CONTROL,
+            REDP2P_WIRE_NONE, 0x01020304u, payload, sizeof(payload)};
+        size_t size = 0;
+        expected[1] = (uint8_t)(10 + i);
+        expected[2] = 1;
+        expected[3] = 0;
+        if (redp2p_protocol_encode(wire, sizeof(wire), &msg, &size) ||
+            size != sizeof(expected) || memcmp(wire, expected, size) ||
+            redp2p_protocol_decode(&parsed, wire, size) ||
+            parsed.operation != ops[i] || parsed.flags != REDP2P_FLAG_CONTROL ||
+            parsed.status || parsed.sequence != msg.sequence ||
+            parsed.payload_size != sizeof(payload) ||
+            memcmp(parsed.payload, payload, sizeof(payload))) return 0;
+        if (redp2p_protocol_decode(&parsed, wire, size - 1) !=
+            KC_REDP2P_EPROTO) return 0;
+        wire[size] = 0;
+        if (redp2p_protocol_decode(&parsed, wire, size + 1) !=
+            KC_REDP2P_EPROTO) return 0;
+        wire[2] = 0;
+        if (redp2p_protocol_decode(&parsed, wire, size) !=
+            KC_REDP2P_EPROTO) return 0;
+        msg.flags = 0;
+        if (redp2p_protocol_encode(wire, sizeof(wire), &msg, &size) !=
+            KC_REDP2P_EINVAL || size) return 0;
+        msg.status = REDP2P_WIRE_OK;
+        expected[2] = 0;
+        expected[3] = 1;
+        if (redp2p_protocol_encode(wire, sizeof(wire), &msg, &size) ||
+            size != sizeof(expected) || memcmp(wire, expected, size) ||
+            redp2p_protocol_decode(&parsed, wire, size) ||
+            parsed.operation != ops[i] || parsed.flags ||
+            parsed.status != REDP2P_WIRE_OK) return 0;
+        wire[2] = REDP2P_FLAG_CONTROL;
+        if (redp2p_protocol_decode(&parsed, wire, size) !=
+            KC_REDP2P_EPROTO) return 0;
+        msg.flags = REDP2P_FLAG_CONTROL;
+        if (redp2p_protocol_encode(wire, sizeof(wire), &msg, &size) !=
+            KC_REDP2P_EINVAL || size) return 0;
+    }
+    return 1;
+}
+
+/**
  * Verify operation identifiers and reversible public status identifiers.
  * @return Nonzero on success.
  */
@@ -694,7 +781,11 @@ static int protocol_validation_case(void) {
     if (!redp2p_protocol_operation_valid(REDP2P_OP_CHALLENGE) ||
         !redp2p_protocol_operation_valid(REDP2P_OP_DEREGISTER) ||
         redp2p_protocol_operation_valid(0) ||
-        redp2p_protocol_operation_valid(10)) return 0;
+        !redp2p_protocol_operation_valid(REDP2P_OP_STUN_CHALLENGE) ||
+        !redp2p_protocol_operation_valid(REDP2P_OP_STUN_AUTHORIZE) ||
+        !redp2p_protocol_operation_valid(REDP2P_OP_ACTIVATE) ||
+        redp2p_protocol_operation_valid(13) ||
+        redp2p_protocol_operation_valid(255)) return 0;
     if (!redp2p_protocol_status_valid(REDP2P_WIRE_OK) ||
         !redp2p_protocol_status_valid(REDP2P_WIRE_ETOOBIG) ||
         redp2p_protocol_status_valid(REDP2P_WIRE_NONE) ||
@@ -743,7 +834,7 @@ static int protocol_malformed_case(void) {
     wire[1] = 0;
     if (redp2p_protocol_decode(&parsed, wire, sizeof(expected)) !=
         KC_REDP2P_EPROTO) return 0;
-    wire[1] = 10;
+    wire[1] = 13;
     if (redp2p_protocol_decode(&parsed, wire, sizeof(expected)) !=
         KC_REDP2P_EPROTO) return 0;
     wire[1] = REDP2P_OP_REGISTER;
@@ -3691,9 +3782,11 @@ int main(void) {
         int (*run)(void);
     } cases[] = {
         {"registration: exact bounded wire representation", registration_case},
+        {"registration: zero-candidate inactive intent", inactive_registration_case},
         {"candidates: destination and provenance checks", destination_case},
         {"status: backpressure and oversized sends are distinct", status_case},
         {"protocol: exact request and response envelope", protocol_envelope_case},
+        {"protocol: private STUN envelopes and control flag", stun_protocol_case},
         {"protocol: operation and status validation", protocol_validation_case},
         {"protocol: malformed and oversized rejection", protocol_malformed_case},
         {"protocol: bounded payload fields", protocol_fields_case},

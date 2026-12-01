@@ -34,9 +34,11 @@ static void write_u32(uint8_t *wire, uint32_t value) {
  * Check that flags are defined and valid for the message direction.
  * @return Nonzero for a valid request or response flag field.
  */
-static int valid_flags(uint8_t flags, uint8_t status) {
+static int valid_flags(uint8_t operation, uint8_t flags, uint8_t status) {
     if (flags & (uint8_t)~REDP2P_FLAG_MASK) return 0;
     if (status != REDP2P_WIRE_NONE && flags) return 0;
+    if (status == REDP2P_WIRE_NONE && operation >= REDP2P_OP_STUN_CHALLENGE &&
+        flags != REDP2P_FLAG_CONTROL) return 0;
     return 1;
 }
 
@@ -71,7 +73,7 @@ static int valid_field(uint8_t type, size_t size) {
  * @return Nonzero for a defined operation.
  */
 int redp2p_protocol_operation_valid(uint8_t operation) {
-    return operation >= REDP2P_OP_CHALLENGE && operation <= REDP2P_OP_DEREGISTER;
+    return operation >= REDP2P_OP_CHALLENGE && operation <= REDP2P_OP_ACTIVATE;
 }
 
 /**
@@ -153,7 +155,7 @@ int redp2p_protocol_encode(uint8_t *out, size_t capacity,
     if (!out || !message || message->version != REDP2P_PROTOCOL_VERSION ||
         !redp2p_protocol_operation_valid(message->operation) ||
         message->status > REDP2P_WIRE_ETOOBIG ||
-        !valid_flags(message->flags, message->status) ||
+        !valid_flags(message->operation, message->flags, message->status) ||
         (message->payload_size && !message->payload)) return KC_REDP2P_EINVAL;
     if (message->payload_size > REDP2P_PAYLOAD_MAX) return KC_REDP2P_ETOOBIG;
     if (message->payload_size > SIZE_MAX - REDP2P_HEADER_SIZE)
@@ -185,7 +187,7 @@ int redp2p_protocol_decode(redp2p_message *out, const uint8_t *wire,
     if (wire[0] != REDP2P_PROTOCOL_VERSION ||
         !redp2p_protocol_operation_valid(wire[1]) ||
         wire[3] > REDP2P_WIRE_ETOOBIG ||
-        !valid_flags(wire[2], wire[3])) return KC_REDP2P_EPROTO;
+        !valid_flags(wire[1], wire[2], wire[3])) return KC_REDP2P_EPROTO;
     declared = read_u32(wire + 8);
     if (declared > REDP2P_PAYLOAD_MAX) return KC_REDP2P_EPROTO;
     if (declared != size - REDP2P_HEADER_SIZE) return KC_REDP2P_EPROTO;

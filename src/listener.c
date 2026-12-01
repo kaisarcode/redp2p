@@ -153,7 +153,8 @@ static void respond(connection *c, int status, const void *body, size_t size) {
 static void request_ready(const kc_http_request_t *r, void *context) {
     static const char *const routes[] = {NULL, "/v1/challenge", "/v1/register",
         "/v1/lookup", "/v1/list", "/v1/heartbeat", "/v1/punch_req",
-        "/v1/punch_poll", "/v1/signaling", "/v1/deregister"};
+        "/v1/punch_poll", "/v1/signaling", "/v1/deregister",
+        "/v1/stun_challenge", "/v1/stun_authorize", "/v1/activate"};
     connection *c = context;
     redp2p_listener *listener = c->listener;
     redp2p_message request, response;

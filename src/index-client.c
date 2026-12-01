@@ -335,7 +335,8 @@ int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
     size_t count, redp2p_index_reply *reply) {
     static const char *const routes[] = {NULL, "/v1/challenge", "/v1/register",
         "/v1/lookup", "/v1/list", "/v1/heartbeat", "/v1/punch_req",
-        "/v1/punch_poll", "/v1/signaling", "/v1/deregister"};
+        "/v1/punch_poll", "/v1/signaling", "/v1/deregister",
+        "/v1/stun_challenge", "/v1/stun_authorize", "/v1/activate"};
     if (!reply) return KC_REDP2P_EINVAL;
     reply->size = 0;
     reply->status = 0;
