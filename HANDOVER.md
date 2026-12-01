@@ -8,8 +8,9 @@ evidence remains historical. Contract and Protocol codec are complete.
 Index STUN issuance, UDP replay/rates, Binding evidence and revocation
 are implemented. Shared client sealed STUN exchanges are implemented.
 Bound-socket activation is integrated into publication and rendezvous.
-Migrate remaining low-level positive tests and validate the complete path.
-Full renewal and suspension validation remains open.
+Positive index and runtime test fixtures are migrated to the private
+STUN path. Run KCS, all builds, native and Wine tests and record results.
+Full STUN security and renewal validation remain open.
 
 ## Repository and scope
 

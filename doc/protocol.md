@@ -308,7 +308,8 @@ clears activation on invalid mapping without resetting pending delivery or
 extending any deadline. Successful cached work responses are withheld if
 any referenced grant is no longer eligible. STUN credential issuance is implemented.
 UDP admission, replay/rate limits and Binding evidence are implemented.
-Client integration and security validation remain pending.
+Shared client and private publication/rendezvous integration are present.
+Full native and Wine validation remains pending.
 The historical implemented request table describes
 the pre-STUN revision.
 

@@ -233,6 +233,20 @@ when a reported failure requires a correction.
 
 ## Evidence
 
+### Private STUN positive-path migration
+
+Migrated manual and production-client positive index cases to real
+private STUN authorization, Binding and activation. The TLS termination,
+admission, concurrency, expiry, polling and signaling assertions remain.
+Standalone publication and rendezvous tests now use actual UDP sockets;
+connection cases retain their original shared transport. The prior
+in-place port mutation is rejected and the valid snapshot is renewed.
+The expiry test uses a one-second lease to accommodate real activation.
+Local fixtures bind STUN to an eligible non-loopback interface while TLS
+remains on loopback. Explicit security and response-loss validation for
+the new STUN operations remains open. No tests have been skipped or
+counted as successful without running them.
+
 ### Private STUN role activation checkpoint
 
 Publisher and consumer now borrow the owning runtime UDP transport, obtain
