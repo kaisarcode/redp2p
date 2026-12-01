@@ -32,10 +32,12 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <errno.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <direct.h>
 typedef SOCKET test_socket;
 #define BAD_SOCKET INVALID_SOCKET
@@ -56,6 +58,48 @@ typedef int test_socket;
 #define BAD_SOCKET (-1)
 #define close_socket close
 #define remove_dir rmdir
+#endif
+
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+static _Thread_local unsigned entropy_fault;
+static _Thread_local unsigned entropy_calls;
+#ifdef _WIN32
+extern NTSTATUS WINAPI __real_BCryptGenRandom(BCRYPT_ALG_HANDLE algorithm,
+    PUCHAR buffer, ULONG length, ULONG flags);
+
+/**
+ * Fail the armed caller's system-preferred random request.
+ * @return Native BCrypt status.
+ */
+NTSTATUS WINAPI __wrap_BCryptGenRandom(BCRYPT_ALG_HANDLE algorithm,
+    PUCHAR buffer, ULONG length, ULONG flags) {
+    if (entropy_fault && !algorithm && length == REDP2P_RECORD_TOKEN &&
+        flags == BCRYPT_USE_SYSTEM_PREFERRED_RNG) {
+        ++entropy_calls;
+        return (NTSTATUS)0xC0000001L;
+    }
+    return __real_BCryptGenRandom(algorithm, buffer, length, flags);
+}
+
+NTSTATUS (WINAPI *__wrap___imp_BCryptGenRandom)(BCRYPT_ALG_HANDLE,
+    PUCHAR, ULONG, ULONG) = __wrap_BCryptGenRandom;
+#else
+extern FILE *__real_fopen(const char *path, const char *mode);
+
+/**
+ * Fail opening entropy or supply an empty stream to force a short read.
+ * @return Stream or NULL.
+ */
+FILE *__wrap_fopen(const char *path, const char *mode) {
+    if (entropy_fault && !strcmp(path, "/dev/urandom")) {
+        ++entropy_calls;
+        if (entropy_fault == 2) return __real_fopen("/dev/null", mode);
+        errno = EIO;
+        return NULL;
+    }
+    return __real_fopen(path, mode);
+}
+#endif
 #endif
 
 static const char test_ca[] =
@@ -2823,6 +2867,92 @@ static int connection_refresh_case(void) {
     return connection_check(2);
 }
 
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+/**
+ * Confirm no packet reaches the destination after an entropy failure.
+ * @return Nonzero if the socket remains silent.
+ */
+static int route_silent(redp2p_direct *direct) {
+    route_packet packet = {0};
+    for (unsigned i = 0; i < 20; ++i) {
+        if (redp2p_direct_service(direct, capture_route, &packet) ||
+            packet.size) return 0;
+        pause_ms(10);
+    }
+    return 1;
+}
+
+/**
+ * Fail the OS entropy call without replacing the production route code.
+ * @return Nonzero on success.
+ */
+static int entropy_check(redp2p_enrollment *a, redp2p_enrollment *b) {
+    redp2p_direct *da = NULL, *db = NULL;
+    redp2p_sessions *sessions = NULL;
+    redp2p_route route = {0};
+    redp2p_registration ra = {"Enroll", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration rb = ra;
+    redp2p_udp_endpoint host, destination, selected;
+    route_packet packet;
+    uint64_t now = a->expires_at - 5000;
+    uint64_t sent = a->sent;
+    int ok = 0;
+    if (redp2p_direct_open(&da, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(da, &ra) || !ra.count ||
+        redp2p_candidate_endpoint(&ra.candidates[0], &host) ||
+        redp2p_direct_open(&db, host.host, 0, NULL, 0) ||
+        redp2p_candidates_collect(db, &rb) || !rb.count ||
+        redp2p_direct_local(db, &destination) ||
+        redp2p_route_open(&route, da, a, now)) goto done;
+#ifdef _WIN32
+    unsigned modes = 1;
+#else
+    unsigned modes = 2;
+#endif
+    for (unsigned mode = 1; mode <= modes; ++mode) {
+        entropy_calls = 0;
+        entropy_fault = mode;
+        int status = redp2p_route_probe(&route, &destination, now);
+        entropy_fault = 0;
+        if (status != KC_REDP2P_ENET || entropy_calls != 1 ||
+            a->sent != sent || redp2p_route_endpoint(&route, &selected)
+                != KC_REDP2P_NOT_FOUND || !route_silent(db)) goto done;
+        for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i)
+            if (route.checks[i].expires) goto done;
+    }
+    if (redp2p_sessions_open(&sessions, da, REDP2P_SESSION_PUBLISHER, 1) ||
+        redp2p_sessions_add(sessions, a->connection, &rb, now, 5000) ||
+        redp2p_sessions_attach(sessions, a->connection, a, now)) goto done;
+    entropy_calls = 0;
+    entropy_fault = 1;
+    int status = redp2p_sessions_service(sessions, now, NULL, NULL);
+    entropy_fault = 0;
+    if (status || entropy_calls != 1 || a->sent != sent ||
+        redp2p_sessions_endpoint(sessions, a->connection, now, &selected)
+            != KC_REDP2P_ENET ||
+        redp2p_sessions_send(sessions, a->connection, REDP2P_RECORD_CLOSE,
+            NULL, 0) != KC_REDP2P_ENET || !route_silent(db) ||
+        redp2p_sessions_remove(sessions, a->connection) ||
+        redp2p_route_probe(&route, &destination, now) ||
+        a->sent != sent + 1 || !route_receive(db, &packet)) goto done;
+    uint8_t kind = 0;
+    void *body = NULL;
+    size_t length = 0;
+    status = redp2p_record_read(b, packet.wire, packet.size, &kind,
+        &body, &length);
+    ok = !status && kind == REDP2P_RECORD_CHALLENGE &&
+        length == REDP2P_RECORD_TOKEN;
+    kc_pact_free(body);
+done:
+    entropy_fault = 0;
+    redp2p_sessions_close(sessions);
+    redp2p_route_close(&route);
+    redp2p_direct_close(da);
+    redp2p_direct_close(db);
+    return ok;
+}
+#endif
+
 /**
  * Exercise real scoped enrollment, cross-confirmation and local expiry.
  * @return Nonzero on success.
@@ -2917,6 +3047,9 @@ static int enrollment_case(int scenario) {
         redp2p_enrollment_service(&ca) ||
         !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
     if (scenario == 4 && !routes_check(&pa, &ca)) goto done;
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+    if (scenario == 6 && !entropy_check(&pa, &ca)) goto done;
+#endif
     if (scenario == 5 && !secure_sessions_check(&pa, &pb, &ca, &cb))
         goto done;
     if (scenario == 3) {
@@ -2983,6 +3116,16 @@ static int peer_records_case(void) {
 static int peer_route_case(void) {
     return enrollment_case(4);
 }
+
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+/**
+ * Verify failure of OS challenge entropy in the actual linked artifact.
+ * @return Nonzero on success.
+ */
+static int entropy_case(void) {
+    return enrollment_case(6);
+}
+#endif
 
 /**
  * Verify authenticated session dispatch for independent enrolled peers.
@@ -3577,6 +3720,9 @@ int main(void) {
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
         {"peer records: authenticated framing and replay window", peer_records_case},
         {"peer route: expiring challenges and source binding", peer_route_case},
+#ifdef REDP2P_TEST_ENTROPY_WRAP
+        {"peer route: OS entropy failure rejects path establishment", entropy_case},
+#endif
         {"sessions: authenticated concurrent path dispatch", secure_sessions_case},
         {"connection: implicit rendezvous and application admission", connection_case},
         {"connection: expiry revokes owned credentials", connection_timeout_case},

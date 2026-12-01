@@ -318,6 +318,11 @@ build-target: check-deps
 	@echo "OK redp2p $(TARGET)"
 
 NATIVE_STATIC := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.a
+ifeq ($(NATIVE_PLATFORM),linux)
+TEST_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP -Wl,--wrap=fopen
+endif
+WINE_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP \
+    -Wl,--wrap=BCryptGenRandom,--wrap=__imp_BCryptGenRandom
 WINE_TARGET := windows/x86_64
 WINE_STATIC := $(BIN_DIR)/$(WINE_TARGET)/libredp2p.a
 
@@ -327,7 +332,7 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h $(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-o "$@" src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
+		$(TEST_ENTROPY_FLAGS) -o "$@" src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
 
 test: $(BUILD_DIR)/test/redp2p-test
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
@@ -364,7 +369,7 @@ test-wine:
 	tmp="$$out.tmp"; \
 	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		-o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
+		$(WINE_ENTROPY_FLAGS) -o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
 	WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all \

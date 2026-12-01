@@ -15,8 +15,8 @@ local validation remains pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: slave, HTTPS-only control and response-loss tests;
-    user-validated.
+- Current source: slave, OS entropy failure regression;
+    validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -149,7 +149,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Connection lifecycle validated; failure and admission coverage pending. |
+| 5. Secure channels | Connection lifecycle validated; OS entropy fault test pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -228,8 +228,13 @@ Application-owned proof exchange and controller cleanup regressions
 bring the suite to 43 cases. The user confirmed the corrected tests at
 `9215191` by requesting continuation. Before resuming Stage 5, the user
 approved requiring HTTPS for every sealed control frame. Validate the
-updated 44-case suite. OS entropy failure injection and public-runtime
-admission ordering remain open.
+updated 44-case suite. The user confirmed that suite at `61dc09b`.
+Resumed Stage 5 in checklist order. Test-only linker interception of
+Linux entropy opens/reads and Windows BCryptGenRandom exercises the
+actual route and session failure paths. Validate 45 cases in Linux and
+Wine before checking the entropy task. Next, verify the remaining
+channel exposure, security regressions and application admission tasks
+in their declared order.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -310,7 +315,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 44 named cases.
+declares 45 named cases in Linux and Wine (44 on other native runners).
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.

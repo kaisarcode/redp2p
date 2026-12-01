@@ -873,3 +873,28 @@ The user explicitly confirmed validation of the 44-case checkpoint at
 `61dc09b`. Both Stage 1 acceptance items are complete. No separate
 command output was supplied. Cache aging beyond the bounded retry window
 remains a separate lifecycle review.
+
+### OS entropy failure
+
+Resumed Stage 5 at its first unchecked task, as requested by the user.
+Added artifact-level fault injection through the test executable linker
+only. The Linux wrapper fails the actual /dev/urandom open or supplies
+an empty stream to exercise the actual short-read check. The Windows
+wrapper returns a failed BCryptGenRandom status for the armed test
+thread, including calls through the imported function pointer.
+Normal calls delegate to the real operating system. No production
+source, compile flags, fallback generator, configuration or API
+changes are introduced.
+
+The regression uses enrolled peers and actual UDP sockets. It requires
+ENET, no challenge slot, no emitted datagram, no sequence consumption
+and no selected route after each injected failure. A failed session
+retains ENET and rejects send; removal leaves the shared socket usable,
+and a normal probe then produces a valid protected challenge. The test
+is enabled for Linux and the existing Windows/Wine artifact runner.
+Other native runners do not use GNU link wrapping and retain 44 cases.
+
+The suite declares 45 cases for the requested native and Wine matrix.
+The entropy acceptance item remains unchecked until local validation.
+The next unchecked Stage 5 item is exposure of established channels
+without application-specific trust policy.
