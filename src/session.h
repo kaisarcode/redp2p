@@ -10,7 +10,7 @@
 #ifndef REDP2P_SESSION_H
 #define REDP2P_SESSION_H
 
-#include "candidate.h"
+#include "route.h"
 
 #define REDP2P_SESSION_PUBLISHER 1u
 #define REDP2P_SESSION_CONSUMER 2u
@@ -18,6 +18,15 @@
 #define REDP2P_PROBE_SIZE 36u
 
 typedef struct redp2p_sessions redp2p_sessions;
+
+/**
+ * Receive a verified payload or close on the owning runtime.
+ * The connection and body are borrowed until this callback returns.
+ * Do not mutate the session table or recursively service it here.
+ * @return void.
+ */
+typedef void (*redp2p_session_fn)(const char *connection, uint8_t kind,
+    const void *body, size_t length, void *context);
 
 /**
  * Create a bounded pending-session table on a borrowed UDP transport.
@@ -37,9 +46,19 @@ int redp2p_sessions_add(redp2p_sessions *sessions, const char *connection,
     const redp2p_registration *remote, uint64_t now, unsigned timeout);
 
 /**
+ * Attach a ready enrollment to its existing authorized pending session.
+ * Borrow the peer until removal; the owner retains credential ownership.
+ * The connection, publication, role and original deadline must agree.
+ * @return Status.
+ */
+int redp2p_sessions_attach(redp2p_sessions *sessions, const char *connection,
+    redp2p_enrollment *peer, uint64_t now);
+
+/**
  * Replace a validated remote snapshot received through scoped signaling.
  * Changed candidates clear provisional evidence and restart probes.
  * Preserve identity, protocol and the original deadline.
+ * A selected authenticated route is not replaced by a snapshot.
  * @return Status.
  */
 int redp2p_sessions_update(redp2p_sessions *sessions, const char *connection,
@@ -71,10 +90,12 @@ int redp2p_sessions_input(redp2p_sessions *sessions,
 
 /**
  * Drive the shared socket and a bounded round-robin probe budget.
- * Individual unreachable destinations do not stop the other sessions.
+ * Dispatch protected traffic only from selected authenticated routes.
+ * A NULL receive drops verified payloads. Per-peer errors are isolated.
  * @return Shared transport status.
  */
-int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now);
+int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
+    redp2p_session_fn receive, void *context);
 
 /**
  * Copy a pending session's provisional path evidence.
@@ -90,6 +111,23 @@ int redp2p_sessions_paths(const redp2p_sessions *sessions,
  */
 int redp2p_sessions_route(const redp2p_sessions *sessions,
     const char *connection, uint64_t now, redp2p_udp_endpoint *out);
+
+/**
+ * Return only the selected authenticated endpoint for a live session.
+ * NOT_FOUND means pending; terminal errors are retained per session.
+ * Established paths survive expiration of the original pending deadline.
+ * @return Status.
+ */
+int redp2p_sessions_endpoint(const redp2p_sessions *sessions,
+    const char *connection, uint64_t now, redp2p_udp_endpoint *out);
+
+/**
+ * Send one protected payload or close through an authenticated route.
+ * The owner controls application-level admission and peer lifetime.
+ * @return Status.
+ */
+int redp2p_sessions_send(redp2p_sessions *sessions, const char *connection,
+    uint8_t kind, const void *body, size_t length);
 
 /**
  * Release pending session state without closing the borrowed transport.

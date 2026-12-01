@@ -662,3 +662,25 @@ do not advance the inbound replay window. An established route remains
 valid after the pending deadline; route teardown does not reset peer
 sequence state. The runtime owns candidate scheduling, dispatch,
 credential revocation and application-level admission.
+
+## Secure session dispatch
+
+A ready enrollment attaches only to its existing authorized slot with
+matching connection, publication and local role. The earlier pending
+deadline prevails. Before attachment, the session table sends provisional
+probes; afterward it schedules authenticated checks across the bounded
+deduplicated union of advertised and observed destinations. Authenticated
+control received before selection can add provisional source evidence.
+The UDP receive dispatcher locates protected records by the clear
+connection identifier without creating state. Only the corresponding
+credential and verified source can deliver a payload or close callback.
+
+The owner may query a selected authenticated endpoint and send through
+it. An established path survives the initial pending deadline; it is
+not replaced by an unverified candidate snapshot. Invalidation of a
+pending path clears challenges and observations without resetting replay.
+Established-path recovery is a later integration task. Per-session
+terminal protection errors do not terminate unrelated sessions. The
+table borrows enrollment state, and removal releases the route without
+revoking the relationship or closing the shared socket. The runtime must
+serialize access and keep application admission separate from path proof.

@@ -5,15 +5,17 @@ The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
 have been implemented and validated by the user. The scoped Pact index
 confirmation migration and regression are validated. The user confirmed
-private enrollment and authenticated records at `84b70cf`. Authenticated
-route verification is implemented; local validation remains pending.
+private enrollment and authenticated records at `84b70cf` and route
+verification at `c58cbae`. Secure session dispatch is implemented;
+local validation remains pending.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Source checkpoint: [59579b1](https://gitlab.com/kaisarcode/redp2p/-/commit/59579b12a0d334d341960a1b0bd8a62c6e315feb).
+- Validated source checkpoint: [c58cbae](https://gitlab.com/kaisarcode/redp2p/-/commit/c58cbaefa93e24824984aabd36555cd2ffae2a3d).
+- Current source: slave, secure session dispatch; validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -145,7 +147,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Enrollment and records validated; route verification pending. |
+| 5. Secure channels | Route verification validated; secure dispatch pending validation. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -209,13 +211,14 @@ are included in libpact v1.1.0 at
 `cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. The user published the tag
 and master, and both refs have been verified. The manifest now pins
 v1.1.0 and the latest published patch releases of the other eight
-libraries. The user confirmed the 38-case enrollment and record checkpoint
-at `84b70cf`. Private route verification now uses a bounded table of
-OS-random challenges and exact-source response checks. Validate all 39
-cases. Next, compose route verification with authorized pending session
-dispatch and candidate scheduling. The verifier borrows the enrolled
-credential and socket; it neither revokes nor closes them. Public role
-runtime integration remains pending.
+libraries. The user confirmed the 39-case route verification checkpoint
+at `c58cbae`. The session table now attaches ready enrollment by exact
+connection, publication and role, schedules protected candidate probes,
+dispatches only verified peer traffic, and retains selected routes after
+the pending deadline. Validate all 40 cases. The owner retains credential
+ownership and serializes session access. Next, compose the rendezvous,
+candidate exchange and enrollment lifecycle into a bounded private
+connection controller. Public role runtime integration remains pending.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -292,7 +295,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 39 named cases.
+declares 40 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.

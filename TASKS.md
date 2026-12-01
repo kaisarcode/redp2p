@@ -138,7 +138,8 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Enforce invitation expiry, single use and cleanup of abandoned state.
 - [x] Implement authenticated peer record framing and session/direction binding.
 - [x] Implement replay rejection and bounded peer record framing.
-- [ ] Verify secure path challenge generation and entropy failure behavior.
+- [x] Verify secure path challenge generation and source-bound expiry.
+- [ ] Exercise OS entropy failure without weakening production behavior.
 - [x] Protect payload and transport-control records.
 - [ ] Integrate rendezvous with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
@@ -716,3 +717,31 @@ The suite declares 39 cases. KCS, build and tests remain pending for
 this increment. The next increment composes the verifier with pending
 session dispatch and candidate scheduling; public role admission and
 runtime integration remain open.
+
+### Secure session dispatch
+
+The user confirmed validation of the 39-case checkpoint at `c58cbae`
+and requested continuing. No separate test output was supplied.
+
+Composed the existing pending session table with ready enrollment and
+the route verifier. Attaching a credential requires the exact authorized
+connection, publication and role, and preserves the earlier deadline.
+The shared UDP service dispatches protected records only to matching
+enrolled slots. Candidate scheduling sweeps a bounded deduplicated union
+of compatible advertised and provisional observed endpoints. A valid
+challenge can supply additional provisional source evidence. The selected
+authenticated route is distinct from provisional observations and survives
+the pending deadline. Candidate updates and local invalidation clear
+pending challenge state without replacing a selected route or resetting
+replay state. Per-peer sealing/entropy failures are retained in the slot
+without stopping unrelated sessions. The owner retains credential lifetime
+and controls application admission; removal never revokes borrowed state.
+
+Added one artifact case with two independently enrolled consumers and a
+shared publisher UDP socket. It exercises wrong enrollment binding,
+pre-route payload rejection, automatic mutual path verification,
+cross-session substitution, wrong-source payload, post-deadline traffic,
+and independent session removal. The suite declares 40 cases. Local KCS,
+build and test validation remain pending. OS entropy failure injection,
+full rendezvous orchestration, application admission and public runtime
+integration remain open.
