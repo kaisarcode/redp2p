@@ -36,6 +36,7 @@ struct redp2p_direct {
     kc_stun_client_t *stun;
     redp2p_udp_endpoint local;
     int stun_status;
+    int authenticated;
     unsigned stun_timeout;
     redp2p_udp_endpoint maintained;
     uint64_t refresh_at;
@@ -224,6 +225,50 @@ error:
 }
 
 /**
+ * Retire the current mapping client and invalidate maintained evidence.
+ * @return void.
+ */
+void redp2p_direct_revoke(redp2p_direct *direct) {
+    if (!direct) return;
+    kc_stun_client_close(direct->stun);
+    direct->stun = NULL;
+    direct->stun_status = KC_STUN_PENDING;
+    direct->authenticated = 0;
+    direct->maintenance_ready = 0;
+    direct->maintenance_pending = 0;
+    direct->maintenance_status = KC_REDP2P_NOT_FOUND;
+    direct->maintained = (redp2p_udp_endpoint){0};
+    direct->refresh_at = 0;
+    direct->keepalive_at = 0;
+}
+
+/**
+ * Compose an authenticated STUN client on the existing borrowed transport.
+ * @return Status.
+ */
+int redp2p_direct_authorize(redp2p_direct *direct, const char *host,
+    uint16_t port, const char *username, const uint8_t key[32],
+    unsigned timeout) {
+    if (!direct || !host || !*host || !port || !username ||
+        strlen(username) != 32 || !key) return KC_REDP2P_EINVAL;
+    redp2p_direct_revoke(direct);
+    kc_stun_transport_t transport = {direct, stun_send};
+    kc_stun_client_options_t options = {0};
+    options.peer.host = host;
+    options.peer.port = port;
+    options.transport = &transport;
+    options.credentials = (kc_stun_credentials_t){username, key, 32,
+        KC_STUN_HMAC_SHA256};
+    options.timeout_ms = timeout ? timeout : STUN_TIMEOUT;
+    int rc = stun_status(kc_stun_client(&direct->stun, &options));
+    if (!rc) {
+        direct->authenticated = 1;
+        direct->stun_timeout = (unsigned)options.timeout_ms;
+    }
+    return rc;
+}
+
+/**
  * Return the verified bound address and port.
  * @return Status.
  */
@@ -270,6 +315,24 @@ static int take(redp2p_direct *direct, datagram *out) {
 }
 
 /**
+ * Reject ambiguous integrity and mapping attributes in private responses.
+ * @return Nonzero for a canonical SHA256 Binding success.
+ */
+static int private_response(const void *data, size_t size) {
+    kc_stun_message_t message = {0};
+    if (size > 512 || kc_stun_decode(data, size, &message)) return 0;
+    int valid = message.type == KC_STUN_SUCCESS_RESPONSE &&
+        message.attribute_count == 3 &&
+        message.attributes[0].type == KC_STUN_XOR_MAPPED_ADDRESS &&
+        message.attributes[1].type == KC_STUN_MESSAGE_INTEGRITY_SHA256 &&
+        message.attributes[1].size == 32 &&
+        message.attributes[2].type == KC_STUN_FINGERPRINT &&
+        message.attributes[2].size == 4;
+    kc_stun_message_free(&message);
+    return valid;
+}
+
+/**
  * Dispatch STUN separately from untrusted peer traffic.
  * @return Transport status.
  */
@@ -283,7 +346,8 @@ int redp2p_direct_service(redp2p_direct *direct,
     datagram packet;
     for (size_t i = 0; i < REDP2P_UDP_QUEUE && take(direct, &packet); ++i) {
         if (kc_stun_is_message(packet.bytes, packet.size)) {
-            if (direct->stun) {
+            if (direct->stun && (!direct->authenticated ||
+                private_response(packet.bytes, packet.size))) {
                 kc_stun_endpoint_t source = {packet.source.host,
                     packet.source.port};
                 direct->stun_status = kc_stun_client_receive(direct->stun,
@@ -339,6 +403,7 @@ int redp2p_direct_refresh(redp2p_direct *direct, unsigned timeout) {
 int redp2p_direct_keepalive(redp2p_direct *direct) {
     if (!direct) return KC_REDP2P_EINVAL;
     if (!direct->stun) return KC_REDP2P_NOT_FOUND;
+    if (direct->authenticated) return redp2p_direct_refresh(direct, 0);
     return stun_status(kc_stun_client_keepalive(direct->stun));
 }
 
@@ -371,7 +436,8 @@ int redp2p_direct_maintain(redp2p_direct *direct, uint64_t now,
         direct->maintenance_ready = 1;
         direct->maintenance_pending = 0;
         direct->refresh_at = maintenance_deadline(now,
-            direct->maintenance_status ? STUN_RETRY : STUN_REFRESH);
+            direct->maintenance_status ? STUN_RETRY :
+            (direct->authenticated ? STUN_KEEPALIVE : STUN_REFRESH));
         direct->keepalive_at = maintenance_deadline(now, STUN_KEEPALIVE);
     }
     if (now >= direct->refresh_at) {
@@ -381,7 +447,8 @@ int redp2p_direct_maintain(redp2p_direct *direct, uint64_t now,
             memset(&direct->maintained, 0, sizeof(direct->maintained));
             direct->refresh_at = maintenance_deadline(now, STUN_RETRY);
         }
-    } else if (!direct->maintenance_status && now >= direct->keepalive_at) {
+    } else if (!direct->authenticated && !direct->maintenance_status &&
+        now >= direct->keepalive_at) {
         int status = redp2p_direct_keepalive(direct);
         direct->keepalive_at = maintenance_deadline(now, STUN_KEEPALIVE);
         if (status) {

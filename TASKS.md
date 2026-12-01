@@ -143,7 +143,7 @@ when a reported failure requires a correction.
 ## 4. Direct connectivity
 
 - [x] Open a persistent strictly bound UDP socket and query its actual endpoint.
-- [ ] Compose authenticated index STUN mapping and datagram transport on that
+- [x] Compose authenticated index STUN mapping and datagram transport on that
     socket; remove anonymous/external STUN paths from production clients.
 - [x] Bound socket output and the callback-to-runtime receive queue.
 - [ ] Provide authenticated mapping poll, keepalive, renewal and refresh on
@@ -232,6 +232,17 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN bound transport checkpoint
+
+Added authenticated borrowed-socket client creation and replacement, strict
+SHA256 response layout checks and private Binding keepalive scheduling.
+The candidate helper performs authorization, verified mapping and activation
+under a bounded deadline. Identical local and reflexive destinations retain
+verified reflexive provenance. The old private test fixture API still permits
+anonymous local fixture mapping; production roles must use the authenticated
+helper. Publisher and consumer call-site integration, asynchronous mapping
+maintenance and explicit security tests remain open.
 
 ### Private STUN client exchange checkpoint
 

@@ -43,6 +43,21 @@ int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
     const char *stun, unsigned timeout);
 
 /**
+ * Start authenticated private STUN on the already bound UDP socket.
+ * Copies the credential into the borrowed libstun client.
+ * @return Status. Replaces and retires the old mapping transaction.
+ */
+int redp2p_direct_authorize(redp2p_direct *direct, const char *host,
+    uint16_t port, const char *username, const uint8_t key[32],
+    unsigned timeout);
+
+/**
+ * Stop STUN transactions without closing the underlying UDP socket.
+ * @return void.
+ */
+void redp2p_direct_revoke(redp2p_direct *direct);
+
+/**
  * Copy the verified numeric local endpoint.
  * @return Status.
  */

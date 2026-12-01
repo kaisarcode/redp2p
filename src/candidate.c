@@ -18,6 +18,7 @@
 #include "candidate.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -259,8 +260,20 @@ static int collect(const redp2p_direct *direct,
     } else {
         (void)redp2p_candidate_add(&next, &local, REDP2P_HOST);
     }
-    if (reflexive.count)
-        (void)redp2p_candidate_add(&next, mapped, REDP2P_REFLEXIVE);
+    if (reflexive.count) {
+        size_t i;
+        const redp2p_candidate *r = &reflexive.candidates[0];
+        for (i = 0; i < next.count; ++i) {
+            redp2p_candidate *c = &next.candidates[i];
+            if (c->family == r->family && c->port == r->port &&
+                !memcmp(c->address, r->address, 16)) {
+                c->type = REDP2P_REFLEXIVE;
+                break;
+            }
+        }
+        if (i == next.count)
+            (void)redp2p_candidate_add(&next, mapped, REDP2P_REFLEXIVE);
+    }
     *registration = next;
     return KC_REDP2P_OK;
 }
@@ -274,6 +287,97 @@ int redp2p_candidates_collect(const redp2p_direct *direct,
     redp2p_udp_endpoint mapped;
     int status = redp2p_direct_mapping(direct, &mapped);
     return collect(direct, registration, status ? NULL : &mapped);
+}
+
+/**
+ * Read monotonic time for the activation deadline.
+ * @return Milliseconds.
+ */
+static uint64_t activation_now(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+/**
+ * Yield while the borrowed UDP worker completes a mapping transaction.
+ * @return void.
+ */
+static void activation_pause(void) {
+#ifdef _WIN32
+    Sleep(5);
+#else
+    struct timespec delay = {0, 5000000};
+    nanosleep(&delay, NULL);
+#endif
+}
+
+/**
+ * Cap one operation to the original activation deadline.
+ * @return Public status.
+ */
+static int activation_budget(redp2p_index_target *target,
+    uint64_t deadline) {
+    uint64_t now = activation_now();
+    if (now >= deadline) return KC_REDP2P_ETIMEOUT;
+    uint64_t remaining = deadline - now;
+    if (remaining < target->timeout) target->timeout = (unsigned)remaining;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Complete grant-scoped authorization, Binding and explicit activation.
+ * @return Status; the UDP socket remains owned by the caller.
+ */
+int redp2p_candidates_activate(const redp2p_index_target *target,
+    redp2p_index_grant *grant, redp2p_direct *direct,
+    redp2p_registration *registration, uint64_t deadline,
+    unsigned *duration) {
+    if (!target || !grant || !direct || !registration || !duration)
+        return KC_REDP2P_EINVAL;
+    *duration = 0;
+    redp2p_index_target bounded = *target;
+    redp2p_stun_credential credential = {0};
+    int rc = activation_budget(&bounded, deadline);
+    if (!rc) rc = redp2p_index_stun_authorize(&bounded, grant, &credential);
+    if (!rc) {
+        if (grant->stun_expires_at < deadline)
+            deadline = grant->stun_expires_at;
+        rc = activation_budget(&bounded, deadline);
+    }
+    if (!rc) rc = redp2p_direct_authorize(direct, credential.host,
+        credential.port, credential.username, credential.key,
+        bounded.timeout);
+    redp2p_index_stun_clear(&credential);
+    if (rc) goto done;
+    redp2p_udp_endpoint mapped;
+    do {
+        rc = activation_budget(&bounded, deadline);
+        if (rc) break;
+        rc = redp2p_direct_service(direct, NULL, NULL);
+        if (rc) break;
+        rc = redp2p_direct_mapping(direct, &mapped);
+        if (rc == KC_REDP2P_NOT_FOUND) activation_pause();
+    } while (rc == KC_REDP2P_NOT_FOUND);
+    if (!rc) rc = redp2p_candidates_collect(direct, registration);
+    if (!rc) {
+        size_t reflexive = 0;
+        for (size_t i = 0; i < registration->count; ++i)
+            if (registration->candidates[i].type == REDP2P_REFLEXIVE)
+                ++reflexive;
+        if (reflexive != 1) rc = KC_REDP2P_EAUTH;
+    }
+    if (!rc) rc = activation_budget(&bounded, deadline);
+    if (!rc) rc = redp2p_index_activate(&bounded, grant, registration,
+        duration);
+    if (!rc) rc = activation_budget(&bounded, deadline);
+done:
+    if (rc) redp2p_direct_revoke(direct);
+    return rc;
 }
 
 /**

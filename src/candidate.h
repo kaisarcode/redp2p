@@ -47,6 +47,17 @@ typedef struct {
 } redp2p_candidate_state;
 
 /**
+ * Authorize private STUN, obtain mapping on the actual bound socket,
+ * collect the verified snapshot and activate the confirmed grant.
+ * The deadline is a monotonic absolute timestamp.
+ * @return Status and remaining grant lifetime on success.
+ */
+int redp2p_candidates_activate(const redp2p_index_target *target,
+    redp2p_index_grant *grant, redp2p_direct *direct,
+    redp2p_registration *registration, uint64_t deadline,
+    unsigned *duration);
+
+/**
  * Compare exact validated registration snapshots in probe order.
  * @return Nonzero if identical.
  */

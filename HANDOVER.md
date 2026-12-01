@@ -7,8 +7,8 @@ separately and remains pending. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
 Index STUN issuance, UDP replay/rates, Binding evidence and revocation
 are implemented. Shared client sealed STUN exchanges are implemented.
-Integrate authorization on the actual bound UDP socket, then publication
-and rendezvous lifecycle. Explicit validation remains open.
+Bound-socket authorization and activation helpers are implemented. Integrate
+publication and rendezvous lifecycle and migrate tests. Validation remains open.
 
 ## Repository and scope
 
