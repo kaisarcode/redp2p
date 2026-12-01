@@ -310,13 +310,14 @@ connection ID is discovery information, not a credential.
 Reusable credentials require protected signaling. The protected forms are a
 verified native TLS session through `kc_tls_open`, or HTTPS terminated by an
 explicitly trusted proxy whose backend hop is also protected and whose client
-address information is trusted only for source policy. Credential-bearing
-operations are register, heartbeat, punch_poll, signaling writes and
-deregister. Plain HTTP supports only challenge, lookup and list; it rejects
-credential-bearing operations instead of sending reusable secrets in
-cleartext. This is a documented limitation, not a policy weakening: none of
-the available public kclib contracts provides password-authenticated
-encryption over unprotected HTTP.
+address information is trusted only for source policy. Protected signaling
+is required for register, punch_req, heartbeat, punch_poll, signaling and
+deregister, including every Pact-sealed control frame. Unprotected HTTP
+supports only unsealed challenge, lookup and list. Reject unprotected
+control frames with KC_REDP2P_EAUTH and no sealed response before control
+authentication, replay-cache lookup or command mutation. An exact retry
+must also arrive over a protected path. Pact sealing remains mandatory
+for authenticated control independently of HTTPS.
 
 Challenges are issued with `kc_pow_challenge_with_backend` using
 `KC_POW_BACKEND_HASHWX` exclusively. Clients must reject other challenge

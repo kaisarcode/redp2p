@@ -824,3 +824,25 @@ The corrected fixture checks NOT_FOUND from the publisher's subsequent
 cancel, EAUTH from consumer close, and removal of both consumer-side
 credentials as well as the publisher peer credential. Validation of
 the corrected fixture is pending.
+
+### HTTPS-only authenticated index control
+
+The user requested continuing after the corrected 43-case checkpoint at
+`9215191`; no separate final test output was supplied. KCS and all 21
+builds were confirmed by the earlier output at `780576c`.
+
+The user explicitly approved requiring protected signaling for every
+Pact-sealed control request, not only enrollment. The dispatcher now
+rejects unprotected control before entering authentication and the
+replay cache. Unsealed public challenge, lookup and list remain usable
+over HTTP. Native TLS and trusted HTTPS termination retain the same
+control behavior; client HTTPS and Pact binding remain unchanged.
+
+Updated PLAN.md and doc/protocol.md to state the accepted contract.
+The admission fixture now sends the exact same valid heartbeat and
+deregistration frames over bare HTTP before and after successful
+protected execution, requiring EAUTH and an empty response. It verifies
+protected retries through the actual HTTPS terminator and preserves
+the native HTTPS and untrusted-forwarding regressions. The suite still
+declares 43 cases. The HTTP policy task remains unchecked until local
+validation succeeds. No public API or dependency changes.

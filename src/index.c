@@ -829,7 +829,8 @@ static int dispatch(void *context, const char *source, int protected_path,
     lock(idx);
     prune(idx, now_ms());
     if (req->flags == REDP2P_FLAG_CONTROL)
-        rc = control(idx, req, fields, n, reply, cap, size);
+        rc = protected_path ?
+            control(idx, req, fields, n, reply, cap, size) : KC_REDP2P_EAUTH;
     else if (req->operation == REDP2P_OP_CHALLENGE)
         rc = issue(idx, source, fields, n, reply, cap, size);
     else if (req->operation == REDP2P_OP_LOOKUP || req->operation == REDP2P_OP_LIST)

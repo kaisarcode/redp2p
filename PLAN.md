@@ -174,11 +174,10 @@ enforce them for every registration regardless of signaling transport. A
 public ID never grants control privileges. Credential-bearing operations
 require protected signaling: verified native TLS or an explicitly trusted
 HTTPS terminator with a protected backend hop. Public reads may use HTTP.
-Unsealed enrollment and confirmation require a protected path. The current
-index also accepts authenticated Pact-sealed control frames over an HTTP
-listener after enrollment. Production clients always use verified HTTPS.
-Review the sealed-control policy and reconcile the protocol documentation
-before final acceptance; never expose bearer invitations or passwords over
+Enrollment, confirmation and all Pact-sealed control frames require a
+protected path, including exact retries. Unprotected HTTP accepts only
+unsealed challenge, lookup and list requests. Production clients always
+use verified HTTPS. Never expose bearer invitations or passwords over
 unprotected HTTP.
 
 Establish control credentials with Pact invite, join and confirm inside that

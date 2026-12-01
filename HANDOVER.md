@@ -14,8 +14,8 @@ local validation remains pending.
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [3f5f73c](https://gitlab.com/kaisarcode/redp2p/-/commit/3f5f73cfa8c9e2dc27728e14db93b2014336a3ce).
-- Current source: slave, connection failure and admission coverage;
+- Validated source checkpoint: [9215191](https://gitlab.com/kaisarcode/redp2p/-/commit/9215191aee6e887b5c6af62582359070a7186b98).
+- Current source: slave, HTTPS-only authenticated index control;
     validation pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
@@ -145,7 +145,7 @@ preempted. No direct peer relationship is created yet.
 
 | Stage | Status |
 | --- | --- |
-| 1. Index | Implemented; sealed HTTP control policy and response-loss review remain open. |
+| 1. Index | HTTPS-only control implemented; validation and response-loss review pending. |
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
@@ -225,8 +225,11 @@ The user confirmed the 41-case checkpoint at `3f5f73c`. The controller
 now supports local snapshot replacement before posting and cancels an
 obsolete pending attempt after posting without extending its deadline.
 Application-owned proof exchange and controller cleanup regressions
-bring the suite to 43 cases. Validate them before advancing. OS entropy
-failure injection and public-runtime admission ordering remain open.
+bring the suite to 43 cases. The user confirmed the corrected tests at
+`9215191` by requesting continuation. Before resuming Stage 5, the user
+approved requiring HTTPS for every sealed control frame. Validate the
+updated 43-case suite. OS entropy failure injection and public-runtime
+admission ordering remain open.
 REDP2P owns invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
@@ -351,9 +354,10 @@ Review items that remain open:
 - Index confirmation supplies its expected remote UID before mutation.
     The cross-grant isolation regression is user-validated. Fresh-only
     peer join ownership remains a separate dependency blocker.
-- Reconcile documentation that describes all unprotected HTTP controls as
-    rejected: the current index permits sealed controls over HTTP after
-    protected enrollment. Production clients must continue to use HTTPS.
+- Validate the HTTPS-only control policy approved by the user. All
+    Pact-sealed control frames, including exact cached retries, now require
+    native TLS or trusted HTTPS termination. Unprotected HTTP retains
+    challenge, lookup and list.
 - Check publisher recovery, lease deadlines under slow requests, consumer
     cancellation on partial activation, persistent Pact cleanup and callback
     lifetime before exposing public channel runtimes.

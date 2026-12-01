@@ -950,11 +950,12 @@ static void leave(participant *p) {
 }
 
 /**
- * Check both successful and failed sealed responses, including exact retries.
+ * Check sealed responses and optionally reject the same frame over HTTP.
  * @return Verified status, or a test failure.
  */
-static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
-    uint64_t seq, const void *data, size_t size, int retry, exchange *result) {
+static int command_checked(endpoint ep, participant *p, const char *conn,
+    uint8_t op, uint64_t seq, const void *data, size_t size, int retry,
+    const endpoint *plain, exchange *result) {
     redp2p_control r = {p->client_uid, p->index_uid, p->publication, conn,
         seq, seq + 1234, (uint32_t)seq, op, 0};
     void *sealed = NULL, *body = NULL;
@@ -963,6 +964,12 @@ static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
     redp2p_field fields[] = {bytes(1, r.sender, KC_PACT_UID_SIZE),
         bytes(2, r.recipient, KC_PACT_UID_SIZE), bytes(3, conn, strlen(conn)),
         bytes(4, sealed, length)};
+    exchange rejected;
+    if (plain && (request(*plain, op, REDP2P_FLAG_CONTROL, r.correlation,
+        fields, 4, &rejected) != KC_REDP2P_EAUTH || rejected.length)) {
+        kc_pact_free(sealed);
+        return -100;
+    }
     int rc = request(ep, op, REDP2P_FLAG_CONTROL, r.correlation, fields, 4, result);
     if (retry) {
         exchange repeated;
@@ -971,6 +978,9 @@ static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
         if (again != rc || repeated.length != result->length ||
             memcmp(repeated.body, result->body, repeated.length)) rc = -100;
     }
+    if (plain && (request(*plain, op, REDP2P_FLAG_CONTROL, r.correlation,
+        fields, 4, &rejected) != KC_REDP2P_EAUTH || rejected.length))
+        rc = -100;
     kc_pact_free(sealed);
     redp2p_field field;
     if (redp2p_protocol_status_from_public(rc, &r.status) ||
@@ -998,6 +1008,16 @@ static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
     result->length = length;
     kc_pact_free(body);
     return rc;
+}
+
+/**
+ * Check protected sealed responses, including exact retries.
+ * @return Verified status, or a test failure.
+ */
+static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
+    uint64_t seq, const void *data, size_t size, int retry, exchange *result) {
+    return command_checked(ep, p, conn, op, seq, data, size, retry, NULL,
+        result);
 }
 
 /**
@@ -1142,10 +1162,11 @@ static int admission_case(void) {
         enroll(front, &ordinary, "global", 0) != KC_REDP2P_EAUTH ||
         enroll(front, &ordinary, "global", 1) ||
         kc_redp2p_index_list(idx, &ids, &count) || count || ids ||
-        command(backend, &ordinary, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 1, &x) ||
+        command_checked(front, &ordinary, "", REDP2P_OP_HEARTBEAT, 1,
+            NULL, 0, 1, &backend, &x) ||
         enroll(front, &other, "global", 1) != KC_REDP2P_EFULL ||
         enroll(front, &reserved, "vip-pass", 1) ||
-        command(backend, &reserved, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x) ||
+        command(front, &reserved, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x) ||
         enroll(front, &other, "global", 1) != KC_REDP2P_EFULL ||
         enroll(front, &ordinary, "global", 1) != KC_REDP2P_EEXIST ||
         kc_redp2p_index_list(idx, &ids, &count) || count != 2) goto done;
@@ -1156,9 +1177,10 @@ static int admission_case(void) {
         redp2p_payload_decode(&field, 1, x.body, x.length, &n) || n != 1 ||
         redp2p_registration_decode(&reg, field.value, field.size) ||
         strcmp(reg.id, "Blue") || reg.count != 1 ||
-        command(backend, &ordinary, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0,
-        &x) != KC_REDP2P_EAUTH ||
-        command(backend, &ordinary, "", REDP2P_OP_DEREGISTER, 2, NULL, 0, 1, &x) ||
+        command(front, &ordinary, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0,
+            &x) != KC_REDP2P_EAUTH ||
+        command_checked(front, &ordinary, "", REDP2P_OP_DEREGISTER, 2,
+            NULL, 0, 1, &backend, &x) ||
         request(backend, REDP2P_OP_LOOKUP, 0, 10, &id, 1, &x) != KC_REDP2P_NOT_FOUND)
         goto done;
     ok = 1;
