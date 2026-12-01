@@ -230,7 +230,7 @@ library defaults. The index open operation succeeds only when both listeners
 are ready. The existing index port query continues to return the TCP port. No external
 STUN server, manual client credential or client STUN endpoint is supported.
 
-A confirmed but inactive publisher or consumer Pact grant can request a
+A confirmed publisher or consumer Pact grant can request a
 bounded, expiring HashWX challenge scoped to that grant and STUN issuance
 or renewal. Consume a valid proof once and return an independent random
 short-term username and key through sealed control over verified HTTPS.
@@ -238,7 +238,9 @@ The positive STUN effort is independent of registration PoW. The index
 records credential expiry, successful Binding evidence and grant ownership.
 Revoke credentials, challenges and replay state on grant removal or expiry.
 Renewal rotates credentials without creating another grant or extending a
-pending connection deadline. Exact authenticated control retries are
+pending connection deadline. Rotation suspends the grant until fresh Binding
+and explicit activation. The exact wire fields, numeric defaults, bounds and
+state transitions are fixed in [protocol](doc/protocol.md). Exact authenticated control retries are
 idempotent and do not consume another proof.
 
 Accept only authenticated STUN Binding requests with HMAC-SHA256 and a

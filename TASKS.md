@@ -23,12 +23,12 @@ when a reported failure requires a correction.
     client STUN configuration and preserve errors, ownership and concurrency.
 - [x] Define bound index port query, publisher registration success and
     backpressure versus oversized-send statuses.
-- [ ] Reconcile publication, pending connection and channel state machines
+- [x] Reconcile publication, pending connection and channel state machines
     with inactive grants, STUN authorization and activation.
-- [ ] Freeze exact sealed STUN operation fields, credential format, endpoint
+- [x] Freeze exact sealed STUN operation fields, credential format, endpoint
     encoding, numeric limits, TTLs, rate policy and activation invariants
     in the protocol before implementing.
-- [ ] Reconcile retry, renewal, restart, timeout, cancellation and cleanup
+- [x] Reconcile retry, renewal, restart, timeout, cancellation and cleanup
     with STUN credential generations and grant revocation.
 - [x] Verify public contracts against the native backup and agreed exclusions.
 
@@ -230,6 +230,17 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN contract completion
+
+Defined the reserved, inactive, active and suspended grant transitions,
+publication lease start, independent pending phases, authenticated cancellation,
+wire fields for operations 10-12, credential generation and format, endpoint
+encoding, positive effort, TTL, traffic and replay bounds, and atomic
+rotation and cleanup. The three Contract items are complete as design work.
+No production behavior or test harness has changed in this checkpoint.
+The first remaining task is the Protocol codec extension. Prior native
+failures at 72047352 remain pending a rebuilt artifact run.
 
 ### Private STUN public API checkpoint
 

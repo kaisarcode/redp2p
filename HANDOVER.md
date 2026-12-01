@@ -4,8 +4,8 @@ Checkpoint: 2026-12-01. The approved private index STUN design reopens
 Contract, Protocol codec and affected stages 1-4. The public API declaration
 is revised and its implementation item checked. Local validation is recorded
 separately and remains pending. Earlier direct connectivity and secure-session
-evidence remains historical. Resume at the first open Contract task in
-TASKS.md, then proceed strictly in order.
+evidence remains historical. The Contract section is complete as design work. Resume at the first open
+Protocol codec task in TASKS.md, then proceed strictly in order.
 
 ## Repository and scope
 
@@ -13,7 +13,7 @@ TASKS.md, then proceed strictly in order.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN public API declaration; source
+- Current source: `slave`, private STUN contract complete; source
     baseline `29b9d271`, design checkpoint `a3b81414`. Validation pending,
     including the OS entropy failure regression. Native validation failed
     with existing artifacts; rebuild before rerunning.
@@ -349,7 +349,7 @@ declares 45 named cases in Linux and Wine (44 on other native runners).
 At `72047352`, KCS passed and the native test runner reported 24 failures
 out of 45 cases. Wine was not reached. The public options layout changed,
 but the test command links existing artifacts without rebuilding them.
-Rebuild both affected targets before repeating validation. The diagnosis
+Build all configured targets before repeating validation. The diagnosis
 is based on the build contract and changed ABI; a successful rerun is
 still required.
 
@@ -357,8 +357,7 @@ Run after synchronizing each new source increment:
 
 ```sh
 git pull --ff-only origin slave
-make && make windows/x86_64 && \
-kcs . && make test && make test wine
+kcs . && make all && make test && make test wine
 ```
 
 Use `make deps` when the manifest changes or explicit dependency status is

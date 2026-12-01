@@ -177,12 +177,121 @@ credential. Established consumer paths rely on direct peer traffic; a
 replacement mapping requires a new authorized rendezvous. STUN activity
 never renews a publication lease or pending deadline.
 
-The three new sealed operations extend the existing 12-octet envelope:
-stun_challenge (10), stun_authorize (11), activate (12). Use the existing
-control context and exact-retry rules. Freeze exact inner field ordering,
-lengths, numeric defaults and bounds in this document before implementing
-the codec and handlers; the historical implemented request table below
-describes the pre-STUN revision only.
+### Private STUN wire contract
+
+Operations stun_challenge (10), stun_authorize (11) and activate (12)
+require CONTROL, a confirmed grant and protected HTTPS. The outer fields
+remain sender UID, recipient UID, connection ID and sealed record. A
+publisher uses an empty connection ID; a consumer uses its own ID.
+The existing sealed response envelope and status values remain unchanged.
+Inner bodies use the existing field codec in exactly the listed order.
+Integers are big-endian. Reject unknown, duplicate, missing, out-of-order
+or trailing fields and invalid types or lengths. Non-success responses
+have empty inner bodies.
+
+| Operation | Request inner fields | Success response inner fields |
+| --- | --- | --- |
+| stun_challenge | 1 U8 purpose (1 issue, 2 renew) | 1 U64 generation, 2 bytes opaque challenge, 3 U32 remaining milliseconds |
+| stun_authorize | 1 U8 purpose, 2 U64 generation, 3 bytes opaque challenge, 4 bytes opaque proof | 1 U64 generation, 2 bytes username, 3 bytes key, 4 bytes host, 5 U16 port, 6 U32 remaining milliseconds |
+| activate | 1 U64 generation, 2 bytes registration snapshot | 1 U32 remaining grant milliseconds |
+
+Generation begins at 1 and increments on successful authorization, never
+wrapping. Issue requires no previous credential; renewal requires a
+previous issued generation, even if expired, while the grant remains live.
+Bind the challenge to the grant, purpose and next generation. At most one
+outstanding challenge per grant; a new challenge replaces the previous
+one. Exact retries reuse the original result. Verify exact opaque entity
+lengths with kc_pow_size; challenge and proof are each bounded to 512
+octets. Require KC_POW_BACKEND_HASHWX and a byte-identical stored challenge.
+Verify with kc_pow_verify and consume once at successful authorization.
+
+Use 16 OS-random octets encoded as 32 lowercase hexadecimal ASCII
+characters for USERNAME, without a terminator on the wire. Generate an
+independent 32-octet binary key for short-term KC_STUN_HMAC_SHA256.
+Resolve username uniqueness globally across live credentials; fail closed
+on collision or entropy failure. No realm, nonce negotiation or SHA1
+fallback. Advertised host is 1-255 ASCII octets, a DNS hostname or
+unbracketed numeric IPv4/IPv6 address without scheme, path, zone or NUL.
+Port is 1-65535. Resolve before Binding; verify the exact selected numeric
+response source endpoint.
+
+The existing registration intent encoding remains. Initial registration
+carries zero candidates and the actual nonzero local UDP port. Activation
+requires a valid snapshot with reserved ID and mode and exactly one
+reflexive candidate matching current Binding evidence. Host candidates
+retain existing destination and duplicate validation. Consumer snapshots
+use the target publication ID and mode. Empty or mismatched snapshots
+cannot activate. Initial confirmation, heartbeat and sealed punch_req
+cannot perform initial activation; only activate can. Signaling candidate
+snapshots must agree with the activated reflexive endpoint and role.
+
+### Private STUN bounds and timing
+
+| Limit | Policy |
+| --- | --- |
+| STUN PoW effort | Default 64 expected nonce attempts; explicit values below 2 rejected. Zero selects the default. |
+| Credential lifetime | Default 120000 ms; configurable 15000-600000 ms, capped at current grant deadline. |
+| Challenge lifetime | At most 30000 ms, capped at current grant deadline. |
+| Initial publisher reservation | 30000 ms from reservation. |
+| Consumer slot | 30000 ms from reservation. |
+| Mapping evidence | At most 45000 ms since latest distinct authenticated Binding, capped at credential expiry. |
+| UDP request and response | At most 512 octets each; response no larger than request. |
+| Credential state | One current credential and one outstanding challenge per grant; at most 256 outstanding STUN challenges globally. |
+| UDP replay | At most 32 transactions per credential, 32768 globally and 16 MiB total stored request/response bytes. |
+| Source table | At most 4096 numeric IP entries, expiring after 60000 ms idle. |
+| Global UDP rate | 512-token burst, refill 256 tokens per second. |
+| Source UDP rate | 32-token burst, refill 16 tokens per second. |
+| Credential UDP rate | 8-token burst, refill 4 tokens per second. |
+
+Every UDP datagram consumes global capacity before parsing; existing
+source buckets also apply before decoding. New source entries and
+credential buckets are charged only after successful authentication.
+Unknown usernames never allocate state. Charge every retransmission.
+Reject silently on exhaustion. Retain replay entries until credential
+expiry or rotation, without eviction of live entries. Exact retries
+do not extend mapping evidence. A distinct successful Binding records
+evidence; a changed observed endpoint invalidates activation until
+explicit reactivation.
+
+Use index monotonic time for deadlines. Clients compute conservative
+local expiry from returned remaining durations relative to request start,
+not a remote absolute clock. Registration and consumer reservation
+deadlines are never extended by confirmation or STUN. An issued
+credential remains capped at the grant deadline at issue time even if
+a later heartbeat extends the lease. Refresh with authenticated Binding
+at least every 15 seconds while the grant is needed. Renew by half the
+returned credential lifetime. First publisher activation returns the new
+lease duration; subsequent activation returns the existing remaining
+grant duration. Consumer activation never extends the original deadline.
+
+### STUN control retries and cleanup
+
+Prepare mutation and sealed response, then reserve replay-cache capacity
+before committing authorization, generation rotation or activation.
+Exact retries never create another generation, reset activation or
+consume another proof. Cached authorization results must not return
+usable retired credentials; invalidate them on rotation, expiry or grant
+removal. Cached challenge results remain usable only while their original
+challenge is outstanding. Cached activation replies cannot restore
+expired or suspended state. A lost response after commit is uncertain;
+retry exact bytes once within the original deadline, then recover or
+cancel through the confirmed grant. Never resubmit a consumed proof
+with a new sequence. On expiry of a challenge, request a fresh one.
+
+Credential rotation atomically removes prior credential, evidence and
+UDP replay state, suspends activation and requires fresh Binding and
+activate. Revocation, expiry, deregistration, cancellation and index
+restart remove associated credentials, challenges and replay entries;
+clear secret bytes before release. Pending slots owned by a removed
+publisher are removed with it. Already established peer channels retain
+their independent peer credentials. Synchronize authorization and
+revocation at the index; no response may be newly queued for a revoked
+credential. Datagrams already handed to the network cannot be recalled.
+Failed local cleanup remains retryable. No automatic recovery extends
+an expired reservation; a replacement uses fresh grant and connection ID
+as applicable.
+
+The historical implemented request table describes the pre-STUN revision.
 
 ### Handle lifetime and termination
 
@@ -203,34 +312,57 @@ callback observes freed state.
 
 ### State machines
 
+Index state separates confirmed Pact ownership, current STUN credential,
+fresh Binding evidence and activation. Pact confirmation grants control
+authority only. Reservations count against capacity until removal, including
+while inactive or suspended.
+
 | Publication | Meaning and next states |
 | --- | --- |
 | NEW | Options validated; no index state. Moves to REGISTERING. |
-| REGISTERING | Challenge solved, intent sent, enrollment pending. Moves to INACTIVE or FAILED. |
-| INACTIVE | ID reserved, enrollment confirmed; acquire STUN authorization, map and activate within the reservation deadline. Moves to ACTIVE or FAILED. |
-| ACTIVE | Activation accepted, lease running, consumers admitted. Moves to RENEWING or RECOVERING. |
-| RENEWING | Heartbeat in flight; externally still ACTIVE. Returns to ACTIVE or moves to RECOVERING. |
-| RECOVERING | Lease response lost or expired; re-registers only when the index confirms the ID is free. Moves through INACTIVE with a fresh grant, or FAILED on conflict. |
-| DEREGISTERING | Orderly delete attempted best effort. Moves to CLOSED. |
+| REGISTERING | ID and seat reserved with zero candidates; Pact enrollment pending. Moves to INACTIVE or FAILED. |
+| INACTIVE | Confirmed grant; obtain STUN authorization and mapping before the original reservation expires. Moves to ACTIVE on activate, or FAILED. |
+| ACTIVE | Activation accepted; lease and mapping current. May renew, suspend, recover or deregister. |
+| RENEWING | Heartbeat or STUN renewal in progress; discoverable only while activation remains valid. |
+| SUSPENDED | Grant and seat retained; no discovery, new rendezvous or polling. Restore valid mapping and activate before lease expiry, or recover. |
+| RECOVERING | Retry uncertain operations exactly; acquire a fresh grant only after the old ID is free. Moves through INACTIVE or FAILED on conflict. |
+| DEREGISTERING | Authenticated deletion even while inactive or suspended. Moves to CLOSED. |
 | FAILED / CLOSED | No further callbacks; an owned handle stays valid until close. |
+
+First activation starts the publication lease. Subsequent activation does
+not extend it. Heartbeat before first activation is rejected. After initial
+activation an empty heartbeat may renew the lease even while suspended,
+but never reactivates the grant. Candidate-bearing heartbeats require
+current mapping evidence and cannot replace explicit activation.
 
 | Pending connection | Meaning and next states |
 | --- | --- |
-| RECEIVED | Rate, policy and live-publication checks pass. Moves to INACTIVE or CLOSED. |
-| INACTIVE | Slot reserved; confirm Pact, obtain STUN authorization, map and activate before poll or signaling. Moves to QUEUED or EXPIRED. |
-| QUEUED | One bounded slot with unguessable connection ID and TTL, scoped to one publisher. Moves to DELIVERED or EXPIRED. |
-| DELIVERED | Retrieved once by the owning publisher. Moves to AUTHORIZED or CLOSED. |
-| AUTHORIZED | Enrollment and candidate exchange bound to that ID. Moves to CLOSED when the channel is established. |
-| EXPIRED / CLOSED | One-use ID consumed, slot freed; no usable work remains. |
+| RECEIVED | Rate, capacity and active-publication checks pass. Moves to RESERVED or CLOSED. |
+| RESERVED | Slot and ID reserved; consumer Pact enrollment incomplete. Moves to INACTIVE or EXPIRED. |
+| INACTIVE | Confirmed consumer grant; obtain authorization and mapping and activate before the original deadline. Moves to QUEUED or EXPIRED. |
+| QUEUED | Activated slot eligible for publisher polling. Moves to DELIVERED, CLOSED or EXPIRED. |
+| DELIVERED | Retrieved once by the owning publisher. Moves to AUTHORIZED, CLOSED or EXPIRED. |
+| AUTHORIZED | Scoped candidate exchange and peer enrollment. Retire the grant on establishment or failure. |
+| EXPIRED / CLOSED | Slot freed, control/STUN credentials and mailboxes revoked. |
+
+The pending phase is independent of current eligibility. Both grants must
+be active for polling and signaling posts/takes. A suspended publication
+hides its queued slots without resetting delivery state or deadlines.
+A consumer may restore eligibility with the same snapshot. A changed
+local mapping after posting a candidate snapshot cancels the attempt;
+a fresh rendezvous and ID are required. Reactivation never resets delivery
+or mailbox state. Authenticated cancellation is permitted in any confirmed
+phase, even while suspended, including by the owner.
 
 | Connection and channel | Meaning and next states |
 | --- | --- |
 | DISCOVERING | Lookup pending; consumer only. Moves to REQUESTING. |
-| REQUESTING | Punch request, Pact confirmation, STUN authorization, Binding and activation; consumer only. Moves to WAITING or FAILED. |
-| WAITING | Bounded poll for the pending slot; consumer only. Moves to ENROLLING or FAILED. |
-| ENROLLING | Pact invite/join/confirm through authorized signaling. Moves to PROBING or FAILED. |
+| REQUESTING | Reserve consumer slot and confirm index Pact grant. Moves to MAPPING or FAILED. |
+| MAPPING | Obtain private STUN authorization, map actual UDP socket and activate. Moves to WAITING or FAILED. |
+| WAITING | Exchange candidate snapshots through scoped signaling. Moves to ENROLLING or FAILED. |
+| ENROLLING | Peer Pact invite/join/confirm. Moves to PROBING or FAILED. |
 | PROBING | Bounded authenticated candidate checks. Moves to ESTABLISHED or FAILED. |
-| ESTABLISHED | OPEN on both sides; send, receive, drain and EOF callbacks are live. |
+| ESTABLISHED | Verified route; retire consumer grant. Application admission precedes receive callbacks. |
 | WRITE_SHUT | Local write direction closed; queued output preserved, receive remains. TCP only. |
 | READ_EOF | Remote EOF reported; local writes remain until shutdown or close. TCP only. |
 | CLOSED / FAILED | Final disconnect delivered before release; timeout, cancellation, transport failure or peer close. |
@@ -433,8 +565,8 @@ Credential establishment uses Pact only inside protected signaling:
 3. The index calls `kc_pact_seal` for responses and the publisher calls it for
     requests. Receivers use `kc_pact_size` and `kc_pact_unseal`; plaintext
     control records are never accepted. `publisher_open` returns only after
-    registration, enrollment private STUN authorization, successful mapping, activation and the first
-authenticated heartbeat.
+    registration, enrollment, private STUN authorization, successful mapping,
+    activation and the first authenticated heartbeat.
 
 UID direction is explicit. The index is the inviter: the UID returned by
 `kc_pact_invite` is the remote publisher UID at the index and the local UID at
@@ -646,8 +778,8 @@ delivered by the pending-session module.
 ## Mapping maintenance
 
 The transport owner calls maintenance after servicing the shared socket.
-For an authorized grant, a successful Binding schedules authenticated
-Binding keepalive every 15 seconds and mapping refresh after 60 seconds.
+For an authorized grant, a successful Binding schedules another
+authenticated Binding after 15 seconds.
 Renew the credential before expiry using sealed control and fresh HashWX
 proof. Do not use anonymous indications or external STUN. While a refresh is pending the previous successful mapping
 is retained provisionally. A failed transaction withdraws it and schedules
