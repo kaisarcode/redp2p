@@ -14,7 +14,8 @@ the tested revision. Keep failed acceptance checks open. Update
     assertion in native and Wine runs.
 - [ ] Isolate blocking index signaling from established channel I/O with
     bounded workers and queues, serialized grant requests, single ownership
-    of channel state and stale completion rejection.
+    of channel state and stale completion rejection. Restore both held-poll
+    cases to the default suite in the same implementation commit.
 - [ ] Cover remaining publisher and consumer bridge index waits, including
     new peers, cancellation, retirement and shutdown. Preserve synchronous
     initial direct consumer open and join workers before releasing state.
@@ -63,6 +64,12 @@ Local validation of `c4a0caad77ffe89feaca305a91abe0c3dae9bca5`:
 - Both held-poll cases failed at the channel exchange phase with state=2
     and bytes=3/3, confirming that established channel traffic stalls while
     the HTTPS response remains held.
+
+The two confirmed baseline reproducers are temporarily individual cases
+70 and 71 in the native Linux and Wine runners. The default suite runs 69
+cases, including cleanup. The assertions remain unchanged. Restore the
+full 71-case suite with the signaling isolation fix. The default suite
+selection change is pending local validation.
 
 The earlier review passed KCS and checked ZIP integrity. Its integration
 checks were blocked by loopback restrictions and Wine startup. Final
