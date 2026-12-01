@@ -66,7 +66,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Define trusted proxy handling for source limits and observed candidates.
 - [x] Reject unsealed enrollment and confirmation on unprotected HTTP;
     require verified HTTPS in production index clients.
-- [ ] Review the HTTP policy for authenticated Pact-sealed control frames
+- [x] Review the HTTP policy for authenticated Pact-sealed control frames
     and reconcile the protocol documentation with the accepted contract.
 - [x] Bound connection count, request size, parser resources and timeouts.
 - [x] Implement expiring server-issued libpow challenges using public APIs.
@@ -94,7 +94,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement monotonic authenticated commands and exact transport retries.
 - [x] Validate native HTTPS and external TLS termination, invalid authorities,
     hostname verification and rejection of non-HashWX challenges locally.
-- [ ] Verify loss of responses and retry behavior through the production client.
+- [x] Verify loss of responses and retry behavior through the production client.
 
 ## 2. Publisher
 
@@ -868,3 +868,8 @@ The approved HTTPS-only control correction and response-loss test
 remain pending local validation. The two acceptance tasks remain
 unchecked until the tests pass. Cache aging beyond its bounded retry
 window is a separate lifecycle review.
+
+The user explicitly confirmed validation of the 44-case checkpoint at
+`61dc09b`. Both Stage 1 acceptance items are complete. No separate
+command output was supplied. Cache aging beyond the bounded retry window
+remains a separate lifecycle review.

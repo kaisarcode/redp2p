@@ -14,9 +14,9 @@ local validation remains pending.
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [9215191](https://gitlab.com/kaisarcode/redp2p/-/commit/9215191aee6e887b5c6af62582359070a7186b98).
+- Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
 - Current source: slave, HTTPS-only control and response-loss tests;
-    validation pending.
+    user-validated.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -145,7 +145,7 @@ preempted. No direct peer relationship is created yet.
 
 | Stage | Status |
 | --- | --- |
-| 1. Index | HTTPS-only control and production retry regressions pending validation. |
+| 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
@@ -348,17 +348,11 @@ available, and do not claim execution by the remote editing assistant.
 
 Review items that remain open:
 
-- Validate the production-client response-loss regression through the
-    HTTPS terminator. It covers exact confirmation/control retries,
-    destructive reads, retry exhaustion and lost initial invitations.
-    Cache aging beyond the retry window remains a lifecycle review.
+- Review cache aging beyond the bounded retry window. Production-client
+    response-loss regressions are validated.
 - Index confirmation supplies its expected remote UID before mutation.
     The cross-grant isolation regression is user-validated. Fresh-only
     peer join ownership remains a separate dependency blocker.
-- Validate the HTTPS-only control policy approved by the user. All
-    Pact-sealed control frames, including exact cached retries, now require
-    native TLS or trusted HTTPS termination. Unprotected HTTP retains
-    challenge, lookup and list.
 - Check publisher recovery, lease deadlines under slow requests, consumer
     cancellation on partial activation, persistent Pact cleanup and callback
     lifetime before exposing public channel runtimes.
@@ -366,3 +360,7 @@ Review items that remain open:
     establishment and real multi-peer data transfer before release.
 
 No release readiness or end-to-end peer transport is claimed.
+
+The user explicitly confirmed the 44-case validation checkpoint at
+`61dc09b`. Both remaining Stage 1 acceptance items are closed. No
+separate command output was supplied.
