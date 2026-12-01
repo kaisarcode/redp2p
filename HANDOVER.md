@@ -44,7 +44,7 @@ pending. Continue with Stage 7 only after correcting any reported failures.
 - Current source: `slave`, public runtime and bridge implementation.
     User confirmed continuation after `ba524a35` (59-case suite).
     Publisher and consumer validation tasks are closed.
-    Continue with Stage 6 in TASKS.md, one task per increment. Check each
+    Validate Stage 6 before proceeding to the thin CLI wrapper in Stage 7. Check each
     completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.

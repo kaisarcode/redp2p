@@ -936,6 +936,12 @@ static void release_runtime(runtime *r) {
     unlock(r);
     kc_netl_close(r->listener);
     r->listener = NULL;
+    if (r->bridging && !r->publishing) {
+        lock(r);
+        for (size_t i = 0; i < r->capacity; ++i)
+            if (r->clients[i]) r->clients[i]->peer = NULL;
+        unlock(r);
+    }
     for (size_t i = 0; i < r->capacity; ++i)
         channel_close(r, i, r->failure ?
             KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
@@ -950,6 +956,8 @@ static void release_runtime(runtime *r) {
     }
     redp2p_sessions_close(r->sessions);
     r->sessions = NULL;
+    if (r->publishing && r->direct)
+        for (unsigned n = 0; n < 10; ++n) pause_owner();
     redp2p_direct_close(r->direct);
     r->direct = NULL;
     kc_pact_close(r->trust);
