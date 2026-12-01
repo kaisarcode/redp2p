@@ -95,10 +95,10 @@ when a reported failure requires a correction.
     when issuing a grant-scoped credential.
 - [x] Implement grant-scoped positive HashWX STUN challenge and credential
     issuance/renewal with OS entropy and exact sealed retries.
-- [ ] Enforce HMAC-SHA256, silent discard, transaction/source replay policy,
+- [x] Enforce HMAC-SHA256, silent discard, transaction/source replay policy,
     bounded per-IP/credential/global traffic and capacity.
-- [ ] Record Binding evidence and verify activation and candidate updates.
-- [ ] Implement expiry, atomic rotation, revocation and cleanup of credentials,
+- [x] Record Binding evidence and verify activation and candidate updates.
+- [x] Implement expiry, atomic rotation, revocation and cleanup of credentials,
     challenges, evidence and replay state on every grant removal path.
 - [ ] Test inactive grants, proof policy with registration PoW disabled,
     credential isolation, invalid HMAC, replay, rate/capacity, entropy failure,
@@ -232,6 +232,20 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN UDP admission checkpoint
+
+Added global, source and credential traffic budgets, bounded transaction
+storage, exact source-bound retransmission and successful-response-only
+send gating. Distinct authenticated Binding responses establish numeric
+mapping evidence; stale or changed evidence suspends activation. Candidate
+signaling validates the current reflexive endpoint. A consumer changing
+its posted mapping loses its pending grant. Credential rotation, expiry
+and grant removal release replay state and clear secret bytes. Cached
+work is checked against the current participant UIDs and generations.
+Explicit native/Wine STUN security validation remains open. Client
+integration is required for positive end-to-end cases. No local execution
+is claimed.
 
 ### Private STUN credential checkpoint
 

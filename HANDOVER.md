@@ -5,9 +5,9 @@ Contract, Protocol codec and affected stages 1-4. The public API declaration
 is revised and its implementation item checked. Local validation is recorded
 separately and remains pending. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
-Index gate, UDP lifecycle and sealed STUN credential issuance are implemented.
-Resume at UDP traffic/replay limits and Binding evidence; then integrate
-client authorization and actual bound sockets. No old activation fallback.
+Index STUN issuance, UDP replay/rates, Binding evidence and revocation
+are implemented. The explicit STUN validation task remains open. Integrate
+client authorization and actual bound sockets to exercise the complete path.
 
 ## Repository and scope
 
@@ -15,9 +15,9 @@ client authorization and actual bound sockets. No old activation fallback.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN credential issuance. At `404ac245`,
-    native tests reported 28 passed and 21 failed; lifecycle passed.
-    New credential code has not been validated locally. Wine remains pending.
+- Current source: `slave`, index private STUN responder and mapping evidence.
+    At `404ac245`, native tests reported 28 passed and 21 failed. New index
+    code remains unvalidated locally. Wine remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

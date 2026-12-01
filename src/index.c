@@ -13,6 +13,7 @@
 #include "listener.h"
 #include "control.h"
 #include "registration.h"
+#include "candidate.h"
 #include "libpow.h"
 #include "libnetl.h"
 #include "libstun.h"
@@ -39,6 +40,12 @@
 #define STUN_ENTITY_MAX 512u
 #define STUN_CHALLENGE_MS 30000u
 #define STUN_CREDENTIAL_MS 120000u
+#define STUN_MAPPING_MS 45000u
+#define STUN_PACKET_MAX 512u
+#define STUN_REPLAY_MAX 32u
+#define STUN_REPLAY_TOTAL 32768u
+#define STUN_REPLAY_BYTES (16u * 1024u * 1024u)
+#define STUN_SOURCE_MAX 4096u
 
 typedef struct {
     char id[KC_REDP2P_ID_MAX + 1];
@@ -60,6 +67,15 @@ typedef struct {
     size_t size;
 } buffer;
 
+typedef struct stun_replay {
+    struct stun_replay *next;
+    char host[48];
+    uint16_t port;
+    size_t request_size;
+    size_t response_size;
+    uint8_t data[];
+} stun_replay;
+
 typedef struct grant {
     struct grant *next;
     struct grant *owner;
@@ -77,11 +93,15 @@ typedef struct grant {
     uint64_t stun_challenge_deadline;
     uint64_t stun_challenge_sequence;
     uint8_t stun_purpose;
+    stun_replay *stun_replays;
+    size_t stun_replay_count;
+    bucket stun_rate;
     uint64_t mapping_deadline;
     redp2p_candidate mapped;
     int activated;
     int active;
     int delivered;
+    int snapshot_posted;
     int vip;
     bucket rate;
     buffer mail[2];
@@ -107,6 +127,8 @@ typedef struct {
     uint64_t stun_challenge_sequence;
     size_t connection_count;
     char connections[4][KC_REDP2P_ID_MAX + 1];
+    char connection_uids[4][KC_PACT_UID_SIZE + 1];
+    uint64_t connection_generations[4];
     buffer request;
     buffer response;
 } cached;
@@ -117,7 +139,11 @@ struct kc_redp2p_index {
     kc_stun_server_t *stun;
     kc_netl_peer_t *stun_peer;
     grant *stun_actor;
-    size_t stun_request_size;
+    stun_replay *stun_entry;
+    size_t stun_replay_count;
+    size_t stun_replay_bytes;
+    bucket stun_rate;
+    source_rate stun_sources[STUN_SOURCE_MAX];
     char stun_public_host[256];
     uint16_t stun_public_port;
     uint16_t port;
@@ -307,6 +333,15 @@ static void clear_challenge(kc_redp2p_index_t *idx, grant *g) {
  * @return void.
  */
 static void clear_credential(kc_redp2p_index_t *idx, grant *g) {
+    while (g->stun_replays) {
+        stun_replay *entry = g->stun_replays;
+        g->stun_replays = entry->next;
+        --idx->stun_replay_count;
+        idx->stun_replay_bytes -= entry->request_size * 2;
+        free(entry);
+    }
+    g->stun_replay_count = 0;
+    g->stun_rate = (bucket){0};
     erase(g->stun_key, sizeof(g->stun_key));
     memset(g->stun_username, 0, sizeof(g->stun_username));
     g->stun_deadline = 0;
@@ -406,6 +441,10 @@ static void prune(kc_redp2p_index_t *idx, uint64_t now) {
         if (g->stun_deadline && g->stun_deadline <= now)
             clear_credential(idx, g);
         if (g->active && !activated(g, now)) g->active = 0;
+        if (g->mapping_deadline && g->mapping_deadline <= now) {
+            g->mapping_deadline = 0;
+            g->mapped = (redp2p_candidate){0};
+        }
         if (g->owner && g->owner->deadline <= now) {
             g->deadline = 0;
             g->owner = NULL;
@@ -722,6 +761,7 @@ typedef struct {
     uint8_t stun_key[32];
     int issue_stun;
     int authorize_stun;
+    int candidate_post;
 } mutation;
 
 /**
@@ -1008,6 +1048,13 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
                 return KC_REDP2P_EAUTH;
             if (body[0] == 1 && length > 1) {
                 if (length - 1 > SIGNAL_LIMIT) return KC_REDP2P_ETOOBIG;
+                if (body[1] == 1) {
+                    redp2p_registration snapshot;
+                    if (redp2p_registration_decode(&snapshot, body + 2,
+                        length - 2) || !mapping_matches(g, &snapshot))
+                        return KC_REDP2P_EAUTH;
+                    m->candidate_post = consumer;
+                }
                 m->mailbox = !consumer;
                 if (p->mail[m->mailbox].bytes) return KC_REDP2P_EBUSY;
                 m->post.size = length - 1;
@@ -1072,6 +1119,7 @@ static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
     if (m->post.bytes) {
         m->target->mail[m->mailbox] = m->post;
         m->post.bytes = NULL;
+        if (m->candidate_post) m->target->snapshot_posted = 1;
     }
     if (m->close) {
         m->target->deadline = 0;
@@ -1099,7 +1147,9 @@ static int cache_eligible(kc_redp2p_index_t *idx, const cached *item) {
     if (!eligible(g, now)) return 0;
     for (size_t i = 0; i < item->connection_count; ++i) {
         grant *p = find_grant(idx, g->registration.id, item->connections[i]);
-        if (!eligible(p, now) || (p != g && p->owner != g)) return 0;
+        if (!eligible(p, now) || (p != g && p->owner != g) ||
+            strcmp(p->remote, item->connection_uids[i]) ||
+            p->stun_generation != item->connection_generations[i]) return 0;
     }
     return 1;
 }
@@ -1203,13 +1253,20 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     }
     if (!status && req->operation == REDP2P_OP_PUNCH_POLL) {
         item.gated = 1;
+        item.stun_generation = g->stun_generation;
         item.connection_count = m.poll_count;
-        for (size_t i = 0; i < m.poll_count; ++i)
+        for (size_t i = 0; i < m.poll_count; ++i) {
             strcpy(item.connections[i], m.polled[i]->connection);
+            strcpy(item.connection_uids[i], m.polled[i]->remote);
+            item.connection_generations[i] = m.polled[i]->stun_generation;
+        }
     } else if (!status && req->operation == REDP2P_OP_SIGNALING && !m.close) {
         item.gated = 1;
+        item.stun_generation = g->stun_generation;
         item.connection_count = 1;
         strcpy(item.connections[0], m.target->connection);
+        strcpy(item.connection_uids[0], m.target->remote);
+        item.connection_generations[0] = m.target->stun_generation;
     }
     uint64_t now = now_ms();
     item.expires = now + PENDING_MS;
@@ -1328,14 +1385,23 @@ static int stun_send(void *context, const kc_stun_endpoint_t *destination,
     const void *data, size_t size) {
     kc_redp2p_index_t *idx = context;
     kc_netl_peer_t *peer = idx->stun_peer;
+    stun_replay *entry = idx->stun_entry;
     const uint8_t *wire = data;
-    if (!peer || !idx->stun_actor || !destination || !destination->host ||
-        size < 20 || size > 512 || size > idx->stun_request_size ||
+    grant *g = idx->stun_actor;
+    uint64_t now = now_ms();
+    if (!peer || !g || !entry || !destination || !destination->host ||
+        g->deadline <= now || g->stun_deadline <= now ||
+        size < 20 || size > STUN_PACKET_MAX || size > entry->request_size ||
         wire[0] != 1 || wire[1] != 1 ||
         strcmp(destination->host, kc_netl_peer_host(peer)) ||
         destination->port != kc_netl_peer_port(peer) ||
         atomic_load(&idx->failed) || atomic_load(&idx->stopping)) return -1;
-    return kc_netl_peer_send(peer, data, size);
+    int rc = kc_netl_peer_send(peer, data, size);
+    if (!rc) {
+        memcpy(entry->data + entry->request_size, data, size);
+        entry->response_size = size;
+    }
+    return rc;
 }
 
 /**
@@ -1375,29 +1441,154 @@ static grant *stun_admit(kc_redp2p_index_t *idx, const void *data,
 }
 
 /**
- * Dispatch authenticated Binding on the index-owned UDP worker.
+ * Debit one UDP token bucket before spending its protected resources.
+ * @return Nonzero when one datagram is admitted.
+ */
+static int stun_debit(bucket *b, uint64_t now, unsigned max, unsigned rate) {
+    unsigned available = credit(*b, now, max, rate);
+    if (available < 1000) return 0;
+    *b = (bucket){available - 1000, now};
+    return 1;
+}
+
+/**
+ * Find a live source bucket and an unused or expired allocation slot.
+ * @return Existing source bucket, or NULL for an unknown source.
+ */
+static source_rate *stun_source(kc_redp2p_index_t *idx, const char *host,
+    uint64_t now, source_rate **available) {
+    *available = NULL;
+    for (size_t i = 0; i < STUN_SOURCE_MAX; ++i) {
+        source_rate *s = &idx->stun_sources[i];
+        if (!s->host[0] || now - s->rate.updated >= 60000) {
+            if (!*available) *available = s;
+        } else if (!strcmp(s->host, host)) return s;
+    }
+    return NULL;
+}
+
+/**
+ * Record the numeric origin of a newly answered Binding transaction.
+ * @return void.
+ */
+static void stun_mapping(grant *g, const char *host, uint16_t port) {
+    redp2p_udp_endpoint endpoint = {0};
+    redp2p_registration snapshot = {0};
+    uint64_t now = now_ms();
+    if (g->deadline <= now || g->stun_deadline <= now ||
+        strlen(host) >= sizeof(endpoint.host)) return;
+    strcpy(endpoint.host, host);
+    endpoint.port = port;
+    if (redp2p_candidate_add(&snapshot, &endpoint, REDP2P_REFLEXIVE)) {
+        g->active = 0;
+        g->mapping_deadline = 0;
+        g->mapped = (redp2p_candidate){0};
+        return;
+    }
+    if (g->active && !activated(g, now)) g->active = 0;
+    g->mapped = snapshot.candidates[0];
+    if (g->activated && !mapping_matches(g, &g->registration)) {
+        g->active = 0;
+        if (g->connection[0] && g->snapshot_posted) {
+            g->deadline = 0;
+            return;
+        }
+    }
+    g->mapping_deadline = stun_expiry(g, now, STUN_MAPPING_MS);
+    if (g->mapping_deadline > g->stun_deadline)
+        g->mapping_deadline = g->stun_deadline;
+}
+
+/**
+ * Match or reserve one non-evictable transaction in a credential generation.
+ * @return Existing or new entry, or NULL when the transaction is inadmissible.
+ */
+static stun_replay *stun_transaction(kc_redp2p_index_t *idx, grant *g,
+    const char *host, uint16_t port, const uint8_t *data, size_t size,
+    int *repeated) {
+    *repeated = 0;
+    for (stun_replay *e = g->stun_replays; e; e = e->next) {
+        if (memcmp(e->data + 8, data + 8, 12)) continue;
+        if (e->port != port || strcmp(e->host, host) ||
+            e->request_size != size || memcmp(e->data, data, size))
+            return NULL;
+        *repeated = 1;
+        return e;
+    }
+    if (g->stun_replay_count >= STUN_REPLAY_MAX ||
+        idx->stun_replay_count >= STUN_REPLAY_TOTAL ||
+        size * 2 > STUN_REPLAY_BYTES - idx->stun_replay_bytes) return NULL;
+    stun_replay *entry = calloc(1, sizeof(*entry) + size * 2);
+    if (!entry) return NULL;
+    strcpy(entry->host, host);
+    entry->port = port;
+    entry->request_size = size;
+    memcpy(entry->data, data, size);
+    entry->next = g->stun_replays;
+    g->stun_replays = entry;
+    ++g->stun_replay_count;
+    ++idx->stun_replay_count;
+    idx->stun_replay_bytes += size * 2;
+    return entry;
+}
+
+/**
+ * Admit and dispatch one rate-limited authenticated UDP Binding.
+ * @return void.
+ */
+static void stun_dispatch(kc_redp2p_index_t *idx, kc_netl_peer_t *peer,
+    const void *data, size_t size) {
+    uint64_t now = now_ms();
+    const char *host = kc_netl_peer_host(peer);
+    uint16_t port = kc_netl_peer_port(peer);
+    source_rate *available, *source;
+    if (!stun_debit(&idx->stun_rate, now, 512000, 256) || !host ||
+        strlen(host) >= sizeof(idx->stun_sources[0].host) || !port) return;
+    source = stun_source(idx, host, now, &available);
+    if (source && !stun_debit(&source->rate, now, 32000, 16)) return;
+    if (size < 20 || size > STUN_PACKET_MAX) return;
+    grant *g = stun_admit(idx, data, size);
+    if (!g || !stun_debit(&g->stun_rate, now, 8000, 4)) return;
+    if (!source) {
+        if (!available) return;
+        strcpy(available->host, host);
+        available->rate = (bucket){31000, now};
+    }
+    int repeated;
+    stun_replay *entry = stun_transaction(idx, g, host, port, data, size,
+        &repeated);
+    now = now_ms();
+    if (!entry || g->deadline <= now || g->stun_deadline <= now ||
+        atomic_load(&idx->failed) || atomic_load(&idx->stopping)) return;
+    if (repeated) {
+        if (entry->response_size)
+            kc_netl_peer_send(peer, entry->data + entry->request_size,
+                entry->response_size);
+        return;
+    }
+    kc_stun_endpoint_t endpoint = {host, port};
+    idx->stun_peer = peer;
+    idx->stun_actor = g;
+    idx->stun_entry = entry;
+    kc_stun_server_receive(idx->stun, &endpoint, data, size);
+    idx->stun_peer = NULL;
+    idx->stun_actor = NULL;
+    idx->stun_entry = NULL;
+    if (entry->response_size) stun_mapping(g, host, port);
+}
+
+/**
+ * Serialize UDP admission with grant mutation, expiry and revocation.
  * @return void.
  */
 static void stun_received(kc_netl_peer_t *peer, const void *data,
     size_t size, void *context) {
     kc_redp2p_index_t *idx = context;
-    if (size < 20 || size > 512 || !atomic_load(&idx->ready) ||
-        atomic_load(&idx->failed) || atomic_load(&idx->stopping)) return;
+    if (!atomic_load(&idx->ready) || atomic_load(&idx->failed) ||
+        atomic_load(&idx->stopping)) return;
     lock(idx);
-    if (!atomic_load(&idx->failed) && !atomic_load(&idx->stopping)) {
-        grant *g = stun_admit(idx, data, size);
-        if (g) {
-            kc_stun_endpoint_t source = {kc_netl_peer_host(peer),
-                kc_netl_peer_port(peer)};
-            idx->stun_peer = peer;
-            idx->stun_actor = g;
-            idx->stun_request_size = size;
-            kc_stun_server_receive(idx->stun, &source, data, size);
-            idx->stun_peer = NULL;
-            idx->stun_actor = NULL;
-            idx->stun_request_size = 0;
-        }
-    }
+    if (!atomic_load(&idx->failed) && !atomic_load(&idx->stopping))
+        stun_dispatch(idx, peer, data, size);
     unlock(idx);
 }
 

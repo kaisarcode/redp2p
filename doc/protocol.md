@@ -307,8 +307,8 @@ grant; pending work additionally requires an eligible publisher. Maintenance
 clears activation on invalid mapping without resetting pending delivery or
 extending any deadline. Successful cached work responses are withheld if
 any referenced grant is no longer eligible. STUN credential issuance is implemented.
-UDP replay, rate limits and Binding evidence remain pending; the activation
-gate fails closed until evidence is produced.
+UDP admission, replay/rate limits and Binding evidence are implemented.
+Client integration and security validation remain pending.
 The historical implemented request table describes
 the pre-STUN revision.
 
