@@ -45,7 +45,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 | libpow.c | 1.0.1 | Opaque proof-of-work challenges and solutions. |
 | libpact.c | 1.1.0 | Noise enrollment and protected messages. |
 | libstun.c | 1.0.1 | Authenticated STUN Binding client and server over borrowed UDP transport. |
-| librstrm.c | 1.0.1 | Reliable ordered full-duplex KCP streams. |
+| librstrm.c | 1.1.0 | Reliable ordered full-duplex KCP streams. |
 | libb64.c | 1.0.1 | Binary encoding only if directly required. |
 
 Declare each direct Git dependency in `manifest.json` with its repository
@@ -360,9 +360,10 @@ perform this check before forwarding sensitive application traffic.
 ## Transport semantics
 
 For TCP, compose one librstrm stream per logical connection over its
-authenticated datagram path. Use its send, input, EOF, drain, error,
-shutdown and shutdown-complete contracts. Preserve ordered full-duplex
-bytes, backpressure, graceful directional EOF and abortive close. Do not
+authenticated datagram path. Use its send, input, EOF, shutdown and
+disconnect contracts. Preserve ordered full-duplex bytes, bounded resource
+acceptance, graceful directional EOF and abortive close. The stream
+completion event follows prior owner-side output, without a fixed delay. Do not
 reimplement KCP or assume send boundaries are preserved.
 
 For UDP, preserve one application datagram per send and receive, with

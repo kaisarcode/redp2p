@@ -242,34 +242,23 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
-### Stage 6 dependency blocker: reliable-stream close
+### Stage 6 reliable-stream integration
 
-The user rejected the provisional fixed final drain interval at `edb6f847`.
-Stop REDP2P implementation and validate the independent librstrm change
-on its slave branch: [c3f5e19e](https://gitlab.com/kaisarcode/librstrm.c/-/commit/c3f5e19ed0bdb0880169e4a8a6072574fe303b33).
-It exposes `kc_rstrm_close_ready()` for acknowledged local FIN, remote
-EOF, drained protocol queues and completed callback dispatch, without
-an elapsed-time success condition. The query is local; external transport
-queues and loss of the last acknowledgment still require explicit transport
-lifecycle handling. KCP dead-link failure is propagated. The dependency
-has not been locally validated or released. After validation and an
-authorized release, update the pin and replace the provisional timer with
-the public completion contract, including REDP2P-owned output queues.
-The public TCP test and Wine validation remain open. Do not start Stage 7.
+Local validation at `df68aaa0` passed KCS and all configured targets;
+62 of 63 native tests passed, with public TCP directional EOF failing.
+The provisional fixed drain interval was rejected. The user released
+librstrm v1.1.0 (commit `2a12628c`) and authorized integration. Its final
+disconnect callback replaces the local FIN polling and drain callback.
+The manifest pins v1.1.0. The private stream component queues completion
+after previous output and retains temporarily rejected transport output
+for retry. The public runtime waits for the completion event and local
+endpoint termination when bridging. The stream fixture now verifies both
+disconnect events after ordered EOF and packet loss. Public REDP2P
+contracts remain unchanged. The completion event is local; a final
+datagram may still be lost, and libnetl accepts UDP output asynchronously.
+Run make deps before the full local validation matrix. Stage 7 remains
+gated on Stage 6 passing.
 
-### Stage 6 graceful stream drain correction
-
-Local validation at `df68aaa0` passed KCS and all 21 configured build
-targets. The native runner passed 62 of 63 cases; the public concurrent
-TCP and directional EOF case failed. Wine was not reached. Inspection of
-librstrm 1.0.1 shows that shutdown completion confirms the local FIN only;
-remote FIN acknowledgment and KCP output may still be pending when the
-runtime observes it. Both EOF directions now keep servicing the authenticated
-stream for a bounded final drain interval before releasing it. This gives
-queued acknowledgments and retransmissions an opportunity to complete.
-The public test reports the failing contract phase without changing its
-assertions. Repeat the full validation matrix; the cause is inferred from
-source review and is not yet confirmed by a successful rerun.
 
 ### Stage 6 KCS correction
 

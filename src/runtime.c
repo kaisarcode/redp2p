@@ -29,7 +29,6 @@
 #define CONNECT_DEFAULT 30000u
 #define IDLE_DEFAULT 60000u
 #define CLIENT_DEFAULT 8u
-#define SHUTDOWN_DRAIN_MS 1000u
 
 typedef struct runtime runtime;
 
@@ -73,11 +72,11 @@ struct kc_redp2p_client {
     queue incoming;
     size_t rejected;
     uint64_t activity;
-    uint64_t drain_until;
     int started;
     int admitted;
     int write_closed;
     int shutdown_sent;
+    int stream_ended;
     int remote_eof;
     int local_shutdown;
     int local_blocked;
@@ -696,6 +695,7 @@ static void stream_event(unsigned event, const void *data, size_t size,
     lock(r);
     int live = c->admitted && !c->reason && !c->failure && !r->stop;
     if (live && event == REDP2P_STREAM_EOF) c->remote_eof = 1;
+    if (live && event == REDP2P_STREAM_DISCONNECT) c->stream_ended = 1;
     if (live && r->bridging && event == REDP2P_STREAM_DATA) {
         int rc = append(&c->incoming, r->limit, data, size);
         if (rc) channel_fail(c, rc);
@@ -824,16 +824,12 @@ static int channel_service(kc_redp2p_client_t *c) {
         KC_REDP2P_OK;
     if (!rc) rc = send_queue(c);
     if (!rc && r->bridging) rc = local_output(c);
-    if (!rc && c->stream && c->shutdown_sent && c->remote_eof &&
-        redp2p_stream_shutdown_complete(c->stream)) {
+    if (!rc && c->stream_ended) {
         lock(r);
-        if (!r->bridging || (c->local_ended && !c->incoming.head)) {
-            uint64_t now = now_ms();
-            if (!c->drain_until) c->drain_until = now + SHUTDOWN_DRAIN_MS;
-            else if (now >= c->drain_until) {
-                c->graceful = 1;
-                c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
-            }
+        if (!c->reason && !c->failure &&
+            (!r->bridging || (c->local_ended && !c->incoming.head))) {
+            c->graceful = 1;
+            c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
         }
         unlock(r);
     }

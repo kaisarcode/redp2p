@@ -16,7 +16,7 @@ typedef struct redp2p_stream redp2p_stream;
 
 #define REDP2P_STREAM_DATA 1u
 #define REDP2P_STREAM_EOF 2u
-#define REDP2P_STREAM_DRAIN 3u
+#define REDP2P_STREAM_DISCONNECT 3u
 
 /**
  * Deliver ordered bytes or a stream notification on the owning runtime.
@@ -42,13 +42,13 @@ int redp2p_stream_send(redp2p_stream *stream, const void *data, size_t size);
 
 /**
  * Supply one authenticated payload datagram from the matching session.
- * @return Status; input saturation drops the datagram for retransmission.
+ * @return Status.
  */
 int redp2p_stream_input(redp2p_stream *stream, const void *data, size_t size);
 
 /**
  * Drain bounded worker events and protect outgoing stream datagrams.
- * Call on the connection owner. Temporary datagram loss is recoverable.
+ * Call on the connection owner. Disconnect follows all prior output events.
  * @return Status; terminal errors remain latched.
  */
 int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
@@ -59,12 +59,6 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
  * @return Status.
  */
 int redp2p_stream_shutdown(redp2p_stream *stream);
-
-/**
- * Query acknowledgment of the local write shutdown.
- * @return Nonzero when the peer acknowledged shutdown.
- */
-int redp2p_stream_shutdown_complete(redp2p_stream *stream);
 
 /**
  * Abort the stream and join its worker before releasing queued events.

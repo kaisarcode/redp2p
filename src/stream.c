@@ -43,6 +43,7 @@ struct redp2p_stream {
     size_t bytes;
     size_t count;
     int failure;
+    int disconnected;
 };
 
 /**
@@ -78,7 +79,7 @@ static int status(int rc) {
         case KC_RSTRM_OK: return KC_REDP2P_OK;
         case KC_RSTRM_EINVAL: return KC_REDP2P_EINVAL;
         case KC_RSTRM_ECLOSED: return KC_REDP2P_ECLOSED;
-        case KC_RSTRM_EFULL: return KC_REDP2P_EBUSY;
+        case KC_RSTRM_ELIMIT: return KC_REDP2P_EBUSY;
         case KC_RSTRM_EPROTO: return KC_REDP2P_EPROTO;
         case KC_RSTRM_ENOMEM: return KC_REDP2P_ENOMEM;
         default: return KC_REDP2P_ENET;
@@ -110,7 +111,7 @@ static int failure(redp2p_stream *stream) {
 
 /**
  * Copy a worker callback into the bounded runtime event queue.
- * @return Status; only datagram output may be dropped on saturation.
+ * @return Status; saturation fails the association without losing accepted events.
  */
 static int enqueue(redp2p_stream *stream, unsigned kind,
     const void *data, size_t size) {
@@ -133,17 +134,14 @@ static int enqueue(redp2p_stream *stream, unsigned kind,
             ++stream->count;
         }
     }
-    if (rc && !stream->failure &&
-        (kind != STREAM_OUTPUT || rc != KC_REDP2P_EFULL))
-        stream->failure = rc;
+    if (rc && !stream->failure) stream->failure = rc;
     unlock(stream);
-    return kind == STREAM_OUTPUT && rc == KC_REDP2P_EFULL ?
-        KC_REDP2P_OK : rc;
+    return rc;
 }
 
 /**
  * Copy an emitted reliable-stream datagram for owner-side protection.
- * @return Zero when accepted or lost on the unreliable transport.
+ * @return Zero when accepted by the owner queue.
  */
 static int output(const void *data, size_t size, void *context) {
     return enqueue(context, STREAM_OUTPUT, data, size);
@@ -166,19 +164,12 @@ static void eof(void *context) {
 }
 
 /**
- * Queue a restored send-capacity notification.
+ * Publish the final connection outcome after all earlier stream events.
  * @return void.
  */
-static void drain(void *context) {
-    (void)enqueue(context, REDP2P_STREAM_DRAIN, NULL, 0);
-}
-
-/**
- * Retain an asynchronous reliable-stream failure.
- * @return void.
- */
-static void error(int rc, void *context) {
-    (void)failed(context, status(rc));
+static void disconnected(int rc, void *context) {
+    if (rc) (void)failed(context, status(rc));
+    else (void)enqueue(context, REDP2P_STREAM_DISCONNECT, NULL, 0);
 }
 
 /**
@@ -205,7 +196,7 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     kc_rstrm_options_t options = {0};
     options.mtu = STREAM_MTU;
     int rc = status(kc_rstrm_open(&stream->reliable, &options, received,
-        output, eof, drain, error, stream));
+        output, eof, disconnected, stream));
     if (rc) {
         redp2p_stream_close(stream);
         return rc;
@@ -235,8 +226,7 @@ int redp2p_stream_input(redp2p_stream *stream, const void *data, size_t size) {
         return KC_REDP2P_EINVAL;
     int rc = failure(stream);
     if (rc) return rc;
-    rc = status(kc_rstrm_input(stream->reliable, data, size));
-    return rc == KC_REDP2P_EBUSY ? KC_REDP2P_OK : rc;
+    return status(kc_rstrm_input(stream->reliable, data, size));
 }
 
 /**
@@ -253,16 +243,29 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
         if (event) {
             stream->head = event->next;
             if (!stream->head) stream->tail = NULL;
-            stream->bytes -= event->size;
-            --stream->count;
         }
         unlock(stream);
         if (!event) return rc;
         if (event->kind == STREAM_OUTPUT) {
             rc = redp2p_connection_send(stream->connection,
                 REDP2P_RECORD_PAYLOAD, event->data, event->size);
-            if (rc == KC_REDP2P_EBUSY) rc = KC_REDP2P_OK;
-        } else receive(event->kind, event->data, event->size, context);
+            if (rc == KC_REDP2P_EBUSY) {
+                lock(stream);
+                event->next = stream->head;
+                stream->head = event;
+                if (!stream->tail) stream->tail = event;
+                unlock(stream);
+                return KC_REDP2P_OK;
+            }
+        } else if (event->kind == REDP2P_STREAM_DISCONNECT) {
+            stream->disconnected = 1;
+            receive(event->kind, event->data, event->size, context);
+        } else if (!stream->disconnected)
+            receive(event->kind, event->data, event->size, context);
+        lock(stream);
+        stream->bytes -= event->size;
+        --stream->count;
+        unlock(stream);
         free(event);
         if (rc) return failed(stream, rc);
     }
@@ -277,15 +280,6 @@ int redp2p_stream_shutdown(redp2p_stream *stream) {
     if (!stream) return KC_REDP2P_EINVAL;
     int rc = failure(stream);
     return rc ? rc : status(kc_rstrm_shutdown(stream->reliable));
-}
-
-/**
- * Report whether the peer acknowledged the local EOF.
- * @return Nonzero on acknowledged shutdown.
- */
-int redp2p_stream_shutdown_complete(redp2p_stream *stream) {
-    return stream && !failure(stream) &&
-        kc_rstrm_shutdown_complete(stream->reliable);
 }
 
 /**

@@ -700,7 +700,7 @@ dependency:
     listen, own sockets or bound input by itself.
 - libkv 1.0.1 has no public capacity or value-size options. REDP2P enforces
     all collection bounds.
-- librstrm 1.0.1 supplies framing and reliable ordering, not authentication,
+- librstrm 1.1.0 supplies framing and reliable ordering, not authentication,
     encryption or replay protection.
 
 The registration intent codec in `src/registration.c` is unchanged and remains
@@ -1006,15 +1006,15 @@ messages constitute proof of admission and when to send sensitive data.
 
 Each established TCP connection is paired with one private stream using
 librstrm's public API. The stream worker copies emitted datagrams and
-ordered receive, EOF and drain events into a bounded queue. The owning
+ordered receive, EOF and disconnect events into a bounded queue. The owning
 runtime services that queue and sends each output datagram as one protected
 payload on the matching connection. Only authenticated incoming payloads
-for that connection are passed to librstrm input. Output saturation may
-lose datagrams, which reliability recovers; receive-event overflow is
-terminal rather than silently losing ordered bytes. Worker errors are
-latched for the owner. Shutdown preserves the reverse direction and uses
-the library's shutdown-complete query. Close the stream before releasing
-its borrowed connection. UDP connections do not instantiate a stream.
+for that connection are passed to librstrm input. Temporary transport
+rejection retains the original output event for retry. Event queue overflow
+and worker failures are terminal. Shutdown preserves the reverse direction.
+The final disconnect event follows earlier owner-side output and receive
+events. Close the stream before releasing its borrowed connection. UDP
+connections do not instantiate a stream.
 
 ### Local TCP lifecycle
 
@@ -1075,9 +1075,8 @@ joins its workers and releases network state while retaining owned public
 handles until their explicit close. The bridge API supports concurrent
 independent local peers and owns every endpoint it opens.
 
-After both stream directions finish and librstrm confirms the local FIN,
-the runtime retains the route and services the stream for a bounded final
-drain interval. Local shutdown completion alone does not establish that
-the peer has received its own FIN acknowledgment. This interval allows
-pending acknowledgment output and retransmission before releasing the
-channel; it does not make indefinite network loss recoverable.
+The runtime completes a graceful TCP channel on the stream disconnect event,
+and, for endpoint bridges, after the local TCP association has also ended.
+No elapsed drain interval is used. The event follows acceptance of prior
+output by the owner transport; acceptance by libnetl is asynchronous and
+does not guarantee delivery of the final datagram to the remote endpoint.

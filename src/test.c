@@ -3283,6 +3283,7 @@ typedef struct {
     uint8_t bytes[2 * TCP_CHUNK];
     int failure;
     int eof;
+    int disconnected;
 } stream_result;
 
 /**
@@ -3312,6 +3313,11 @@ static void stream_receive(unsigned event, const void *data, size_t size,
             result->size += size;
         }
     } else if (event == REDP2P_STREAM_EOF) ++result->eof;
+    else if (event == REDP2P_STREAM_DISCONNECT) {
+        if (result->eof != 1 || result->disconnected)
+            result->failure = 1;
+        ++result->disconnected;
+    }
 }
 
 /**
@@ -3399,8 +3405,7 @@ static int stream_check(redp2p_connection *p, redp2p_connection *c) {
         }
         if (returned && atomic_load(&client.eof) &&
             atomic_load(&server.reason) && atomic_load(&client.reason) &&
-            redp2p_stream_shutdown_complete(a.stream) &&
-            redp2p_stream_shutdown_complete(b.stream)) {
+            a.disconnected == 1 && b.disconnected == 1) {
             ok = dropped && atomic_load(&client.eof) == 1 && client.size == 5 &&
                 !memcmp(client.bytes, "reply", 5) &&
                 atomic_load(&server.reason) == KC_NETL_REASON_REMOTE_CLOSE &&
