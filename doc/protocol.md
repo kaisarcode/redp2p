@@ -569,9 +569,8 @@ The same scoped operation is required for future peer enrollment.
 ### Peer join ownership
 
 Peer enrollment requires a join that creates a fresh local relationship.
-The currently pinned Pact revision may return an existing relationship on join,
-so revoking an abandoned enrollment could affect another connection.
-The independent libpact 1.1.0 change rejects occupied UIDs under the store
+The pinned libpact 1.1.0 release rejects occupied UIDs under the store
 lock without allocating outputs or modifying the existing relationship.
 The caller retains the first confirmation for signaling retries.
-Peer enrollment is pending validation and release of that dependency.
+REDP2P owns invitation expiry and abandoned enrollment cleanup.
+Peer enrollment remains pending consumer integration validation.

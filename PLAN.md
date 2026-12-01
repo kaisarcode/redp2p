@@ -42,7 +42,7 @@ Compatibility with the previous wire protocol or ABI is not required.
 | libtls.c | 1.0.0 | Optional authenticated TLS sessions. |
 | libkv.c | 1.0.0 | Bounded index and session state where appropriate. |
 | libpow.c | 1.0.0 | Opaque proof-of-work challenges and solutions. |
-| libpact.c | 1.1.0 (pending release) | Noise enrollment and protected messages. |
+| libpact.c | 1.1.0 | Noise enrollment and protected messages. |
 | libstun.c | 1.0.0 | UDP mapping, STUN transactions and datagram I/O. |
 | librstrm.c | 1.0.0 | Reliable ordered full-duplex KCP streams. |
 | libb64.c | 1.0.0 | Binary encoding only if directly required. |

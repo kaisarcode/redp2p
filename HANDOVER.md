@@ -3,8 +3,10 @@
 Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
 The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
-have been implemented and validated by the user. The scoped Pact index confirmation migration and regression are validated.
-Peer enrollment preflight identified a separate join ownership issue.
+have been implemented and validated by the user. The scoped Pact index
+confirmation migration and regression are validated. The released Pact
+1.1.0 resolves the peer join ownership blocker; integration validation
+remains pending.
 
 ## Repository and scope
 
@@ -140,7 +142,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Index migration validated; peer enrollment ownership blocked. |
+| 5. Secure channels | Pact 1.1.0 pinned; integration validation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -198,19 +200,14 @@ trusted merely because a packet arrived from them.
 
 Index confirmation calls `kc_pact_confirm(trust, uid, confirmation)`
 with the selected grant UID. The user confirmed cross-grant regression
-validation at `59579b1`. The previously published v2.0.0 tag has been
-removed as part of the requested version correction. The manifest pins
-its exact validated commit, `1c5b8d8fdd43d46ab4fc306825f9952160e50361`,
-until the replacement release is validated and published.
-
-Libpact slave implements fresh-only join at `5f39d46`. An occupied
-relationship must return conflict without granting ownership to a new
-session. The original confirmation is retained for transport retries.
-Both incompatible enrollment changes are consolidated into version
-1.1.0 at `cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. No new public
-operation is added. Validate and publish v1.1.0 independently before
-updating the consumer pin and implementing peer enrollment, connection
-binding, expiry and cleanup. REDP2P owns invitation expiration policy.
+validation at `59579b1`. Fresh-only join rejects occupied relationships
+without granting ownership to a second session. Both enrollment changes
+are included in libpact v1.1.0 at
+`cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. The user published the tag
+and master, and both refs have been verified. The manifest now pins
+v1.1.0. Validate the consumer build and tests before implementing peer
+enrollment, connection binding, expiry and cleanup. REDP2P owns
+invitation expiration policy.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
 publication updates and scoped candidate exchange. Local candidate
@@ -262,7 +259,7 @@ are independent direct Git checkouts under ignored project-relative paths.
 | libhttp | v1.0.0 |
 | libkv | v1.0.0 |
 | libnetl | v1.2.0 |
-| libpact | `1c5b8d8fdd43d46ab4fc306825f9952160e50361` |
+| libpact | v1.1.0 |
 | libpow | v1.0.0 |
 | librstrm | v1.0.0 |
 | libstun | v1.0.0 |
@@ -304,8 +301,9 @@ declares 34 named cases.
 - `19eeb8b`: after the KCS fix, the user confirmed the requested validation
     checkpoint for the 33-case suite. No separate successful command output
     was supplied. Stage 4 private connectivity acceptance is complete.
-- Scoped Pact confirmation: validated against the exact commit formerly
-    tagged v2.0.0. The tag is now removed; the same commit remains pinned.
+- Scoped Pact confirmation: validated against the former v2.0.0 commit.
+    The replacement v1.1.0 release and master resolve to `cdf0500`.
+    The new pin includes fresh-only join; consumer validation is pending.
     The user confirmed REDP2P validation at `59579b1` for 34 declared cases.
     No separate command output was supplied.
 

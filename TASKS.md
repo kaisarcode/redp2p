@@ -615,3 +615,11 @@ the exact previously validated commit `1c5b8d8fdd43d46ab4fc306825f9952160e50361`
 instead of the removed tag, without changing the dependency source.
 Update to v1.1.0 after release validation. REDP2P owns invitation TTL
 and cleanup. No stage 5 acceptance item has changed.
+
+The user published libpact v1.1.0 and master. Both resolve to
+`cdf0500bf5cbaa9bb118a148a9259794c38a7f95`. Updated the REDP2P
+manifest from the temporary exact commit to v1.1.0. The dependency
+ownership blocker is resolved at the release level. No separate
+libpact test output was supplied for this release. The consumer
+integration gate remains pending (34 declared cases); no stage 5
+acceptance item has changed.
