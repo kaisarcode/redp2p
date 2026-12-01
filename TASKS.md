@@ -531,3 +531,26 @@ successful run. All stage 4 private connectivity tasks are complete.
 Next: stage 5, implicit peer Pact enrollment through authorized signaling,
 connection binding, invitation expiry and cleanup. Authenticated route
 establishment and public role integration remain pending.
+
+### Secure enrollment dependency review
+
+Stage 5 preflight verified the pinned libpact v1.0.1 public API and
+implementation at `05338027d2ef1e2e801518f56a9b4b8249e3fac9`.
+The public confirmation operation takes an opaque code and returns the
+remote UID only after establishing the relationship and consuming the
+pending invitation. It cannot require the expected remote UID before
+mutation. A valid confirmation for another pending relationship in the
+same store can therefore consume that invitation before REDP2P detects
+the mismatch. The index confirmation path has the same open review issue.
+
+Peer enrollment requires a Pact confirmation operation scoped to the
+remote UID returned by invite. It must reject mismatches without consuming
+either invitation or modifying either relationship, under the same lock
+as confirmation. Parsing Pact's private encoding, revoking a different
+relationship after confirmation, and changing the shared store per
+connection are not acceptable composition contracts.
+
+Dependency work requires separate authorization. No source, dependency
+pin, release or stage 5 acceptance status changed. Once the scoped
+operation is independently implemented, validated and released in
+libpact, update the manifest and use it for both index and peer enrollment.

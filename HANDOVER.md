@@ -3,7 +3,8 @@
 Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
 The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
-have been implemented and validated by the user. Stage 5 is next.
+have been implemented and validated by the user. Stage 5 preflight has
+identified a libpact confirmation-binding dependency blocker.
 
 ## Repository and scope
 
@@ -139,7 +140,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Pending. |
+| 5. Secure channels | Pending; scoped Pact confirmation required. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -195,9 +196,17 @@ trusted merely because a packet arrived from them.
 
 ## Next implementation milestone
 
-Begin stage 5 with implicit peer Pact enrollment through authorized
-signaling. Bind invitations and confirmations to the intended pending
-connection, enforce expiry and single use, and revoke abandoned state.
+Stage 5 begins with implicit peer Pact enrollment through authorized
+signaling. The pinned libpact v1.0.1 confirmation API consumes a valid
+invitation before returning its remote UID; it cannot constrain the
+operation to the UID expected by the selected REDP2P connection. The
+existing index confirmation path has the same review issue. Require a
+public UID-scoped confirmation operation that rejects a mismatch before
+any mutation under the Pact store lock. Do not parse the private Pact
+encoding or revoke a different relationship after the fact. Separate
+libpact work, validation and release must precede the consumer pin change.
+After that, implement peer enrollment and correct index confirmation
+binding; enforce expiry, single use and abandoned-state cleanup.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
 publication updates and scoped candidate exchange. Local candidate
@@ -309,9 +318,9 @@ Review items that remain open:
 - Exercise response loss and exact replay through the production client;
     initial invitation loss, destructive poll retries and cache expiry need
     explicit lifecycle tests.
-- Review confirmation binding before consuming a Pact invitation. The index
-    currently calls kc_pact_confirm before comparing its returned remote UID
-    with the selected grant. Verify cross-grant isolation and failure cleanup.
+- Resolve the scoped confirmation blocker described above. The index
+    currently calls kc_pact_confirm before checking its returned remote UID.
+    Verify cross-grant isolation and failure cleanup after the pin update.
 - Reconcile documentation that describes all unprotected HTTP controls as
     rejected: the current index permits sealed controls over HTTP after
     protected enrollment. Production clients must continue to use HTTPS.

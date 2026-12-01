@@ -555,3 +555,18 @@ A changed remote snapshot clears provisional observations, replaces targets
 and resumes probing without extending the pending deadline. A local change
 can invalidate all provisional routes on the same transport. Authenticated
 route recovery remains part of secure-channel integration.
+
+## Pending confirmation binding requirement
+
+Before peer enrollment is implemented, the confirmation operation must be
+scoped to the expected remote Pact UID assigned to the authorized pending
+connection. libpact v1.0.1 returns the UID after consuming the invitation;
+checking that UID in the caller is insufficient to prevent cross-session
+state mutation. This also applies to index grant confirmation.
+
+The required library contract rejects a mismatched confirmation without
+consuming or modifying either relationship. The comparison and successful
+confirmation must occur under the same store lock. REDP2P must use that
+public operation, not inspect the opaque confirmation representation.
+The dependency extension and manifest update are pending. This section
+specifies a requirement, not an implemented guarantee.
