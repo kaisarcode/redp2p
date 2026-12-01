@@ -248,8 +248,15 @@ capacity, preserves an exact cached response and verifies that rotation
 clears the capacity restriction. Pacing follows the production refill
 rate; no artificial long timeout or production policy change is used.
 The suite now declares 51 cases (50 without entropy wrappers).
-Validation of this increment remains pending. Source/global traffic
-limits, entropy failure and lost sealed responses remain open.
+The user confirmed validation of the 51-case suite at `9b3c8727`.
+Extracted the unchanged traffic admission policy into a private module.
+Added deterministic coverage of the global budget, per-source budget,
+refill boundaries, unknown-source nonallocation, source table exhaustion
+and expired slot reuse. The tests call the same functions as the index,
+with explicit monotonic timestamps and no artificial sleeps. The suite
+now declares 52 cases (51 without entropy wrappers). Native and Wine
+validation of the new increment remains pending. Entropy failure and
+lost sealed responses remain open.
 
 ### Private STUN positive-path migration
 

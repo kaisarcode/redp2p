@@ -14,6 +14,7 @@
 #include "control.h"
 #include "registration.h"
 #include "candidate.h"
+#include "rate.h"
 #include "libpow.h"
 #include "libnetl.h"
 #include "libstun.h"
@@ -45,22 +46,11 @@
 #define STUN_REPLAY_MAX 32u
 #define STUN_REPLAY_TOTAL 32768u
 #define STUN_REPLAY_BYTES (16u * 1024u * 1024u)
-#define STUN_SOURCE_MAX 4096u
 
 typedef struct {
     char id[KC_REDP2P_ID_MAX + 1];
     char pass[PASSWORD_LIMIT + 1];
 } reservation;
-
-typedef struct {
-    unsigned credit;
-    uint64_t updated;
-} bucket;
-
-typedef struct {
-    char host[48];
-    bucket rate;
-} source_rate;
 
 typedef struct {
     void *bytes;
@@ -95,7 +85,7 @@ typedef struct grant {
     uint8_t stun_purpose;
     stun_replay *stun_replays;
     size_t stun_replay_count;
-    bucket stun_rate;
+    redp2p_bucket stun_rate;
     uint64_t mapping_deadline;
     redp2p_candidate mapped;
     int activated;
@@ -103,7 +93,7 @@ typedef struct grant {
     int delivered;
     int snapshot_posted;
     int vip;
-    bucket rate;
+    redp2p_bucket rate;
     buffer mail[2];
 } grant;
 
@@ -142,8 +132,7 @@ struct kc_redp2p_index {
     stun_replay *stun_entry;
     size_t stun_replay_count;
     size_t stun_replay_bytes;
-    bucket stun_rate;
-    source_rate stun_sources[STUN_SOURCE_MAX];
+    redp2p_stun_rate stun_rate;
     char stun_public_host[256];
     uint16_t stun_public_port;
     uint16_t port;
@@ -152,7 +141,7 @@ struct kc_redp2p_index {
     kc_pact_t *trust;
     grant *grants;
     challenge challenges[256];
-    source_rate sources[4096];
+    redp2p_source_rate sources[4096];
     cached cache[64];
     size_t cache_next;
     size_t cache_bytes;
@@ -341,7 +330,7 @@ static void clear_credential(kc_redp2p_index_t *idx, grant *g) {
         free(entry);
     }
     g->stun_replay_count = 0;
-    g->stun_rate = (bucket){0};
+    g->stun_rate = (redp2p_bucket){0};
     erase(g->stun_key, sizeof(g->stun_key));
     memset(g->stun_username, 0, sizeof(g->stun_username));
     g->stun_deadline = 0;
@@ -544,24 +533,14 @@ static int consume(kc_redp2p_index_t *idx, const char *source,
 }
 
 /**
- * Compute available rate credit using monotonic time.
- * @return Credit in thousandths of a token.
- */
-static unsigned credit(bucket b, uint64_t now, unsigned max, unsigned rate) {
-    if (!b.updated || now - b.updated >= (max - b.credit + rate - 1) / rate)
-        return max;
-    return b.credit + (unsigned)(now - b.updated) * rate;
-}
-
-/**
  * Debit source and publication buckets together.
  * @return Public status.
  */
 static int admit_source(kc_redp2p_index_t *idx, const char *host, grant *pub) {
     uint64_t now = now_ms();
-    source_rate *source = NULL;
+    redp2p_source_rate *source = NULL;
     for (size_t i = 0; i < 4096; ++i) {
-        source_rate *s = &idx->sources[i];
+        redp2p_source_rate *s = &idx->sources[i];
         if (!strcmp(s->host, host)) {
             source = s;
             break;
@@ -570,12 +549,12 @@ static int admit_source(kc_redp2p_index_t *idx, const char *host, grant *pub) {
             source = s;
     }
     if (!source) return KC_REDP2P_EFULL;
-    unsigned a = credit(source->rate, now, 20000, 5);
-    unsigned b = credit(pub->rate, now, 40000, 10);
+    unsigned a = redp2p_rate_credit(source->rate, now, 20000, 5);
+    unsigned b = redp2p_rate_credit(pub->rate, now, 40000, 10);
     if (a < 1000 || b < 1000) return KC_REDP2P_EBUSY;
     strcpy(source->host, host);
-    source->rate = (bucket){a - 1000, now};
-    pub->rate = (bucket){b - 1000, now};
+    source->rate = (redp2p_bucket){a - 1000, now};
+    pub->rate = (redp2p_bucket){b - 1000, now};
     return KC_REDP2P_OK;
 }
 
@@ -1441,33 +1420,6 @@ static grant *stun_admit(kc_redp2p_index_t *idx, const void *data,
 }
 
 /**
- * Debit one UDP token bucket before spending its protected resources.
- * @return Nonzero when one datagram is admitted.
- */
-static int stun_debit(bucket *b, uint64_t now, unsigned max, unsigned rate) {
-    unsigned available = credit(*b, now, max, rate);
-    if (available < 1000) return 0;
-    *b = (bucket){available - 1000, now};
-    return 1;
-}
-
-/**
- * Find a live source bucket and an unused or expired allocation slot.
- * @return Existing source bucket, or NULL for an unknown source.
- */
-static source_rate *stun_source(kc_redp2p_index_t *idx, const char *host,
-    uint64_t now, source_rate **available) {
-    *available = NULL;
-    for (size_t i = 0; i < STUN_SOURCE_MAX; ++i) {
-        source_rate *s = &idx->stun_sources[i];
-        if (!s->host[0] || now - s->rate.updated >= 60000) {
-            if (!*available) *available = s;
-        } else if (!strcmp(s->host, host)) return s;
-    }
-    return NULL;
-}
-
-/**
  * Record the numeric origin of a newly answered Binding transaction.
  * @return void.
  */
@@ -1541,19 +1493,13 @@ static void stun_dispatch(kc_redp2p_index_t *idx, kc_netl_peer_t *peer,
     uint64_t now = now_ms();
     const char *host = kc_netl_peer_host(peer);
     uint16_t port = kc_netl_peer_port(peer);
-    source_rate *available, *source;
-    if (!stun_debit(&idx->stun_rate, now, 512000, 256) || !host ||
-        strlen(host) >= sizeof(idx->stun_sources[0].host) || !port) return;
-    source = stun_source(idx, host, now, &available);
-    if (source && !stun_debit(&source->rate, now, 32000, 16)) return;
+    redp2p_stun_admission admission;
+    if (!redp2p_stun_rate_begin(&idx->stun_rate, host, port, now,
+        &admission)) return;
     if (size < 20 || size > STUN_PACKET_MAX) return;
     grant *g = stun_admit(idx, data, size);
-    if (!g || !stun_debit(&g->stun_rate, now, 8000, 4)) return;
-    if (!source) {
-        if (!available) return;
-        strcpy(available->host, host);
-        available->rate = (bucket){31000, now};
-    }
+    if (!g || !redp2p_stun_rate_accept(&admission, &g->stun_rate, host,
+        now)) return;
     int repeated;
     stun_replay *entry = stun_transaction(idx, g, host, port, data, size,
         &repeated);

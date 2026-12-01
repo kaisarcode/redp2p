@@ -18,10 +18,10 @@ Full STUN security and renewal validation remain open.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN rate and capacity test increment.
-    User confirmed validation at `360eb633` (50-case suite). New 51-case
-    suite pending native and Wine execution. Continue source/global limit,
-    entropy failure and lost response coverage before closing Index testing.
+- Current source: `slave`, deterministic private STUN traffic budgets.
+    User confirmed validation at `9b3c8727` (51-case suite). New 52-case
+    suite pending native and Wine execution. Continue entropy failure and
+    lost response coverage before closing Index testing.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

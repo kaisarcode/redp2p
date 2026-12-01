@@ -16,6 +16,7 @@
 #include "rendezvous.h"
 #include "transport.h"
 #include "candidate.h"
+#include "rate.h"
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
@@ -3851,6 +3852,98 @@ done:
 }
 
 /**
+ * Exercise global traffic admission including unauthenticated datagrams.
+ * @return Nonzero when burst exhaustion and refill match policy.
+ */
+static int stun_global_rate(redp2p_stun_rate *rate) {
+    redp2p_stun_admission admission;
+    uint64_t now = 1000;
+    for (unsigned i = 0; i < 512; ++i)
+        if (!redp2p_stun_rate_begin(rate, "192.0.2.1", 1, now,
+            &admission) || admission.known || !admission.available)
+            return 0;
+    if (redp2p_stun_rate_begin(rate, "192.0.2.2", 2, now, &admission) ||
+        redp2p_stun_rate_begin(rate, "192.0.2.2", 2, now + 3, &admission) ||
+        !redp2p_stun_rate_begin(rate, "192.0.2.2", 2, now + 4, &admission) ||
+        redp2p_stun_rate_begin(rate, "192.0.2.2", 2, now + 4, &admission))
+        return 0;
+    for (size_t i = 0; i < REDP2P_STUN_SOURCE_MAX; ++i)
+        if (rate->sources[i].host[0]) return 0;
+    return 1;
+}
+
+/**
+ * Exercise a shared source budget independently of ports and credentials.
+ * @return Nonzero when source limits and refill match policy.
+ */
+static int stun_source_rate(redp2p_stun_rate *rate) {
+    redp2p_stun_admission admission;
+    redp2p_bucket credential = {0};
+    const char *host = "192.0.2.1";
+    uint64_t now = 1000;
+    if (!redp2p_stun_rate_begin(rate, host, 1, now, &admission) ||
+        !redp2p_stun_rate_accept(&admission, &credential, host, now))
+        return 0;
+    for (unsigned i = 1; i < 32; ++i)
+        if (!redp2p_stun_rate_begin(rate, host, (uint16_t)(i + 1), now,
+            &admission) || !admission.known) return 0;
+    if (redp2p_stun_rate_begin(rate, host, 99, now, &admission) ||
+        redp2p_stun_rate_begin(rate, host, 99, now + 62, &admission) ||
+        !redp2p_stun_rate_begin(rate, host, 99, now + 63, &admission) ||
+        redp2p_stun_rate_begin(rate, host, 99, now + 63, &admission))
+        return 0;
+    return redp2p_stun_rate_begin(rate, "192.0.2.2", 99, now + 63,
+        &admission) && !admission.known && admission.available;
+}
+
+/**
+ * Fill the source table without waiting for real clock time.
+ * @return Nonzero when live entries survive exhaustion and expire in order.
+ */
+static int stun_source_capacity(redp2p_stun_rate *rate) {
+    redp2p_stun_admission admission;
+    uint64_t now = 1000;
+    char host[48];
+    for (unsigned i = 0; i < REDP2P_STUN_SOURCE_MAX; ++i) {
+        redp2p_bucket credential = {0};
+        snprintf(host, sizeof(host), "%s.%u.%u", "10.0", i / 256, i % 256);
+        if (!redp2p_stun_rate_begin(rate, host, 1, now, &admission) ||
+            admission.known || !admission.available ||
+            !redp2p_stun_rate_accept(&admission, &credential, host, now))
+            return 0;
+        now += 4;
+    }
+    redp2p_bucket credential = {0};
+    if (!redp2p_stun_rate_begin(rate, "192.0.2.1", 1, now, &admission) ||
+        admission.known || admission.available ||
+        redp2p_stun_rate_accept(&admission, &credential, "192.0.2.1", now))
+        return 0;
+    if (!redp2p_stun_rate_begin(rate, "10.0.0.1", 2, now, &admission) ||
+        !admission.known) return 0;
+    now = 61000;
+    return redp2p_stun_rate_begin(rate, "192.0.2.1", 1, now,
+        &admission) && !admission.known && admission.available &&
+        !strcmp(admission.available->host, "10.0.0.0") &&
+        redp2p_stun_rate_accept(&admission, &credential, "192.0.2.1", now);
+}
+
+/**
+ * Verify production rate admission using deterministic monotonic timestamps.
+ * @return Nonzero on success.
+ */
+static int index_stun_rate_case(void) {
+    redp2p_stun_rate *rate = calloc(1, sizeof(*rate));
+    if (!rate) return 0;
+    int ok = stun_global_rate(rate);
+    memset(rate, 0, sizeof(*rate));
+    if (ok) ok = stun_source_rate(rate);
+    memset(rate, 0, sizeof(*rate));
+    if (ok) ok = stun_source_capacity(rate);
+    free(rate);
+    return ok;
+}
+
+/**
  * Verify strict binding, optional STUN and independent datagram destinations.
  * @return Nonzero on success.
  */
@@ -4401,6 +4494,7 @@ int main(void) {
         {"index: private STUN listener lifecycle", index_stun_lifecycle_case},
         {"index: private STUN isolation, replay and rotation", index_stun_security_case},
         {"index: private STUN rate and transaction capacity", index_stun_capacity_case},
+        {"index: private STUN global and source limits", index_stun_rate_case},
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},
