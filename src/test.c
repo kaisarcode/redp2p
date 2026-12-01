@@ -3305,6 +3305,58 @@ static void capture_direct(const redp2p_udp_endpoint *source,
 }
 
 /**
+ * Verify the index owns its UDP port and releases partial and closed state.
+ * @return Nonzero on success.
+ */
+static int index_stun_lifecycle_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    redp2p_direct *bound = NULL, *probe = NULL;
+    redp2p_udp_endpoint local, mapped;
+    uint16_t port;
+    char authority[64];
+    int ok = 0, silent = 0;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port) || !port ||
+        redp2p_direct_open(&bound, "127.0.0.1", port, NULL, 0) !=
+            KC_REDP2P_ENET || bound) goto done;
+    snprintf(authority, sizeof(authority), "127.0.0.1:%u", (unsigned)port);
+    if (redp2p_direct_open(&probe, "127.0.0.1", 0, authority, 100))
+        goto done;
+    for (unsigned i = 0; i < 200; ++i) {
+        if (redp2p_direct_service(probe, NULL, NULL)) goto done;
+        int status = redp2p_direct_mapping(probe, &mapped);
+        if (status == KC_REDP2P_ETIMEOUT) {
+            silent = 1;
+            break;
+        }
+        if (status != KC_REDP2P_NOT_FOUND) goto done;
+        pause_ms(10);
+    }
+    if (!silent) goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    if (redp2p_direct_open(&bound, "127.0.0.1", port, NULL, 0) ||
+        redp2p_direct_local(bound, &local)) goto done;
+    opt.stun_bind_port = local.port;
+    if (kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_ENET || idx)
+        goto done;
+    redp2p_direct_close(bound);
+    bound = NULL;
+    if (kc_redp2p_index_open(&idx, &opt) ||
+        redp2p_direct_open(&bound, "127.0.0.1", local.port, NULL, 0) !=
+            KC_REDP2P_ENET || bound) goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    ok = !redp2p_direct_open(&bound, "127.0.0.1", local.port, NULL, 0);
+done:
+    redp2p_direct_close(probe);
+    redp2p_direct_close(bound);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Verify strict binding, optional STUN and independent datagram destinations.
  * @return Nonzero on success.
  */
@@ -3852,6 +3904,7 @@ int main(void) {
         {"index: TLS termination, admission and authenticated retries", admission_case},
         {"index: independent rendezvous and cancellation", rendezvous_case},
         {"index: inactive grants reject implicit activation", inactive_grant_case},
+        {"index: private STUN listener lifecycle", index_stun_lifecycle_case},
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},

@@ -14,6 +14,10 @@
 #include "control.h"
 #include "registration.h"
 #include "libpow.h"
+#include "libnetl.h"
+#include "libstun.h"
+#include "index-client.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -60,6 +64,8 @@ typedef struct grant {
     char local[KC_PACT_UID_SIZE + 1];
     uint64_t deadline;
     uint64_t sequence;
+    char stun_username[33];
+    uint8_t stun_key[32];
     uint64_t stun_generation;
     uint64_t stun_deadline;
     uint64_t mapping_deadline;
@@ -96,7 +102,16 @@ typedef struct {
 
 struct kc_redp2p_index {
     redp2p_listener *listener;
+    kc_netl_t *udp;
+    kc_stun_server_t *stun;
+    kc_netl_peer_t *stun_peer;
+    grant *stun_actor;
+    size_t stun_request_size;
+    char stun_public_host[256];
+    uint16_t stun_public_port;
     uint16_t port;
+    atomic_int ready;
+    atomic_int failed;
     kc_pact_t *trust;
     grant *grants;
     challenge challenges[256];
@@ -267,6 +282,7 @@ static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
     *link = g->next;
     free(g->mail[0].bytes);
     free(g->mail[1].bytes);
+    erase(g->stun_key, sizeof(g->stun_key));
     free(g);
     return 1;
 }
@@ -959,6 +975,8 @@ static int discover(kc_redp2p_index_t *idx, uint8_t op, const redp2p_field *f,
 static int dispatch(void *context, const char *source, int protected_path,
     const redp2p_message *req, uint8_t *reply, size_t cap, size_t *size) {
     kc_redp2p_index_t *idx = context;
+    if (!atomic_load(&idx->ready) || atomic_load(&idx->failed) ||
+        atomic_load(&idx->stopping)) return KC_REDP2P_ECLOSED;
     redp2p_field fields[8];
     size_t n;
     int rc = redp2p_payload_decode(fields, 8, req->payload, req->payload_size, &n);
@@ -989,14 +1007,187 @@ static int dispatch(void *context, const char *source, int protected_path,
  */
 static void on_error(int status, void *context) {
     kc_redp2p_index_t *idx = context;
+    atomic_store(&idx->failed, 1);
     atomic_store(&idx->error_status, status);
 }
 
 /**
- * Stop the listener before freeing any callback or registry state.
+ * Resolve only the credential already admitted under the registry lock.
+ * @return Zero for the current admitted username.
+ */
+static int stun_credentials(void *context, const char *username,
+    kc_stun_credentials_t *out) {
+    kc_redp2p_index_t *idx = context;
+    grant *g = idx->stun_actor;
+    uint64_t now = now_ms();
+    if (!g || !g->local[0] || g->deadline <= now ||
+        g->stun_deadline <= now || strcmp(username, g->stun_username))
+        return -1;
+    *out = (kc_stun_credentials_t){g->stun_username, g->stun_key,
+        sizeof(g->stun_key), KC_STUN_HMAC_SHA256};
+    return 0;
+}
+
+/**
+ * Permit only a bounded successful response to the admitted UDP origin.
+ * @return Zero when the datagram is queued.
+ */
+static int stun_send(void *context, const kc_stun_endpoint_t *destination,
+    const void *data, size_t size) {
+    kc_redp2p_index_t *idx = context;
+    kc_netl_peer_t *peer = idx->stun_peer;
+    const uint8_t *wire = data;
+    if (!peer || !idx->stun_actor || !destination || !destination->host ||
+        size < 20 || size > 512 || size > idx->stun_request_size ||
+        wire[0] != 1 || wire[1] != 1 ||
+        strcmp(destination->host, kc_netl_peer_host(peer)) ||
+        destination->port != kc_netl_peer_port(peer) ||
+        atomic_load(&idx->failed) || atomic_load(&idx->stopping)) return -1;
+    return kc_netl_peer_send(peer, data, size);
+}
+
+/**
+ * Find a current credential only after checking the request layout.
+ * @return Admitted grant or NULL.
+ */
+static grant *stun_admit(kc_redp2p_index_t *idx, const void *data,
+    size_t size) {
+    kc_stun_message_t msg = {0};
+    grant *actor = NULL;
+    const kc_stun_attribute_t *user = NULL;
+    int integrity = 0, valid = 1;
+    if (kc_stun_decode(data, size, &msg)) return NULL;
+    if (msg.type != KC_STUN_REQUEST) valid = 0;
+    for (size_t i = 0; valid && i < msg.attribute_count; ++i) {
+        const kc_stun_attribute_t *a = &msg.attributes[i];
+        if (a->type == KC_STUN_USERNAME && !user && !integrity &&
+            a->size == 32 && !memchr(a->data, 0, a->size)) user = a;
+        else if (a->type == KC_STUN_MESSAGE_INTEGRITY_SHA256 && !integrity &&
+            user && a->size == 32) integrity = 1;
+        else if (a->type != KC_STUN_FINGERPRINT || !integrity ||
+            a->size != 4 || i + 1 != msg.attribute_count) valid = 0;
+    }
+    if (valid && user && integrity && !kc_stun_verify_fingerprint(data, size)) {
+        uint64_t now = now_ms();
+        for (grant *g = idx->grants; g; g = g->next) {
+            if (!g->local[0] || !g->stun_generation || g->deadline <= now ||
+                g->stun_deadline <= now || !g->stun_username[0] ||
+                memcmp(user->data, g->stun_username, 32)) continue;
+            if (!kc_stun_verify_integrity(data, size, g->stun_key,
+                sizeof(g->stun_key))) actor = g;
+            break;
+        }
+    }
+    kc_stun_message_free(&msg);
+    return actor;
+}
+
+/**
+ * Dispatch authenticated Binding on the index-owned UDP worker.
+ * @return void.
+ */
+static void stun_received(kc_netl_peer_t *peer, const void *data,
+    size_t size, void *context) {
+    kc_redp2p_index_t *idx = context;
+    if (size < 20 || size > 512 || !atomic_load(&idx->ready) ||
+        atomic_load(&idx->failed) || atomic_load(&idx->stopping)) return;
+    lock(idx);
+    if (!atomic_load(&idx->failed) && !atomic_load(&idx->stopping)) {
+        grant *g = stun_admit(idx, data, size);
+        if (g) {
+            kc_stun_endpoint_t source = {kc_netl_peer_host(peer),
+                kc_netl_peer_port(peer)};
+            idx->stun_peer = peer;
+            idx->stun_actor = g;
+            idx->stun_request_size = size;
+            kc_stun_server_receive(idx->stun, &source, data, size);
+            idx->stun_peer = NULL;
+            idx->stun_actor = NULL;
+            idx->stun_request_size = 0;
+        }
+    }
+    unlock(idx);
+}
+
+/**
+ * Report terminal UDP transport failure through the index worker.
+ * @return void.
+ */
+static void stun_failed(int status, void *context) {
+    on_error(status == KC_NETL_ENOMEM ? KC_REDP2P_ENOMEM :
+        KC_REDP2P_ENET, context);
+}
+
+/**
+ * Resolve the advertised host independently of the UDP bind address.
+ * @return Public status.
+ */
+static int stun_host(kc_redp2p_index_t *idx,
+    const kc_redp2p_index_options_t *o) {
+    redp2p_index_target target;
+    const char *host = o->stun_public_host;
+    char authority[264];
+    if (!host && o->public_url) {
+        host = o->public_url;
+        if (!strncmp(host, "http://", 7)) host += 7;
+        else if (strncmp(host, "https://", 8)) return KC_REDP2P_EINVAL;
+        if (redp2p_index_target_init(&target, host, NULL, 0))
+            return KC_REDP2P_EINVAL;
+    } else {
+        if (!host) host = o->listen_host ? o->listen_host : "127.0.0.1";
+        if (!*host || strlen(host) > 255) return KC_REDP2P_EINVAL;
+        int n = snprintf(authority, sizeof(authority),
+            strchr(host, ':') ? "[%s]" : "%s", host);
+        if (n <= 0 || (size_t)n >= sizeof(authority) ||
+            redp2p_index_target_init(&target, authority, NULL, 0) ||
+            strcmp(target.host, host)) return KC_REDP2P_EINVAL;
+    }
+    strcpy(idx->stun_public_host, target.host);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Bind the index-owned UDP socket and compose a borrowed STUN responder.
+ * @return Public status; the index destructor owns partial state.
+ */
+static int stun_open(kc_redp2p_index_t *idx,
+    const kc_redp2p_index_options_t *o) {
+    kc_netl_options_t net = {0};
+    kc_netl_endpoint_t local = {0};
+    int rc = stun_host(idx, o);
+    if (rc) return rc;
+    net.host = o->stun_bind_host ? o->stun_bind_host :
+        (o->listen_host ? o->listen_host : "127.0.0.1");
+    net.port = o->stun_bind_port ? o->stun_bind_port : idx->port;
+    net.protocol = KC_NETL_UDP;
+    net.udp_mode = KC_NETL_UDP_BIND;
+    net.max_total_queued_bytes = 1024u * 1024u;
+    rc = kc_netl_open(&idx->udp, &net, stun_received, NULL, stun_failed, idx);
+    if (rc) return rc == KC_NETL_ENOMEM ? KC_REDP2P_ENOMEM :
+        (rc == KC_NETL_EINVAL ? KC_REDP2P_EINVAL : KC_REDP2P_ENET);
+    if (kc_netl_local(idx->udp, &local) || !local.port)
+        return KC_REDP2P_ENET;
+    idx->stun_public_port = o->stun_public_port ? o->stun_public_port :
+        local.port;
+    kc_stun_transport_t transport = {idx, stun_send};
+    kc_stun_server_options_t options = {0};
+    options.port = local.port;
+    options.transport = &transport;
+    options.credentials = stun_credentials;
+    options.context = idx;
+    rc = kc_stun_server(&idx->stun, &options);
+    if (rc) return rc == KC_STUN_ENOMEM ? KC_REDP2P_ENOMEM : KC_REDP2P_ENET;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Stop both listeners before freeing any callback or registry state.
  * @return void.
  */
 static void destroy(kc_redp2p_index_t *idx) {
+    atomic_store(&idx->ready, 0);
+    kc_netl_close(idx->udp);
+    kc_stun_server_close(idx->stun);
     redp2p_listener_close(idx->listener);
     while (idx->grants) {
         if (!remove_grant(idx, &idx->grants)) {
@@ -1004,6 +1195,7 @@ static void destroy(kc_redp2p_index_t *idx) {
             idx->grants = g->next;
             free(g->mail[0].bytes);
             free(g->mail[1].bytes);
+            erase(g->stun_key, sizeof(g->stun_key));
             free(g);
         }
     }
@@ -1098,6 +1290,8 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     if (!options) return KC_REDP2P_EINVAL;
     kc_redp2p_index_t *idx = calloc(1, sizeof(*idx));
     if (!idx) return KC_REDP2P_ENOMEM;
+    atomic_init(&idx->ready, 0);
+    atomic_init(&idx->failed, 0);
     atomic_init(&idx->stopping, 0);
     atomic_init(&idx->error_status, 0);
 #ifdef _WIN32
@@ -1115,6 +1309,8 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     if (!rc && kc_pact_init(&idx->trust)) rc = KC_REDP2P_EAUTH;
     if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
         dispatch, idx);
+    if (!rc) rc = stun_open(idx, options);
+    if (!rc && atomic_load(&idx->failed)) rc = KC_REDP2P_ENET;
     if (!rc) {
 #ifdef _WIN32
         idx->worker = CreateThread(NULL, 0, maintain, idx, 0, &idx->worker_id);
@@ -1124,7 +1320,10 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
 #endif
     }
     if (rc) destroy(idx);
-    else *out = idx;
+    else {
+        atomic_store(&idx->ready, 1);
+        *out = idx;
+    }
     return rc;
 }
 
@@ -1147,6 +1346,8 @@ int kc_redp2p_index_list(kc_redp2p_index_t *idx, kc_redp2p_index_entry_t **out,
     if (!idx || !out || !count) return KC_REDP2P_EINVAL;
     *out = NULL;
     *count = 0;
+    if (atomic_load(&idx->failed) || atomic_load(&idx->stopping))
+        return KC_REDP2P_ECLOSED;
     lock(idx);
     uint64_t now = now_ms();
     prune(idx, now);

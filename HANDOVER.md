@@ -5,9 +5,9 @@ Contract, Protocol codec and affected stages 1-4. The public API declaration
 is revised and its implementation item checked. Local validation is recorded
 separately and remains pending. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
-The first two Index gate tasks are implemented. Resume at the next open
-Index item: compose the index UDP listener and borrowed libstun server.
-Credential issuance and Binding evidence production remain pending.
+The Index gate and UDP listener lifecycle tasks are implemented. Resume
+at sealed endpoint advertisement and grant-scoped credential issuance.
+Traffic/replay limits and Binding evidence production remain pending.
 
 ## Repository and scope
 
@@ -15,10 +15,9 @@ Credential issuance and Binding evidence production remain pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN eligibility gate and test call fix.
-    KCS and all 21 build targets passed at `65117320`. The native test
-    harness did not compile; corrected the extra signaling argument.
-    Native and Wine test execution remain pending.
+- Current source: `slave`, index-owned private STUN listener. KCS and all
+    21 build targets passed at `42c65f3e`; native tests: 27 passed and 21
+    failed. Wine was not reached. New listener validation remains pending.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -324,7 +323,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 48 named cases in Linux and Wine (47 on other native runners).
+declares 49 named cases in Linux and Wine (48 on other native runners).
 The old positive rendezvous cases require migration to the private STUN
 sequence before full acceptance; no anonymous activation fallback is provided.
 

@@ -89,8 +89,10 @@ when a reported failure requires a correction.
 - [x] Implement per-source and per-publisher connection rate limiting.
 - [x] Enforce per-publisher/global pending limits and signaling byte bounds.
 - [x] Implement scoped pending request retrieval and enrollment signaling.
-- [ ] Compose index UDP listener and borrowed libstun server; advertise the
-    public endpoint through protected control.
+- [x] Compose index UDP listener and borrowed libstun server; resolve the
+    configured public endpoint and own the responder lifecycle.
+- [ ] Advertise the public endpoint through the sealed stun_authorize response
+    when issuing a grant-scoped credential.
 - [ ] Implement grant-scoped positive HashWX STUN challenge and credential
     issuance/renewal with OS entropy and exact sealed retries.
 - [ ] Enforce HMAC-SHA256, silent discard, transaction/source replay policy,
@@ -231,6 +233,20 @@ when a reported failure requires a correction.
 
 ## Evidence
 
+### Private STUN listener checkpoint
+
+The index starts and closes its owned UDP listener and borrowed libstun
+responder with the TCP listener. Both must be ready before open succeeds.
+The default UDP bind uses the actual TCP port; explicit bind and public
+host/port overrides are copied and resolved separately. UDP reception
+uses bounded decoding and grant-scoped HMAC-SHA256 admission; the send
+callback restricts output to the admitted origin. No credentials are yet
+issued. Endpoint advertisement remains open in the next task, together
+with credential issuance; traffic/replay limits and mapping evidence
+also remain pending. Added lifecycle, bind conflict and anonymous silence
+coverage. The suite declares 49 cases on Linux/Wine (48 elsewhere).
+Local validation remains pending.
+
 ### Private STUN eligibility checkpoint
 
 Lookup, HTTP and public API lists, new rendezvous, polling and signaling
@@ -247,9 +263,11 @@ which does not depend on active mapping. The suite remains 48 cases.
 At `65117320`, the user confirmed KCS and all 21 build targets passed.
 Native test compilation failed because the added signaling call supplied
 an extra argument. Corrected the connection parameter in that test; no
-production changes or weakened assertions. Native and Wine execution
-remain pending. Next: compose the index UDP listener and borrowed
-libstun responder.
+production changes or weakened assertions. At `42c65f3e`, the user confirmed KCS and all 21 builds passed. Native
+execution reported 27 passes and 21 failures out of 48. The inactive
+and cross-grant confirmation regressions passed. Positive activation
+paths remain dependent on credential issuance and mapping. Wine was
+not reached.
 
 ### Private STUN activation gate checkpoint
 

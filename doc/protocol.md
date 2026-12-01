@@ -116,6 +116,12 @@ The public index options and readiness contract are defined in
 an independently assigned port. A NULL advertised host uses the public
 index URL host and zero advertised port uses the actual UDP port. The
 index must open both listeners or fail and release partial state.
+The index-owned UDP listener and borrowed responder are implemented;
+no separate process or manual STUN startup is needed. UDP input is
+bounded and authenticated before responder dispatch; credentials are not
+yet issued. The endpoint is retained for the pending sealed authorization
+response. Closing the index joins both transport workers before freeing
+responder and registry state.
 
 1. Register with zero candidates or request rendezvous. Reserve bounded
     inactive state and complete Pact enrollment through protected HTTPS.
