@@ -18,10 +18,10 @@ Full STUN security and renewal validation remain open.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: `slave`, private STUN credential entropy failure tests.
-    User confirmed validation at `6d880a8f` (52-case suite). New 53-case
-    suite pending native and Wine execution. Continue lost response
-    coverage before closing Index testing.
+- Current source: `slave`, complete private STUN index security coverage.
+    User confirmed validation at `2c084ffe` (53-case suite). New 54-case
+    suite pending native and Wine execution. Once confirmed, close the
+    Index security validation item and continue in TASKS.md order.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),

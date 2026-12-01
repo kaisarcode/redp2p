@@ -4066,6 +4066,118 @@ static int index_stun_rate_case(void) {
 }
 
 /**
+ * Verify exact retries of the private STUN control and Binding exchanges.
+ * @return Nonzero on success.
+ */
+static int index_stun_loss_case(void) {
+    const char *trusted[] = {"127.0.0.1"};
+    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_tls_options_t tls = {0};
+    kc_redp2p_index_t *idx = NULL;
+    redp2p_listener *terminator = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant grant = {0};
+    redp2p_stun_credential first = {0}, next = {0};
+    redp2p_registration reg = {"StunRetry", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration found;
+    loss_fixture fixture = {0};
+    test_socket fd = BAD_SOCKET;
+    uint8_t wire[512], reply[512], lost[512];
+    size_t size, length, lost_size;
+    unsigned duration;
+    uint16_t port;
+    char address[64];
+    void *body = NULL;
+    int ok = 0;
+    atomic_init(&fixture.armed, 0);
+    atomic_init(&fixture.attempts, 0);
+    atomic_init(&fixture.finished, 0);
+    atomic_init(&fixture.failure, 0);
+    opt.public_url = "https://localhost";
+    opt.trusted_proxies = trusted;
+    opt.trusted_proxy_count = 1;
+    proxy.tls = &identity;
+    tls.host = "localhost";
+    tls.ca = test_ca;
+    tls.ca_size = sizeof(test_ca) - 1;
+    fd = stun_test_socket(&reg.port);
+    if (fd == BAD_SOCKET || !use_store("index") ||
+        fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &fixture.backend.port) ||
+        redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
+            &fixture) || !use_store("client") || kc_pact_init(&trust))
+        goto done;
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        (unsigned)port);
+    if (redp2p_index_target_init(&target, address, &tls, LOSS_TIMEOUT_MS) ||
+        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant))
+        goto done;
+    loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_stun_authorize(&target, &grant, &first) ||
+        !loss_check(&fixture, 2) || grant.stun_generation != 1 ||
+        !stun_test_connect(fd, &first) ||
+        !stun_test_packet(&first, first.key, 1, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, lost, &lost_size, 1) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        length != lost_size || memcmp(reply, lost, length) ||
+        !stun_test_mapping(&first, wire, reply, length, &reg) ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    loss_arm(&fixture, REDP2P_OP_ACTIVATE, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !loss_check(&fixture, 2) || !publication_visible(&target, &reg))
+        goto done;
+    loss_arm(&fixture, REDP2P_OP_STUN_CHALLENGE, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_stun_authorize(&target, &grant, &next) ||
+        !loss_check(&fixture, 2) || grant.stun_generation != 2 ||
+        !strcmp(first.username, next.username) ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0) ||
+        !stun_test_packet(&next, next.key, 1, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&next, wire, reply, length, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !publication_visible(&target, &reg)) goto done;
+    redp2p_index_stun_clear(&first);
+    loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 1, 0);
+    if (redp2p_index_stun_authorize(&target, &grant, &first) ||
+        !loss_check(&fixture, 2) || grant.stun_generation != 3 ||
+        !strcmp(first.username, next.username) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0) ||
+        !stun_test_packet(&first, first.key, 1, wire, &size) ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 1) ||
+        !stun_test_mapping(&first, wire, reply, length, &reg) ||
+        redp2p_index_activate(&target, &grant, &reg, &duration) ||
+        !publication_visible(&target, &reg)) goto done;
+    loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 2, 0);
+    int status = redp2p_index_stun_authorize(&target, &grant, &next);
+    if (!transport_failed(status) || !loss_check(&fixture, 2) ||
+        grant.stun_generation != 3 ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
+        !stun_test_exchange(fd, wire, size, reply, &length, 0))
+        goto done;
+    const uint8_t *secret = (const uint8_t *)&next;
+    for (size_t i = 0; i < sizeof(next); ++i)
+        if (secret[i]) goto done;
+    if (redp2p_index_command(&target, &grant, REDP2P_OP_DEREGISTER, "",
+        NULL, 0, &body, &length) || length ||
+        redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    redp2p_index_stun_clear(&first);
+    redp2p_index_stun_clear(&next);
+    if (redp2p_index_grant_close(&grant)) ok = 0;
+    if (fd != BAD_SOCKET) close_socket(fd);
+    kc_pact_close(trust);
+    redp2p_listener_close(terminator);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Verify strict binding, optional STUN and independent datagram destinations.
  * @return Nonzero on success.
  */
@@ -4617,6 +4729,7 @@ int main(void) {
         {"index: private STUN isolation, replay and rotation", index_stun_security_case},
         {"index: private STUN rate and transaction capacity", index_stun_capacity_case},
         {"index: private STUN global and source limits", index_stun_rate_case},
+        {"index: private STUN exact retries after lost responses", index_stun_loss_case},
 #ifdef REDP2P_TEST_ENTROPY_WRAP
         {"index: private STUN credential entropy failure", index_stun_entropy_case},
 #endif

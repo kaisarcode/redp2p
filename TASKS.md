@@ -263,7 +263,18 @@ Windows BCrypt failure, unchanged generation and lifetime, no credential
 output, and preservation of active mapping on failed rotation. Successful
 issuance and rotation afterward are checked. No test hook is compiled
 into production. The suite now declares 53 cases (51 without entropy
-wrappers). Local validation and lost sealed response coverage remain open.
+wrappers). The user confirmed validation at `2c084ffe`.
+Added the remaining private STUN response-loss case with the production
+client and existing short-delay TLS termination fixture. It checks exact
+sealed challenge, initial authorization, renewal and activation retries,
+identical Binding responses after discarding the first response, and
+exhausted authorization retries without exposing a credential or leaving
+the publication discoverable. The suspended grant can still deregister.
+All planned index security cases are implemented. The suite now declares
+54 cases (52 without entropy wrappers). The explicit Index validation
+item remains unchecked until the new suite passes locally in native and
+Wine, as required by the task. The same response-loss evidence will be
+used for the subsequent shared client validation item.
 
 ### Private STUN positive-path migration
 
