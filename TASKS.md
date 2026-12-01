@@ -186,7 +186,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Compose librstrm per TCP connection using its public callbacks and API.
 - [x] Validate backpressure, ordered byte delivery, EOF and directional shutdown
     composition through libnetl's public options, callbacks and peer operations.
-- [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
+- [x] Preserve UDP datagram boundaries and unreliable delivery semantics.
 - [ ] Implement bounded send/receive resources and transport error propagation.
 - [ ] Integrate the publication lifecycle with the running UDP transport and
     public publisher handle; drive service from its owning runtime.
@@ -242,6 +242,19 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Unreliable datagram semantics
+
+The existing UDP path sends one protected payload per connection send
+and dispatches each verified record independently. UDP does not open a
+reliable stream or wait for missing record sequences; the replay window
+accepts fresh out-of-order records without reordering delivery. The
+connection integration case now exercises an empty datagram, oversized
+send rejection, intentionally missing and delayed protected records,
+reversed arrival order, duplicate rejection and exact payload boundaries
+on the actual established private-STUN sockets. No production transport
+changes or additional test fixture are required. The updated 59-case
+suite awaits local validation; public runtime integration follows.
+
 ### Library-owned endpoint bridge contract
 
 The user clarified that CLI functionality must be available through the
@@ -266,7 +279,8 @@ to stream shutdown, and the reverse stream response reaches the local
 TCP peer before its write shutdown. The test checks byte order, queue
 accounting, post-shutdown rejection, EOF, shutdown completion and final
 peer reasons. Callback peer lifetime is protected until disconnect.
-The 59-case suite awaits local validation. This is composition evidence,
+The user confirmed continuation after the 59-case TCP composition
+checkpoint at `dca10db6`. This is composition evidence,
 not a production endpoint bridge. The revised contract requires library-owned
 endpoint wiring and multi-peer lifecycle in Stage 6.
 

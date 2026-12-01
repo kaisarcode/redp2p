@@ -3402,6 +3402,61 @@ done:
 }
 
 /**
+ * Receive exactly one protected application datagram on the owning runtime.
+ * @return Nonzero when its boundary and contents match.
+ */
+static int udp_expect(redp2p_connection *connection,
+    const void *data, size_t size) {
+    secure_result received = {0};
+    for (unsigned i = 0; i < 200 && !received.count; ++i) {
+        if (redp2p_sessions_service(connection->sessions, connection_now(),
+            capture_secure, &received)) return 0;
+        if (!received.count) pause_ms(10);
+    }
+    return received.count == 1 && !strcmp(received.connection, connection->id)
+        && received.kind == REDP2P_RECORD_PAYLOAD &&
+        received.length == size && size <= sizeof(received.body) &&
+        (!size || !memcmp(received.body, data, size));
+}
+
+/**
+ * Verify UDP boundaries, missing sequences and out-of-order delivery.
+ * @return Nonzero on success.
+ */
+static int udp_check(redp2p_connection *publisher,
+    redp2p_connection *consumer, const redp2p_udp_endpoint *destination) {
+    redp2p_direct *direct = redp2p_sessions_direct(consumer->sessions);
+    void *missing = NULL, *late = NULL, *next = NULL;
+    size_t missing_size = 0, late_size = 0, next_size = 0;
+    const uint8_t first[] = {1, 0, 2};
+    const uint8_t second[] = {3, 4};
+    int ok = 0;
+    if (redp2p_connection_send(consumer, REDP2P_RECORD_PAYLOAD, NULL, 0) ||
+        !udp_expect(publisher, NULL, 0) ||
+        redp2p_connection_send(consumer, REDP2P_RECORD_PAYLOAD,
+            first, REDP2P_RECORD_MAX + 1) != KC_REDP2P_ETOOBIG ||
+        redp2p_record_seal(&consumer->peer, REDP2P_RECORD_PAYLOAD, "lost", 4,
+            &missing, &missing_size) ||
+        redp2p_record_seal(&consumer->peer, REDP2P_RECORD_PAYLOAD,
+            first, sizeof(first), &late, &late_size) ||
+        redp2p_record_seal(&consumer->peer, REDP2P_RECORD_PAYLOAD,
+            second, sizeof(second), &next, &next_size) ||
+        redp2p_direct_send(direct, destination, next, next_size) ||
+        !udp_expect(publisher, second, sizeof(second)) ||
+        redp2p_direct_send(direct, destination, late, late_size) ||
+        !udp_expect(publisher, first, sizeof(first)) ||
+        redp2p_direct_send(direct, destination, next, next_size) ||
+        redp2p_connection_send(consumer, REDP2P_RECORD_PAYLOAD, "end", 3) ||
+        !udp_expect(publisher, "end", 3)) goto done;
+    ok = 1;
+done:
+    free(missing);
+    free(late);
+    free(next);
+    return ok;
+}
+
+/**
  * Exercise complete rendezvous and path establishment on actual sockets.
  * @return Nonzero on success.
  */
@@ -3572,6 +3627,7 @@ static int connection_check(int scenario, int mode) {
         response.kind != REDP2P_RECORD_PAYLOAD ||
         response.length != sizeof(payload) ||
         memcmp(response.body, payload, sizeof(payload)) ||
+        !udp_check(&p, &c, &ce) ||
         redp2p_connection_close(&p) ||
         redp2p_connection_close(&c) ||
         !publication_visible(&target, &rp)) goto done;

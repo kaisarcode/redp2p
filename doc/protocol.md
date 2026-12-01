@@ -1037,3 +1037,15 @@ remote channels per local TCP connection or UDP peer. The library owns
 association lifetime, backpressure, deadlines and cleanup. The CLI only
 configures and invokes public bridge operations. Define their exact public
 API and readiness contracts before implementation.
+
+### UDP datagram delivery
+
+A UDP connection sends each application datagram as one protected payload
+record, including an empty payload. An oversized payload is rejected
+without fragmentation. Authenticated datagrams are delivered individually
+in arrival order if their sequence remains fresh within the replay window.
+Missing sequences do not delay later delivery. Duplicates and stale records
+are discarded, and neither retransmission nor ordered stream composition
+is performed for UDP. The owning runtime preserves the record boundary
+when invoking the public receive callback or forwarding to a local UDP
+endpoint.
