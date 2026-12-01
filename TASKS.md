@@ -242,8 +242,13 @@ before success. Existing status, ownership and callback contracts remain.
 This is an API declaration change; the index and private role implementations
 still follow the preceding behavior until their ordered tasks are completed.
 The public API task and the implemented entropy regression at `29b9d271`
-are checked as implemented. KCS, native and Wine execution remain pending;
-no tests were executed in this checkpoint.
+are checked as implemented. KCS passed on `72047352`. The user's native run reported 45 cases, 24
+failures; Wine did not run because the native command failed. The test
+harness was rebuilt against the changed public header while the existing
+static archive and CLI were not rebuilt. This can produce mismatched
+index option offsets and explains the shared index failure pattern.
+Rebuild native and Windows x86_64 artifacts before repeating validation;
+confirmation of the diagnosis remains pending.
 
 ### Private STUN contract revision
 

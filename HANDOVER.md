@@ -15,7 +15,8 @@ TASKS.md, then proceed strictly in order.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
 - Current source: `slave`, private STUN public API declaration; source
     baseline `29b9d271`, design checkpoint `a3b81414`. Validation pending,
-    including the OS entropy failure regression.
+    including the OS entropy failure regression. Native validation failed
+    with existing artifacts; rebuild before rerunning.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -345,10 +346,18 @@ declares 45 named cases in Linux and Wine (44 on other native runners).
     The user confirmed REDP2P validation at `59579b1` for 34 declared cases.
     No separate command output was supplied.
 
+At `72047352`, KCS passed and the native test runner reported 24 failures
+out of 45 cases. Wine was not reached. The public options layout changed,
+but the test command links existing artifacts without rebuilding them.
+Rebuild both affected targets before repeating validation. The diagnosis
+is based on the build contract and changed ABI; a successful rerun is
+still required.
+
 Run after synchronizing each new source increment:
 
 ```sh
 git pull --ff-only origin slave
+make && make windows/x86_64 && \
 kcs . && make test && make test wine
 ```
 
