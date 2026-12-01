@@ -19,8 +19,9 @@ Runtime-owned mapping maintenance and path failure handling are complete.
 The user validated the 58-case maintenance suite. Stage 4 implementation
 and coverage are complete and the updated private index integration tests
 are user-validated at `8e26dd39`. Stage 5 rendezvous, peer enrollment and
-authenticated route revalidation is complete. Continue with exposure of
-established channels without application-specific trust policy.
+authenticated route revalidation is complete. Existing private channel
+exposure satisfies the application-independent trust contract. Continue
+with Stage 5 security and isolation test coverage.
 
 ## Repository and scope
 
@@ -173,7 +174,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Complete; private lifecycle validated. |
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
-| 5. Secure channels | Authenticated route revalidation complete; channel exposure next. |
+| 5. Secure channels | Private channel exposure complete; security and admission tests next. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |

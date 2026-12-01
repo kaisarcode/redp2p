@@ -176,7 +176,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Protect payload and transport-control records.
 - [x] Revalidate rendezvous activation with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
-- [ ] Expose established channels without application-specific trust policy.
+- [x] Expose established channels without application-specific trust policy.
 - [ ] Test tampering, replay, cross-session substitution, unauthorized signaling,
     failed enrollment, revocation and independent concurrent sessions.
 - [ ] Verify that application admission can occur before sensitive data is sent.
@@ -233,6 +233,22 @@ Treat the user's instruction to continue as confirmation of validation.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Established channel exposure
+
+Reviewed the private connection and session APIs against the validated
+source checkpoint `8e26dd39`. The connection controller exposes readiness
+and protected record sends after peer enrollment and authenticated route
+selection. The session table delivers authenticated payload and close
+records to the owning runtime through its per-connection callback. The
+controller retires consumer index credentials while preserving the peer
+relationship, and detaches established publisher connections from their
+publication lifecycle. Neither the route nor the connection layer imposes
+an application identity or secret policy. The validated connection case
+exchanges application-selected proof and response bytes over this channel.
+These existing private interfaces satisfy Stage 5 channel exposure.
+Public handle integration and callback ordering remain Stage 6 work;
+application admission validation remains a separate Stage 5 task.
 
 ### Secure route revalidation
 
