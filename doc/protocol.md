@@ -333,7 +333,8 @@ Credential establishment uses Pact only inside protected signaling:
     invitation through protected signaling. The invitation is a bearer secret;
     sending it in plaintext is not protected delivery and is forbidden.
 2. The publisher calls `kc_pact_join` and returns the confirmation through the
-    same protected signaling context. The index calls `kc_pact_confirm`.
+    same protected signaling context. The index calls `kc_pact_confirm`
+    with the expected remote UID of the selected grant.
     Until confirmation succeeds there is no control authority.
 3. The index calls `kc_pact_seal` for responses and the publisher calls it for
     requests. Receivers use `kc_pact_size` and `kc_pact_unseal`; plaintext
@@ -420,7 +421,7 @@ dependency:
 - libpow 1.0.0 supplies opaque proof of work only. It does not authenticate a
     client, establish freshness or bind a challenge to an operation; REDP2P
     does that in bounded index state. Its `effort` is expected nonce attempts.
-- libpact 1.0.1 provides enrollment and sealed messages, but invitations are
+- libpact 2.0.0 provides enrollment and sealed messages, but invitations are
     unexpiring bearer secrets and Pact has no replay, ordering, transport or
     protected invitation-delivery policy. REDP2P supplies those policies and
     requires protected signaling for enrollment. Pact records do not provide
@@ -556,21 +557,11 @@ and resumes probing without extending the pending deadline. A local change
 can invalidate all provisional routes on the same transport. Authenticated
 route recovery remains part of secure-channel integration.
 
-## Pending confirmation binding requirement
+## Confirmation binding
 
-Before peer enrollment is implemented, the confirmation operation must be
-scoped to the expected remote Pact UID assigned to the authorized pending
-connection. libpact v1.0.1 returns the UID after consuming the invitation;
-checking that UID in the caller is insufficient to prevent cross-session
-state mutation. This also applies to index grant confirmation.
-
-The required library contract rejects a mismatched confirmation without
-consuming or modifying either relationship. The comparison and successful
-confirmation must occur under the same store lock. REDP2P must use that
-public operation, not inspect the opaque confirmation representation.
-The independent libpact implementation changes the existing operation to
-`kc_pact_confirm(trust, uid, confirmation)`, without adding an operation.
-The new libpact version is 2.0.0, pending validation and release.
-REDP2P still uses v1.0.1;
-the manifest and index confirmation path have not been updated. This
-section specifies a requirement, not an implemented guarantee.
+The index passes the remote Pact UID assigned to the selected grant to
+`kc_pact_confirm(trust, uid, confirmation)`. libpact 2.0.0 verifies the
+expected UID under its store lock before mutating a relationship.
+Mismatches are rejected without consuming either invitation. The index
+then authenticates the existing publication and connection bind proof.
+The same scoped operation is required for future peer enrollment.

@@ -530,12 +530,12 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
     if (!item.request.bytes) return KC_REDP2P_ENOMEM;
     item.request.size = request->payload_size;
     memcpy(item.request.bytes, request->payload, item.request.size);
-    char confirmation[1025], *remote = NULL;
+    char confirmation[1025];
     memcpy(confirmation, f[2].value, f[2].size);
     confirmation[f[2].size] = 0;
-    int rc = kc_pact_confirm(idx->trust, confirmation, &remote);
+    int rc = kc_pact_confirm(idx->trust, g->remote, confirmation);
     erase(confirmation, sizeof(confirmation));
-    if (rc || !remote || strcmp(remote, g->remote)) rc = KC_REDP2P_EAUTH;
+    if (rc) rc = KC_REDP2P_EAUTH;
     else {
         char local[KC_PACT_UID_SIZE + 1] = {0};
         memcpy(local, f[1].value, KC_PACT_UID_SIZE);
@@ -550,7 +550,6 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
         if (!rc) memcpy(g->local, local, sizeof(local));
         else g->deadline = 0;
     }
-    kc_pact_free(remote);
     if (rc) free(item.request.bytes);
     else {
         strcpy(item.remote, g->remote);

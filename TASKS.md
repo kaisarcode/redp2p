@@ -566,3 +566,11 @@ and release authorization remain pending. The libpact manifest now declares
 2.0.0 at `1c5b8d8` because the confirmation signature breaks the API and ABI.
 Its CHANGELOG.md records the contract and build-output changes. REDP2P
 stays pinned to v1.0.1 until a validated release is available.
+
+The user published libpact v2.0.0 and authorized resuming REDP2P. The
+tag resolves to `1c5b8d8fdd43d46ab4fc306825f9952160e50361`.
+Updated the manifest pin and migrated index confirmation to the existing
+UID-scoped API. The cross-grant regression attempts both swapped
+confirmations and then completes and activates both original grants.
+The suite declares 34 cases. Local validation remains pending; peer
+enrollment has not started and no stage 5 task is checked yet.

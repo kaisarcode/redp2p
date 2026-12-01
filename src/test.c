@@ -825,10 +825,11 @@ static redp2p_field bytes(unsigned id, const void *data, size_t size) {
 }
 
 /**
- * Run the actual invitation exchange against the bound index.
- * @return Status from the failing step, or zero after confirmation.
+ * Obtain and join one pending invitation from the bound index.
+ * @return Status; release the confirmation with kc_pact_free.
  */
-static int enroll(endpoint ep, participant *p, const char *password, int pow) {
+static int enroll_begin(endpoint ep, participant *p, const char *password,
+    int pow, char **confirmation) {
     uint8_t op = REDP2P_OP_REGISTER;
     redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 1,
         {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
@@ -837,7 +838,7 @@ static int enroll(endpoint ep, participant *p, const char *password, int pow) {
     redp2p_field args[4], parsed[2];
     exchange x;
     void *proof = NULL;
-    char *confirmation = NULL;
+    *confirmation = NULL;
     int rc = -100;
     strcpy(reg.id, p->publication);
     if (redp2p_registration_encode(&reg, wire, sizeof(wire), &length)) return -100;
@@ -884,15 +885,28 @@ static int enroll(endpoint ep, participant *p, const char *password, int pow) {
     lock_store();
     int ready = !use_store("client") || kc_pact_init(&p->trust);
     unlock_store();
-    if (ready || kc_pact_join(p->trust, code, &p->index_uid, &confirmation))
+    if (ready || kc_pact_join(p->trust, code, &p->index_uid, confirmation))
         return -100;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Confirm the selected participant with the supplied confirmation.
+ * @return Status from the index.
+ */
+static int enroll_confirm(endpoint ep, participant *p,
+    const char *confirmation) {
+    uint8_t op = *p->connection ? REDP2P_OP_PUNCH_REQ : REDP2P_OP_REGISTER;
+    redp2p_field args[4];
+    exchange x;
+    size_t length;
     args[0] = bytes(5, p->client_uid, KC_PACT_UID_SIZE);
     args[1] = bytes(6, p->index_uid, KC_PACT_UID_SIZE);
     args[2] = bytes(7, confirmation, strlen(confirmation));
     redp2p_control bind = {p->client_uid, p->index_uid, p->publication,
         p->connection, 1, 4321, 3, op, 0};
     void *sealed = NULL;
-    rc = redp2p_control_seal(p->trust, &bind, "bind", 4, &sealed, &length);
+    int rc = redp2p_control_seal(p->trust, &bind, "bind", 4, &sealed, &length);
     if (!rc) {
         args[3] = bytes(8, sealed, length);
         rc = request(ep, op, 0, 3, args, 4, &x);
@@ -904,6 +918,17 @@ static int enroll(endpoint ep, participant *p, const char *password, int pow) {
         }
     }
     kc_pact_free(sealed);
+    return rc;
+}
+
+/**
+ * Complete an invitation exchange against the bound index.
+ * @return Status.
+ */
+static int enroll(endpoint ep, participant *p, const char *password, int pow) {
+    char *confirmation = NULL;
+    int rc = enroll_begin(ep, p, password, pow, &confirmation);
+    if (!rc) rc = enroll_confirm(ep, p, confirmation);
     kc_pact_free(confirmation);
     return rc;
 }
@@ -969,6 +994,42 @@ static int command(endpoint ep, participant *p, const char *conn, uint8_t op,
     result->length = length;
     kc_pact_free(body);
     return rc;
+}
+
+/**
+ * Verify cross-grant confirmation cannot consume either invitation.
+ * @return Nonzero on success.
+ */
+static int confirmation_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    endpoint ep = {0};
+    participant a = {NULL, "", NULL, "First", ""};
+    participant b = {NULL, "", NULL, "Second", ""};
+    char *first = NULL, *second = NULL;
+    exchange x;
+    int ok = 0;
+    opt.tls = &identity;
+    ep.tls_host = "localhost";
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &ep.port) ||
+        enroll_begin(ep, &a, "", 0, &first) ||
+        enroll_begin(ep, &b, "", 0, &second) ||
+        enroll_confirm(ep, &a, second) != KC_REDP2P_EAUTH ||
+        enroll_confirm(ep, &b, first) != KC_REDP2P_EAUTH ||
+        enroll_confirm(ep, &a, first) ||
+        enroll_confirm(ep, &b, second) ||
+        command(ep, &a, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x) ||
+        command(ep, &b, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x))
+        goto done;
+    ok = 1;
+done:
+    kc_pact_free(first);
+    kc_pact_free(second);
+    kc_redp2p_index_close(idx);
+    leave(&a);
+    leave(&b);
+    return ok;
 }
 
 /**
@@ -2497,6 +2558,7 @@ int main(void) {
         {"index: HTTP framing and verified native TLS", transport_case},
         {"index: TLS termination, admission and authenticated retries", admission_case},
         {"index: independent rendezvous and cancellation", rendezvous_case},
+        {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
         {"index: lease expiry and credential revocation", expiry_case},
         {"index: atomic concurrent registration", concurrent_case},

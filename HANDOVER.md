@@ -3,8 +3,8 @@
 Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
 The private UDP transport, candidate exchange, pending-session dispatch,
 hole punching, mapping maintenance and provisional route invalidation
-have been implemented and validated by the user. Stage 5 preflight has
-identified a libpact confirmation-binding dependency blocker.
+have been implemented and validated by the user. The libpact 2.0.0 release resolves the confirmation-binding dependency
+blocker. The index migration and regression test await local validation.
 
 ## Repository and scope
 
@@ -140,7 +140,7 @@ preempted. No direct peer relationship is created yet.
 | 2. Publisher | Private lifecycle complete. |
 | 3. Consumer | Private discovery and rendezvous complete. |
 | 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Pending; scoped Pact confirmation required. |
+| 5. Secure channels | Scoped dependency and index migration implemented; peer enrollment pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -196,23 +196,13 @@ trusted merely because a packet arrived from them.
 
 ## Next implementation milestone
 
-Stage 5 begins with implicit peer Pact enrollment through authorized
-signaling. The pinned libpact v1.0.1 confirmation API consumes a valid
-invitation before returning its remote UID; it cannot constrain the
-operation to the UID expected by the selected REDP2P connection. The
-existing index confirmation path has the same review issue. Require a
-public UID-scoped confirmation operation that rejects a mismatch before
-any mutation under the Pact store lock. Do not parse the private Pact
-encoding or revoke a different relationship after the fact. The independent libpact change is implemented on slave at
-`55a7efce670b8a3a11e1364f1e73aa4dcae0fa98`. The existing operation
-now takes the expected UID: `kc_pact_confirm(trust, uid, confirmation)`.
-No public operation was added and no compatibility variant is retained.
-CLI, JavaScript and tests follow the same contract. Libpact slave declares
-version 2.0.0 at `1c5b8d8` and includes a root CHANGELOG.md. Local
-validation and release remain pending; REDP2P is still pinned to v1.0.1.
-These steps precede the consumer pin change.
-After that, implement peer enrollment and correct index confirmation
-binding; enforce expiry, single use and abandoned-state cleanup.
+The user published libpact v2.0.0 at
+`1c5b8d8fdd43d46ab4fc306825f9952160e50361`. The manifest now pins
+that release. Index confirmation calls `kc_pact_confirm(trust, uid,
+confirmation)` with the selected grant UID. A cross-grant regression
+case verifies both invitations remain usable after mismatched attempts.
+Validate this migration before continuing stage 5 with implicit peer
+enrollment, connection binding, invitation expiry and cleanup.
 The private connectivity components are complete. The future public role
 runtime must compose socket/session service, candidate maintenance,
 publication updates and scoped candidate exchange. Local candidate
@@ -264,7 +254,7 @@ are independent direct Git checkouts under ignored project-relative paths.
 | libhttp | v1.0.0 |
 | libkv | v1.0.0 |
 | libnetl | v1.2.0 |
-| libpact | v1.0.1 |
+| libpact | v2.0.0 |
 | libpow | v1.0.0 |
 | librstrm | v1.0.0 |
 | libstun | v1.0.0 |
@@ -288,7 +278,7 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 33 named cases.
+declares 34 named cases.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.
@@ -306,6 +296,8 @@ declares 33 named cases.
 - `19eeb8b`: after the KCS fix, the user confirmed the requested validation
     checkpoint for the 33-case suite. No separate successful command output
     was supplied. Stage 4 private connectivity acceptance is complete.
+- libpact 2.0.0: user published the release and requested continuation;
+    exact tag verified. REDP2P migration: 34 cases, pending local validation.
 
 Run after synchronizing each new source increment:
 
@@ -324,9 +316,8 @@ Review items that remain open:
 - Exercise response loss and exact replay through the production client;
     initial invitation loss, destructive poll retries and cache expiry need
     explicit lifecycle tests.
-- Resolve the scoped confirmation blocker described above. The index
-    currently calls kc_pact_confirm before checking its returned remote UID.
-    Verify cross-grant isolation and failure cleanup after the pin update.
+- Index confirmation now supplies its expected remote UID before mutation.
+    The new cross-grant isolation regression is pending local validation.
 - Reconcile documentation that describes all unprotected HTTP controls as
     rejected: the current index permits sealed controls over HTTP after
     protected enrollment. Production clients must continue to use HTTPS.
