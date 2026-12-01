@@ -113,10 +113,10 @@ running while accepting new publications. Restarting it invalidates
 its in-memory grants; live publishers attempt recovery when their ID
 is available. Established peer channels have independent credentials.
 
-Use ordinary process signals or the `--exit-on-eof` option to stop a
-supervised process. Allow it to release local resources and attempt
-authenticated deregistration. Forced termination cannot perform that
-cleanup; lease expiry bounds residual index state.
+Use the platform's orderly shutdown signals to stop the process.
+Allow it to release local resources and attempt authenticated
+deregistration. Forced termination cannot perform that cleanup;
+lease expiry bounds residual index state.
 
 ## Verify the deployment
 

@@ -391,10 +391,24 @@ static int use_store(const char *side) {
 }
 
 /**
+ * Select input supervision for subsequently launched CLI processes.
+ * @return Nonzero on success.
+ */
+static int supervise_children(int enabled) {
+#ifdef _WIN32
+    return !_putenv_s("KC_REDP2P_SUPERVISED", enabled ? "1" : "");
+#else
+    return enabled ? !setenv("KC_REDP2P_SUPERVISED", "1", 1) :
+        !unsetenv("KC_REDP2P_SUPERVISED");
+#endif
+}
+
+/**
  * Create an isolated temp directory and initialize platform sockets.
  * @return Nonzero on success.
  */
 static int setup(void) {
+    if (!supervise_children(0)) return 0;
 #ifdef _WIN32
     char temp[MAX_PATH];
     WSADATA wsa;
@@ -2097,6 +2111,8 @@ static int cli_case(void) {
     char portarg[32];
     char *obsolete[] = {(char *)cli(), (char *)"idx", (char *)"--pow-backend",
         (char *)"sha256", NULL};
+    char *old_supervision[] = {(char *)cli(), (char *)"idx",
+        (char *)"--exit-on-eof", NULL};
     char *invalid_stun[] = {(char *)cli(), (char *)"idx", NULL, NULL, NULL};
     const char *invalid_stun_options[][2] = {
         {"--stun-bind", "127.0.0.1:65536"},
@@ -2122,7 +2138,8 @@ static int cli_case(void) {
         !run_cli(version, 0) || !run_cli(short_version, 0) ||
         !run_cli(subhelp, 0) || !run_cli(short_subhelp, 0) ||
         !run_cli(invalid, 2) ||
-        !run_cli(obsolete, 2) || !free_port(&ep.port))
+        !run_cli(obsolete, 2) || !run_cli(old_supervision, 2) ||
+        !free_port(&ep.port))
         goto done;
     for (size_t i = 0; i < sizeof(invalid_endpoints) / sizeof(invalid_endpoints[0]);
         ++i) {
@@ -2177,7 +2194,9 @@ static int cli_bridge_case(void) {
         {"con", "id@localhost", "--tcp", "8080", "--insecure", NULL},
         {"pub", "id@localhost", "--tcp", "8080", "--pow-backend", "sha256"},
         {"pub", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"},
-        {"con", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"}
+        {"con", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"},
+        {"pub", "id@localhost", "--tcp", "8080", "--exit-on-eof", NULL},
+        {"con", "id@localhost", "--tcp", "8080", "--exit-on-eof", NULL}
     };
     uint16_t port = 0;
     char address[64];
@@ -6563,19 +6582,19 @@ static int process_case(int mode, int proxied) {
     const char *phase = "identity and private STUN";
     const char *flag = mode == KC_REDP2P_TCP ? "--tcp" : "--udp";
     int ok = 0;
-    if (!process_identity(cert, "cli-cert.pem", test_cert) ||
+    if (!supervise_children(1) ||
+        !process_identity(cert, "cli-cert.pem", test_cert) ||
         !process_identity(key, "cli-key.pem", test_key) ||
         !process_stun(stun) || !use_store("cli-index")) goto done;
     char *native[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2",
-        (char *)"--cert", cert, (char *)"--key", key,
-        (char *)"--exit-on-eof", NULL};
+        (char *)"--cert", cert, (char *)"--key", key, NULL};
     char *external[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2", (char *)"--url",
         (char *)"https://localhost", (char *)"--proxy",
-        (char *)"127.0.0.1", (char *)"--exit-on-eof", NULL};
+        (char *)"127.0.0.1", NULL};
     phase = "index readiness";
     if (!process_ready(proxied ? external : native, &idx, &backend.port))
         goto done;
@@ -6602,9 +6621,9 @@ static int process_case(int mode, int proxied) {
         (unsigned)port);
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
     char *publisher[] = {(char *)fixture_cli(), (char *)"pub", address,
-        (char *)flag, service_port, (char *)"--exit-on-eof", NULL};
+        (char *)flag, service_port, NULL};
     char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
-        (char *)flag, (char *)"0", (char *)"--exit-on-eof", NULL};
+        (char *)flag, (char *)"0", NULL};
     if (!use_store("cli-publisher") ||
         !process_ready(publisher, &pub, &published) || published != bound.port)
         goto done;
@@ -6640,6 +6659,7 @@ done:
     kc_netl_close(service);
     redp2p_listener_close(terminator);
     if (!process_finish(&idx, "idx")) ok = 0;
+    if (!supervise_children(0)) ok = 0;
     if (*cert) remove(cert);
     if (*key) remove(key);
     if (!ok) fprintf(stderr, "process integration failure: %s\n", phase);

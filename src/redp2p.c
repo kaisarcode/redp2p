@@ -91,6 +91,15 @@ static int input_pipe(void) {
 }
 
 /**
+ * Read the internal process supervision setting.
+ * @return Nonzero when pipe supervision is explicitly enabled.
+ */
+static int input_supervised(void) {
+    const char *value = getenv("KC_REDP2P_SUPERVISED");
+    return value && !strcmp(value, "1");
+}
+
+/**
  * Detect closure of the supervisor's input pipe without blocking.
  * @return Nonzero on EOF or an input failure.
  */
@@ -238,7 +247,6 @@ static void idx_help(void) {
     puts("  --stun-public <endpoint>  Advertised UDP host and port");
     puts("  --stun-pow <n>            STUN HashWX effort (minimum 2)");
     puts("  --stun-lease <ms>         STUN credential lifetime in milliseconds");
-    puts("  --exit-on-eof             Exit when the input pipe closes");
     puts("  -h, --help                Show this help");
     puts("\nOmit the endpoint for loopback with an ephemeral port.");
     puts("Use [::1]:9876 for IPv6.");
@@ -256,7 +264,7 @@ static int run_index(int argc, char **argv) {
     const char *cert = NULL, *key = NULL;
     kc_redp2p_vip_t *vips = calloc((size_t)argc, sizeof(*vips));
     const char **proxies = calloc((size_t)argc, sizeof(*proxies));
-    int result = 2, exit_on_eof = 0;
+    int result = 2, exit_on_eof = input_supervised();
     uint16_t port = 0;
     if (!vips || !proxies) {
         result = 1;
@@ -277,10 +285,6 @@ static int run_index(int argc, char **argv) {
             idx_help();
             result = 0;
             goto done;
-        }
-        if (!strcmp(name, "--exit-on-eof")) {
-            exit_on_eof = 1;
-            continue;
         }
         if (++i >= argc) goto done;
         char *value = argv[i];
@@ -315,8 +319,12 @@ static int run_index(int argc, char **argv) {
             options.stun_credential_ms = (unsigned)n;
         else goto done;
     }
-    if (!!cert != !!key || (exit_on_eof && !input_pipe())) goto done;
+    if (!!cert != !!key) goto done;
     result = 1;
+    if (exit_on_eof && !input_pipe()) {
+        fputs("redp2p: supervised input must be a pipe\n", stderr);
+        goto done;
+    }
     if (cert) {
         tls.certificate = identity_file(cert, &tls.certificate_size);
         tls.private_key = identity_file(key, &tls.private_key_size);
@@ -423,7 +431,6 @@ static void bridge_help(int publishing) {
     if (publishing)
         puts("  --pass <pass>     Publication password");
     puts("  --timeout <ms>    Connection timeout in milliseconds");
-    puts("  --exit-on-eof     Exit when the input pipe closes");
     puts("  -h, --help        Show this help");
     puts("\nChoose exactly one of --tcp or --udp.");
     puts("Endpoints accept PORT or HOST:PORT; bare ports use loopback.");
@@ -453,7 +460,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     const char *role = publishing ? "pub" : "con";
     const char *id = NULL, *index = NULL, *pass = NULL;
     unsigned timeout = 0;
-    int mode = 0, result = 2, exit_on_eof = 0;
+    int mode = 0, result = 2, exit_on_eof = input_supervised();
     if (argc == 3 && (!strcmp(argv[2], "--help") ||
         !strcmp(argv[2], "-h"))) {
         bridge_help(publishing);
@@ -462,10 +469,6 @@ static int run_bridge(int argc, char **argv, int publishing) {
     if (argc < 3 || !publication_address(argv[2], &id, &index)) goto done;
     for (int i = 3; i < argc; ++i) {
         const char *name = argv[i];
-        if (!strcmp(name, "--exit-on-eof")) {
-            exit_on_eof = 1;
-            continue;
-        }
         if (++i >= argc) goto done;
         char *value = argv[i];
         if (!strcmp(name, "--tcp") || !strcmp(name, "--udp")) {
@@ -480,9 +483,12 @@ static int run_bridge(int argc, char **argv, int publishing) {
             timeout = (unsigned)n;
         } else goto done;
     }
-    if (!mode || (publishing && !options.port) ||
-        (exit_on_eof && !input_pipe())) goto done;
+    if (!mode || (publishing && !options.port)) goto done;
     result = 1;
+    if (exit_on_eof && !input_pipe()) {
+        fputs("redp2p: supervised input must be a pipe\n", stderr);
+        goto done;
+    }
     if (publishing) {
         pub.index = index;
         pub.id = id;

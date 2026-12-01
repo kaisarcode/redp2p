@@ -97,8 +97,8 @@ establishment. See [API reference](api.md) and
 
 ## Process shutdown or store cleanup fails
 
-Request orderly shutdown using the platform's supported console signals
-or the supervised input-pipe option. A forced stop may leave a
+Request orderly shutdown using the platform's supported console signals.
+A forced stop may leave a
 publication until its lease expires. Inspect the process exit status and
 ensure no role is still using a credential directory before managing
 its contents.

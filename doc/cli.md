@@ -55,7 +55,6 @@ port.
 | `--pow N` | Registration HashWX effort; zero disables registration challenges. |
 | `--stun-pow N` | Mandatory STUN HashWX effort; minimum 2, default 64 when omitted. |
 | `--stun-lease MS` | STUN credential lifetime; 15000 to 600000, default 120000 milliseconds. |
-| `--exit-on-eof` | Request orderly shutdown when the standard input pipe closes. |
 
 Numeric options accept unsigned decimal values. For STUN bind, port zero
 uses the actual TCP port; for the advertised endpoint, zero uses the
@@ -80,7 +79,6 @@ described in [security](advanced/security.md).
 | `--udp ENDPOINT` | pub, con | Select UDP datagram service or listener. |
 | `--pass PASS` | pub | Publication admission credential. |
 | `--timeout MS` | pub, con | Positive establishment timeout; default and effective maximum 30000 milliseconds. |
-| `--exit-on-eof` | pub, con | Close when the supervisor's input pipe closes. |
 
 Exactly one transport option is required. Clients obtain the STUN
 endpoint and temporary credentials automatically. HTTPS access to the
@@ -108,10 +106,7 @@ be reported while the bridge continues serving other connections.
 They contribute to its final exit status.
 
 POSIX supports SIGINT and SIGTERM; Windows supports console Ctrl+C and
-Ctrl+Break. With `--exit-on-eof`, all roles accept a standard input
-pipe as a process supervision channel. Closing its writer requests
-normal cleanup. Without that option, input does not control the
-process lifetime. A non-pipe input is rejected with that option.
+Ctrl+Break. These request orderly shutdown and resource cleanup.
 
 ## Environment
 
