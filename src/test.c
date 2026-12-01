@@ -2501,17 +2501,19 @@ static int consumer_rendezvous_case(void) {
             !strcmp(batch.ids[1], b.connection)) ||
             (!strcmp(batch.ids[0], b.connection) &&
             !strcmp(batch.ids[1], a.connection)))) goto done;
-    redp2p_registration local_a = reg, local_b = reg, wrong = reg;
+    redp2p_registration local_a = a.local, local_b = b.local, wrong = reg;
     redp2p_registration remote_a = {0}, remote_b = {0};
-    local_a.port = 23456;
-    local_a.candidates[0].port = local_a.port;
-    local_a.candidates[0].address[3] = 4;
-    local_b.port = 34567;
-    local_b.candidates[0].port = local_b.port;
-    local_b.candidates[0].address[3] = 5;
+    redp2p_registration forged = local_a;
+    for (size_t i = 0; i < forged.count; ++i) {
+        if (forged.candidates[i].type == REDP2P_REFLEXIVE)
+            forged.candidates[i].port = forged.candidates[i].port == 65535 ?
+                65534 : forged.candidates[i].port + 1;
+    }
     wrong.mode = KC_REDP2P_TCP;
     if (redp2p_candidates_consumer_post(&a, &wrong)
             != KC_REDP2P_EINVAL ||
+        redp2p_candidates_consumer_post(&a, &forged)
+            != KC_REDP2P_EAUTH ||
         redp2p_candidates_consumer_post(&a, &local_a) ||
         redp2p_candidates_consumer_post(&a, &local_a)
             != KC_REDP2P_EBUSY ||
@@ -2520,18 +2522,18 @@ static int consumer_rendezvous_case(void) {
             reg.mode, &remote_a) ||
         redp2p_candidates_take(&target, &pub.grant, b.connection,
             reg.mode, &remote_b) ||
-        remote_a.port != local_a.port || remote_b.port != local_b.port ||
-        remote_a.count != 1 || remote_b.count != 1 ||
-        remote_a.candidates[0].address[3] != 4 ||
-        remote_b.candidates[0].address[3] != 5 ||
+        !redp2p_candidates_equal(&remote_a, &local_a) ||
+        !redp2p_candidates_equal(&remote_b, &local_b) ||
+        local_a.port == local_b.port ||
         redp2p_candidates_post(&target, &pub.grant, b.connection, &reg) ||
         redp2p_candidates_consumer_take(&a, &remote_a)
             != KC_REDP2P_NOT_FOUND || remote_a.port != local_a.port ||
         redp2p_candidates_consumer_take(&b, &remote_b) ||
         remote_b.port != reg.port ||
-        redp2p_candidates_post(&target, &pub.grant, a.connection, &wrong) ||
+        redp2p_candidates_post(&target, &pub.grant, a.connection, &wrong)
+            != KC_REDP2P_EAUTH ||
         redp2p_candidates_consumer_take(&a, &remote_a)
-            != KC_REDP2P_EPROTO || remote_a.port != local_a.port ||
+            != KC_REDP2P_NOT_FOUND || remote_a.port != local_a.port ||
         redp2p_candidates_post(&target, &pub.grant, a.connection, &reg) ||
         redp2p_candidates_consumer_take(&a, &remote_a) ||
         remote_a.port != reg.port) goto done;
