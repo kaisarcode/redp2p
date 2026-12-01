@@ -32,7 +32,7 @@ Initialize `kc_redp2p_index_options_t` to zero.
 | --- | --- |
 | `listen_host`, `listen_port` | TCP bind; NULL selects loopback, zero requests a port. |
 | `public_url` | Advertised HTTP or HTTPS authority, used for default STUN host and external HTTPS policy. |
-| `password` | Global publication admission credential. |
+| `password` | Global index authentication password for publishers. |
 | `vips`, `vip_count` | Array of `kc_redp2p_vip_t` ID/password entries and count. |
 | `reserved_seats` | Seats reserved from ordinary admission; zero uses VIP count. |
 | `max_publications`, `max_pending`, `max_request_bytes` | Bounded index capacities. |
@@ -66,7 +66,7 @@ Both `kc_redp2p_publisher_options_t` and
 | `connect_timeout_ms` | Establishment timeout; default and effective maximum 30000 ms. |
 | `error`, `userdata` | Asynchronous error callback and application context. |
 
-The publisher adds `password` for admission, `max_clients` for concurrent
+The publisher adds `password` for index authentication, `max_clients` for concurrent
 clients (default 8, maximum 32) and `connect` for admission. The consumer
 structure also contains `password`, but the current consumer runtime
 does not use it for admission. Leave it unset.

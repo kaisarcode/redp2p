@@ -39,11 +39,11 @@ native HTTPS or a trusted HTTPS terminator.
 
 ## Restrict publication
 
-Without an admission password, ordinary publishers can claim available
+Without an index authentication password, ordinary publishers can claim available
 identifiers within the configured capacity. A new registration cannot
 replace an occupied ID.
 
-Use a global password to restrict registration:
+Use a global index authentication password to restrict registration:
 
 ```sh
 redp2p idx 0.0.0.0:9876 --url https://index.example.com:9876 --cert cert.pem --key key.pem --pass examplepassword
@@ -56,7 +56,7 @@ Named VIP credentials can authorize specific IDs independently of the
 global password, and reserved seats can preserve capacity for them.
 See the [CLI reference](cli.md) for configuration and limits.
 
-A registration password controls publication, not access to application
+The index authentication password controls publication, not access to application
 data. The published service remains responsible for consumer admission.
 
 ## Verify

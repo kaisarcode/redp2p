@@ -235,7 +235,7 @@ static void idx_help(void) {
     puts("  --cert <file>             TLS certificate file");
     puts("  --key <file>              TLS private key file");
     puts("  --proxy <ip>              Trusted proxy address (repeatable)");
-    puts("  --pass <pass>             Publication password");
+    puts("  --pass <pass>             Global index authentication password");
     puts("  --vip <id>:<pass>         Reserved publication credentials (repeatable)");
     puts("  --reserved <n>            Number of reserved publication slots");
     puts("  --max-pub <n>             Maximum active publications");
@@ -429,7 +429,7 @@ static void bridge_help(int publishing) {
     puts("  --tcp <endpoint>  Local TCP endpoint");
     puts("  --udp <endpoint>  Local UDP endpoint");
     if (publishing)
-        puts("  --pass <pass>     Publication password");
+        puts("  --pass <pass>     Index authentication password");
     puts("  --timeout <ms>    Connection timeout in milliseconds");
     puts("  -h, --help        Show this help");
     puts("\nChoose exactly one of --tcp or --udp.");

@@ -46,8 +46,8 @@ match the publication.
 
 ## Admission and operation
 
-Supply `--pass` when the index requires a global or VIP registration
-credential.
+Supply `--pass` with the index authentication password (global or named
+VIP credential) when required for registration.
 Registration and private STUN authorization renew automatically.
 
 Mapping or authorization loss can temporarily suspend discovery and new
@@ -60,7 +60,7 @@ Stop the publisher with Ctrl+C or an orderly supervisor shutdown.
 REDP2P closes the associations and attempts deregistration. If the
 index is unreachable, the remaining registration expires.
 
-Publication credentials do not authenticate consumers to the service.
+Index authentication credentials do not authenticate consumers to the service.
 See [security](advanced/security.md) for the trust model.
 
 ## Next step

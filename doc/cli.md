@@ -45,7 +45,7 @@ port.
 | `--proxy IP` | Trusted numeric proxy address; repeatable. |
 | `--stun-bind HOST:PORT` | Private UDP listener; defaults to the signaling bind host and actual TCP port. |
 | `--stun-public HOST:PORT` | Advertised UDP endpoint; defaults to the public URL host or listen host, and actual UDP port. |
-| `--pass PASS` | Global publication password; omitted means no global password. |
+| `--pass PASS` | Global index authentication password for publishers; omitted means no global password. |
 | `--vip ID:PASS` | Named publication credential; repeatable, with unique IDs. |
 | `--reserved N` | Seats reserved from ordinary admission; zero selects the VIP count. |
 | `--max-pub N` | Publication capacity; default 512, maximum 65536. |
@@ -77,7 +77,7 @@ described in [security](advanced/security.md).
 | --- | --- | --- |
 | `--tcp ENDPOINT` | pub, con | Select TCP stream service or listener. |
 | `--udp ENDPOINT` | pub, con | Select UDP datagram service or listener. |
-| `--pass PASS` | pub | Publication admission credential. |
+| `--pass PASS` | pub | Index authentication password (global or named VIP credential). |
 | `--timeout MS` | pub, con | Positive establishment timeout; default and effective maximum 30000 milliseconds. |
 
 Exactly one transport option is required. Clients obtain the STUN

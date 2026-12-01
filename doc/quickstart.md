@@ -32,8 +32,8 @@ redp2p pub web@index.example.com --tcp 8080
 Wait for `port=8080`. The publication named `web` is active. Keep the
 process running.
 
-If the index requires a publication password, add `--pass` with the
-appropriate credential to the publisher command.
+If the index requires authentication, add `--pass` with the appropriate
+index authentication password to the publisher command.
 
 ## Consume the service
 

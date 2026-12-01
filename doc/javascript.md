@@ -132,7 +132,7 @@ ETOOBIG. Await each send before issuing another write.
 
 The common peer options are `id`, `index`, `bindHost`, `bindPort`,
 `maxQueuedBytes` and `connectTimeoutMs`. Publishers add `password`
-and `maxClients`. Direct publishers accept `protocol`, `onConnect`
+for index authentication and `maxClients`. Direct publishers accept `protocol`, `onConnect`
 and `onError`; direct consumers accept `protocol`, `onReceive`,
 `onRemoteEof`, `onDisconnect` and `onError`.
 
