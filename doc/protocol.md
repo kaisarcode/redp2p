@@ -1018,8 +1018,10 @@ its borrowed connection. UDP connections do not instantiate a stream.
 
 ### Local TCP lifecycle
 
-Local TCP endpoints belong to the application or CLI, not to a REDP2P
-consumer handle. Configure libnetl directional mode and bounded queues.
+The public REDP2P library owns local TCP/UDP endpoint bridging when used
+in bridge mode. Direct channel callbacks remain available for applications
+that handle bytes themselves. Configure libnetl directional mode and
+bounded queues.
 On EBUSY retain the unsent bytes and retry on drain; never resend bytes
 already accepted. Forward ordered receive data into the matching stream
 and propagate local remote-EOF to stream shutdown. Forward stream EOF to
@@ -1027,5 +1029,11 @@ kc_netl_peer_shutdown_write only after preceding bytes have been queued.
 Keep the reverse direction open until its independent EOF. Use peer queue
 accounting, deadlines, disconnect_ex and abort for bounded lifecycle and
 failure handling. Do not retain a peer beyond its final disconnect callback.
-The TCP integration fixture exercises this composition with real sockets;
-production CLI endpoint ownership and multiplexing are Stage 7 tasks.
+The TCP integration fixture exercises this composition with real sockets.
+Production endpoint ownership and multiplexing are Stage 6 library tasks.
+The publisher bridge opens a separate local service association per remote
+channel; the consumer bridge binds a local endpoint and opens independent
+remote channels per local TCP connection or UDP peer. The library owns
+association lifetime, backpressure, deadlines and cleanup. The CLI only
+configures and invokes public bridge operations. Define their exact public
+API and readiness contracts before implementation.

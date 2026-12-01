@@ -372,10 +372,19 @@ force unreliable datagrams through a reliable ordered byte stream.
 libnetl 1.2.1 supplies the TCP lifecycle directly: `directional` enables
 `kc_netl_peer_shutdown_write` and `kc_netl_remote_eof_fn`, `disconnect_ex`
 reports termination reasons, and `drain`, deadlines, abort and queue counters
-bound output. Configure these options and callbacks through the public API;
-no consumer-owned local TCP adapter is required. Preserve local EOF and
-half-close with those contracts, without native socket workarounds or changes
-to libnetl.
+bound output. REDP2P owns the local endpoint composition through libnetl's
+public API. Preserve local EOF and half-close with those contracts, without
+native socket workarounds or changes to libnetl.
+
+Expose local TCP and UDP service bridging through the public REDP2P API.
+The publisher bridge connects each admitted remote channel to the configured
+local service. The consumer bridge binds a local endpoint and establishes
+an independent remote channel for each local TCP connection or UDP peer.
+The library owns endpoint lifetimes, bounded queues, backpressure, peer
+association, deadlines, directional shutdown and failure cleanup. Preserve
+the existing callback-based channel API for applications that handle bytes
+directly or apply their own admission policy. Define explicit bridge ownership
+and readiness contracts before implementing the public bridge API.
 
 ## Source and build
 
@@ -409,9 +418,11 @@ a compact `id@host[:port]` address, implicit verified HTTPS, trust configuration
 and no client STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
 also accepting `HOST:PORT` and bracketed IPv6. Bare local ports bind or connect
 to loopback. Use concise long options for additional configuration.
-The publisher bridges to a local TCP or UDP service; the consumer exposes
-a local endpoint. Support independent concurrent local connections without
-collapsing them into a single remote stream or UDP session.
+The CLI passes the local service or listener configuration to the public
+REDP2P library. The library performs all endpoint bridging, independent
+connection management and protocol operations. The CLI is a thin wrapper
+limited to argument parsing, configuration, diagnostics and process lifetime;
+it does not implement its own network or channel runtime.
 
 Expose help, version, clear status and meaningful exit codes. The CLI syntax
 is `idx HOST:PORT [options]`, `pub ID@INDEX --tcp ENDPOINT [options]` and
@@ -447,10 +458,11 @@ acceptance conditions and implementation evidence.
 6. **Transport.** Compose TCP streams through librstrm, UDP datagrams,
     flow control and directional shutdown. Integrate the publisher and
     consumer building blocks into their public handles with independent
-    channel lifetimes and bounded resources.
-7. **CLI.** Implement pub and con over the public library, preserving the
-    compact syntax and existing idx command. Compose local TCP and UDP
-    endpoints and independent connections.
+    channel lifetimes and bounded resources. Define and implement public
+    local TCP/UDP bridges with independent connections and test them directly.
+7. **CLI.** Implement pub and con as thin wrappers over the public library,
+    preserving the compact syntax and existing idx command. No endpoint
+    composition or protocol logic belongs to the CLI.
 8. **Integration.** Exercise real independent idx, pub and con processes,
     concurrent consumers and application traffic; complete retry, failure,
     lifecycle, artifact and documentation acceptance.

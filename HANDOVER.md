@@ -26,7 +26,10 @@ Application-owned admission before sensitive data transmission is verified.
 Stage 5 is complete. Stage 6 reliable stream composition is implemented;
 the user validated the 59-case stream checkpoint. Directional libnetl
 composition is exercised through the real TCP integration case. Local
-validation of the updated suite is pending. Continue with UDP semantics.
+validation of the updated suite is pending. The user clarified that local
+endpoint bridging belongs to the library, with a thin CLI wrapper.
+Stage 6 now owns the public bridge contract, publisher and consumer endpoint
+composition and direct library tests. Continue with UDP semantics.
 
 ## Repository and scope
 
@@ -180,7 +183,7 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | Reliable stream and local TCP lifecycle composition complete; validation pending. |
+| 6. Transport and public runtimes | Stream and TCP composition test implemented; public runtimes and library-owned bridges pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
 
@@ -281,7 +284,9 @@ or deliver application payloads before authenticated connection checks.
 Stage 6 integrates the private building blocks into public publisher,
 consumer and client handles, composes librstrm for TCP, preserves UDP
 datagrams, implements backpressure, EOF, half-close, independent close and
-callback-safe lifetime. Stage 7 implements pub and con; stage 8 exercises
+callback-safe lifetime. Stage 6 also implements library-owned local TCP/UDP
+bridges and direct public API tests. Stage 7 implements thin pub and con
+wrappers without networking logic; stage 8 exercises
 independent processes and multiple simultaneous consumers.
 
 ## CLI contract

@@ -184,8 +184,8 @@ Treat the user's instruction to continue as confirmation of validation.
 ## 6. Transport and public runtimes
 
 - [x] Compose librstrm per TCP connection using its public callbacks and API.
-- [x] Handle backpressure, ordered byte delivery, EOF and directional shutdown
-    through libnetl's public options, callbacks and peer operations.
+- [x] Validate backpressure, ordered byte delivery, EOF and directional shutdown
+    composition through libnetl's public options, callbacks and peer operations.
 - [ ] Preserve UDP datagram boundaries and unreliable delivery semantics.
 - [ ] Implement bounded send/receive resources and transport error propagation.
 - [ ] Integrate the publication lifecycle with the running UDP transport and
@@ -199,6 +199,14 @@ Treat the user's instruction to continue as confirmation of validation.
     backpressure, half-close, timeouts, isolation and close races.
 - [ ] Test concurrent consumers, renewal, replacement rejection, reconnection
     and independence of client lifetimes.
+- [ ] Define the public local endpoint bridge API, ownership, readiness and
+    failure contracts while retaining callback-based direct channels.
+- [ ] Implement library-owned publisher TCP/UDP service bridging, including
+    independent local service connections, bounded queues and half-close.
+- [ ] Implement library-owned consumer TCP/UDP listener bridging, including
+    independent local peer associations, rendezvous and cleanup.
+- [ ] Test public endpoint bridges directly without the CLI, including
+    backpressure, directional EOF, datagram boundaries and concurrent peers.
 
 ## 7. CLI
 
@@ -210,8 +218,8 @@ Treat the user's instruction to continue as confirmation of validation.
     the shared client.
 - [ ] Verify pub/con argument handling preserves those client requirements
     and needs no manual STUN endpoint or credentials.
-- [ ] Implement local TCP/UDP endpoint composition and independent concurrent
-    connections using libnetl's directional TCP API.
+- [ ] Verify the CLI delegates endpoint bridging and channel lifetime to the
+    public REDP2P API without direct networking or protocol composition.
 - [x] Implement help, version, argument validation and meaningful exit status.
 - [x] Test a separate idx process and HTTP request against its bound port.
 
@@ -234,11 +242,22 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Library-owned endpoint bridge contract
+
+The user clarified that CLI functionality must be available through the
+library and the CLI must be a thin wrapper. Local TCP/UDP service and
+listener composition, endpoint ownership, per-peer associations, flow
+control and cleanup therefore belong to the public REDP2P library.
+Stage 6 now includes the public bridge contract, implementation and direct
+library tests. Stage 7 only configures and invokes those public operations.
+The existing direct callback-based channel API remains useful for embedding
+applications. The earlier TCP composition test is retained as evidence;
+no production bridge is claimed complete. No source or dependency change.
+
 ### Local TCP lifecycle composition
 
-The transport contract separates authenticated reliable streams from local
-TCP sockets, which belong to the CLI or embedding application. No
-consumer-owned TCP adapter is introduced. The existing TCP integration
+The authenticated reliable stream remains independent of local TCP sockets.
+The existing TCP integration
 case now composes a real directional libnetl listener and outbound peer
 with the two authenticated reliable streams, using only public APIs.
 A bounded queue rejects a second send without discarding the first; the
@@ -247,8 +266,9 @@ to stream shutdown, and the reverse stream response reaches the local
 TCP peer before its write shutdown. The test checks byte order, queue
 accounting, post-shutdown rejection, EOF, shutdown completion and final
 peer reasons. Callback peer lifetime is protected until disconnect.
-The 59-case suite awaits local validation. CLI ownership and multi-peer
-endpoint wiring remain the explicit Stage 7 implementation task.
+The 59-case suite awaits local validation. This is composition evidence,
+not a production endpoint bridge. The revised contract requires library-owned
+endpoint wiring and multi-peer lifecycle in Stage 6.
 
 ### Reliable stream composition
 
