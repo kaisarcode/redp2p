@@ -3,29 +3,28 @@
 Checkpoint: 2026-12-01. The approved private index STUN design reopens
 Contract, Protocol codec and affected stages 1-4. The public API declaration
 is revised and its implementation item checked. Local validation is recorded
-separately and remains pending. Earlier direct connectivity and secure-session
+separately in TASKS.md. Earlier direct connectivity and secure-session
 evidence remains historical. Contract and Protocol codec are complete.
 Index STUN issuance, UDP replay/rates, Binding evidence and revocation
 are implemented. Shared client sealed STUN exchanges are implemented.
 Bound-socket activation is integrated into publication and rendezvous.
 Positive index and runtime test fixtures are migrated to the private
-STUN path. Run KCS, all builds, native and Wine tests and record results.
-Stage 1 and its shared client subsection are complete. Publisher lease,
-pending work and deregistration implementation tasks are complete.
-Continue with publisher validation in TASKS.md.
+STUN path. The user confirmed the 56-case local validation checkpoint.
+Stages 1-3 are complete. Continue with authenticated mapping poll,
+keepalive, renewal and refresh in Stage 4 of TASKS.md.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [5add692d](https://gitlab.com/kaisarcode/redp2p/-/commit/5add692dc531d59ff04cc9219ebebd9bff1097cb).
+- Validated source checkpoint: [7aee36f4](https://gitlab.com/kaisarcode/redp2p/-/commit/7aee36f497a9d5b5ce594d12655138df28477d6a).
 - Current source: `slave`, publisher pending-work and deregistration.
-    User confirmed native and Wine validation at `5add692d` (55-case
-    suite). New 56-case suite awaits local validation. Continue with
-    publisher validation in TASKS.md, one task per increment. Check each completed
-    task immediately and record local validation separately. The user's
-    instruction to continue confirms the preceding increment.
+    User confirmed local native and Wine validation at `7aee36f4`
+    (56-case suite). Publisher and consumer validation tasks are closed.
+    Continue with Stage 4 in TASKS.md, one task per increment. Check each
+    completed task immediately and record local validation separately.
+    The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -162,10 +161,10 @@ preempted. No direct peer relationship is created yet.
 | Stage | Status |
 | --- | --- |
 | 1. Index | Complete; HTTPS-only control and production retry regressions validated. |
-| 2. Publisher | Private lifecycle complete. |
-| 3. Consumer | Private discovery and rendezvous complete. |
-| 4. Direct connectivity | Private connectivity components complete and validated. |
-| 5. Secure channels | Connection lifecycle validated; OS entropy fault test pending. |
+| 2. Publisher | Complete; private lifecycle validated. |
+| 3. Consumer | Complete; private rendezvous validated. |
+| 4. Direct connectivity | Private STUN maintenance reconciliation pending. |
+| 5. Secure channels | Private enrollment and entropy tests complete; revalidation pending. |
 | 6. Transport and public runtimes | Pending. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
@@ -331,9 +330,9 @@ Windows import library and iOS bundle are included where applicable.
 ## Validation and unresolved review
 
 TASKS.md retains historical validation evidence. The current test suite
-declares 49 named cases in Linux and Wine (48 on other native runners).
-The old positive rendezvous cases require migration to the private STUN
-sequence before full acceptance; no anonymous activation fallback is provided.
+declares 56 named cases in Linux and Wine (54 without entropy wrappers).
+The user confirmed local validation at `7aee36f4`; separate command output
+was not supplied. Positive rendezvous cases use private STUN activation.
 
 - `55869b0`: user-confirmed dependency synchronization, KCS, all 21 build
     targets, 24 native tests and 24 Wine tests.

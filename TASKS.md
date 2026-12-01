@@ -130,7 +130,7 @@ Treat the user's instruction to continue as confirmation of validation.
     refresh, suspending discovery when required.
 - [x] Reconcile bounded authenticated pending-work retrieval and deregistration
     with activation and STUN revocation.
-- [ ] Validate publisher lease renewal, updates, recovery and replacement
+- [x] Validate publisher lease renewal, updates, recovery and replacement
     rejection with the local native and Wine test suites.
 
 ## 3. Consumer
@@ -138,7 +138,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Implement private consumer discovery and transport selection by ID.
 - [x] Implement inactive consumer grants, implicit STUN authorization, mapping
     and activation within the original deadline before scoped signaling.
-- [ ] Validate consumer discovery, signaling isolation, cancellation and
+- [x] Validate consumer discovery, signaling isolation, cancellation and
     timeout cases in the local native and Wine suites.
 
 ## 4. Direct connectivity
@@ -234,6 +234,17 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Publisher and consumer validation
+
+The user confirmed local validation of the 56-case suite at `7aee36f4`.
+The existing publication cases cover lease renewal, candidate updates,
+recovery, replacement rejection, STUN rotation and deregistration.
+The consumer rendezvous and deadline cases cover discovery, mode selection,
+independent activated grants, scoped signaling, cancellation, surviving
+consumers and expired operations. Both role validation tasks are complete
+using this evidence. No duplicate tests or source changes are required.
+No separate command output was supplied.
+
 ### Publisher lease and STUN maintenance
 
 The publisher now services authenticated mapping and recollects the bound
@@ -263,8 +274,8 @@ reported and index expiry bounds residual state. The integration case
 covers five activated consumers plus one inactive reservation, four-item
 batch capacity, no redelivery after rotation, cancellation while suspended,
 local mapping retirement, consumer STUN and control revocation, and ID
-reuse after deregistration. Task complete; 56-case suite (54 without
-entropy wrappers) awaits native and Wine validation.
+reuse after deregistration. Task complete. The user confirmed native and Wine validation of the
+56-case suite (54 without entropy wrappers) at `7aee36f4`.
 
 ### Private STUN security validation increment
 
