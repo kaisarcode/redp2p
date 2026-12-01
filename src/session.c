@@ -116,6 +116,14 @@ int redp2p_sessions_open(redp2p_sessions **out, redp2p_direct *direct,
 }
 
 /**
+ * Return the session owner's borrowed UDP transport.
+ * @return Borrowed socket or NULL.
+ */
+redp2p_direct *redp2p_sessions_direct(redp2p_sessions *sessions) {
+    return sessions ? sessions->direct : NULL;
+}
+
+/**
  * Validate and prepare a snapshot without mutating an existing session.
  * @return Status.
  */

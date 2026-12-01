@@ -37,6 +37,12 @@ int redp2p_sessions_open(redp2p_sessions **out, redp2p_direct *direct,
     uint8_t role, size_t capacity);
 
 /**
+ * Return the transport borrowed by the session table.
+ * @return Borrowed socket or NULL.
+ */
+redp2p_direct *redp2p_sessions_direct(redp2p_sessions *sessions);
+
+/**
  * Add a pending session from an authorized signaling relationship only.
  * The remote snapshot must have passed scoped candidate validation.
  * An existing identifier is never replaced or assigned a new deadline.

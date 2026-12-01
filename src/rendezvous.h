@@ -11,6 +11,7 @@
 #define REDP2P_RENDEZVOUS_H
 
 #include "index-client.h"
+#include "transport.h"
 
 #define REDP2P_SIGNAL_MAX 2048u
 #define REDP2P_PENDING_MS 30000u
@@ -18,6 +19,8 @@
 typedef struct {
     redp2p_index_target target;
     redp2p_registration publisher;
+    redp2p_registration local;
+    redp2p_direct *direct;
     redp2p_index_grant grant;
     char connection[33];
     uint64_t expires_at;
@@ -35,12 +38,12 @@ int redp2p_discover(const redp2p_index_target *target, const char *id,
 
 /**
  * Discover and activate an independent pending consumer relationship.
- * Initialize pending to zero. Trust and CA bytes remain caller owned.
+ * Initialize pending to zero. Trust, direct and CA bytes remain borrowed.
  * @return Public status; no direct peer channel has been established.
  */
 int redp2p_rendezvous_open(redp2p_rendezvous *pending,
-    const redp2p_index_target *target, kc_pact_t *trust, const char *id,
-    int protocol);
+    const redp2p_index_target *target, kc_pact_t *trust,
+    redp2p_direct *direct, const char *id, int protocol);
 
 /**
  * Post one opaque signaling record using either participant's grant.

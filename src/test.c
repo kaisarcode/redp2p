@@ -947,6 +947,82 @@ static int payload_limit_case(void) {
         KC_REDP2P_ETOOBIG && !size;
 }
 
+/**
+ * Bind the private test index UDP service to an eligible local interface.
+ * TLS still uses the explicit loopback endpoint and test identity.
+ * @return Public status.
+ */
+static int fixture_index_open(kc_redp2p_index_t **idx,
+    const kc_redp2p_index_options_t *options) {
+    redp2p_direct *direct = NULL;
+    redp2p_registration snapshot = {"Fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint endpoint;
+    int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
+    if (!rc) rc = redp2p_candidates_collect(direct, &snapshot);
+    if (!rc && !snapshot.count) rc = KC_REDP2P_ENET;
+    if (!rc) rc = redp2p_candidate_endpoint(&snapshot.candidates[0], &endpoint);
+    redp2p_direct_close(direct);
+    if (rc) return rc;
+    kc_redp2p_index_options_t opt = *options;
+    opt.stun_bind_host = endpoint.host;
+    opt.stun_public_host = endpoint.host;
+    if (!opt.stun_pow_effort) opt.stun_pow_effort = 2;
+    return kc_redp2p_index_open(idx, &opt);
+}
+
+/**
+ * Open a real UDP socket for a standalone publication fixture.
+ * @return Public status.
+ */
+static int fixture_publication_open(redp2p_publication *pub,
+    const redp2p_index_target *target, kc_pact_t *trust,
+    redp2p_registration *reg, const char *password) {
+    redp2p_direct *direct = NULL;
+    int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
+    if (!rc) rc = redp2p_publication_open(pub, target, trust, direct, reg,
+        password);
+    if (!rc) *reg = pub->registration;
+    else if (!pub->direct) redp2p_direct_close(direct);
+    return rc;
+}
+
+/**
+ * Release a standalone publication fixture and its owned socket.
+ * @return Public status.
+ */
+static int fixture_publication_close(redp2p_publication *pub) {
+    redp2p_direct *direct = pub->direct;
+    int rc = redp2p_publication_close(pub);
+    if (!pub->direct) redp2p_direct_close(direct);
+    return rc;
+}
+
+/**
+ * Open a real UDP socket for a standalone rendezvous fixture.
+ * @return Public status.
+ */
+static int fixture_rendezvous_open(redp2p_rendezvous *pending,
+    const redp2p_index_target *target, kc_pact_t *trust, const char *id,
+    int protocol) {
+    redp2p_direct *direct = NULL;
+    int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
+    if (!rc) rc = redp2p_rendezvous_open(pending, target, trust, direct, id,
+        protocol);
+    if (rc && !pending->direct) redp2p_direct_close(direct);
+    return rc;
+}
+
+/**
+ * Release a standalone rendezvous fixture and its owned socket.
+ * @return Public status.
+ */
+static int fixture_rendezvous_close(redp2p_rendezvous *pending) {
+    redp2p_direct *direct = pending->direct;
+    int rc = redp2p_rendezvous_close(pending);
+    if (!pending->direct) redp2p_direct_close(direct);
+    return rc;
+}
+
 typedef struct {
     kc_pact_t *trust;
     char client_uid[KC_PACT_UID_SIZE + 1];
@@ -2165,23 +2241,24 @@ static int publication_case(void) {
     tls.host = "localhost";
     tls.ca = test_ca;
     tls.ca_size = sizeof(test_ca) - 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
-        redp2p_publication_open(&pub, &target, trust, &reg, NULL) ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
         !publication_visible(&target, &reg) ||
-        redp2p_publication_open(&duplicate, &target, trust, &reg, NULL)
+        fixture_publication_open(&duplicate, &target, trust, &reg, NULL)
             != KC_REDP2P_EEXIST) goto done;
     for (unsigned i = 0; i < 12; ++i) {
         pause_ms(400);
         if (redp2p_publication_service(&pub, &batch) || batch.count) goto done;
     }
     if (!publication_visible(&target, &reg)) goto done;
-    reg.port = 12346;
-    reg.candidates[0].port = reg.port;
-    if (redp2p_publication_update(&pub, &reg) ||
+    redp2p_registration invalid = reg;
+    ++invalid.port;
+    if (redp2p_publication_update(&pub, &invalid) != KC_REDP2P_EINVAL ||
+        redp2p_publication_update(&pub, &reg) ||
         redp2p_publication_service(&pub, &batch) ||
         !publication_visible(&target, &reg) ||
         redp2p_index_enroll(&target, trust, &reg, first, NULL, &a) ||
@@ -2202,7 +2279,7 @@ static int publication_case(void) {
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count ||
         !publication_visible(&target, &reg) ||
-        redp2p_publication_close(&pub)) goto done;
+        fixture_publication_close(&pub)) goto done;
     kc_redp2p_index_entry_t *entries = NULL;
     size_t count;
     if (kc_redp2p_index_list(idx, &entries, &count) || count) {
@@ -2213,8 +2290,8 @@ static int publication_case(void) {
     ok = 1;
 done:
     kc_pact_free(body);
-    if (redp2p_publication_close(&pub)) ok = 0;
-    if (redp2p_publication_close(&duplicate)) ok = 0;
+    if (fixture_publication_close(&pub)) ok = 0;
+    if (fixture_publication_close(&duplicate)) ok = 0;
     if (redp2p_index_grant_close(&a)) ok = 0;
     if (redp2p_index_grant_close(&b)) ok = 0;
     kc_pact_close(trust);
@@ -2243,35 +2320,35 @@ static int publication_recovery_case(void) {
     tls.host = "localhost";
     tls.ca = test_ca;
     tls.ca_size = sizeof(test_ca) - 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
-        redp2p_publication_open(&pub, &target, trust, &reg, NULL)) goto done;
+        fixture_publication_open(&pub, &target, trust, &reg, NULL)) goto done;
     strcpy(original, pub.grant.remote);
     kc_redp2p_index_close(idx);
     idx = NULL;
     opt.listen_port = port;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt)) goto done;
+    if (!use_store("index") || fixture_index_open(&idx, &opt)) goto done;
     pub.renew_at = 0;
     if (redp2p_publication_service(&pub, &batch) ||
         !pub.grant.remote || !strcmp(pub.grant.remote, original) ||
         !publication_visible(&target, &reg)) goto done;
     kc_redp2p_index_close(idx);
     idx = NULL;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
-        redp2p_publication_open(&other, &target, trust, &reg, NULL)) goto done;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        fixture_publication_open(&other, &target, trust, &reg, NULL)) goto done;
     pub.renew_at = 0;
     if (redp2p_publication_service(&pub, &batch) != KC_REDP2P_EEXIST ||
         redp2p_publication_service(&pub, &batch) != KC_REDP2P_EEXIST ||
-        redp2p_publication_close(&pub) != KC_REDP2P_EAUTH ||
+        fixture_publication_close(&pub) != KC_REDP2P_EAUTH ||
         !publication_visible(&target, &reg) ||
-        redp2p_publication_close(&other)) goto done;
+        fixture_publication_close(&other)) goto done;
     ok = 1;
 done:
-    redp2p_publication_close(&pub);
-    redp2p_publication_close(&other);
+    fixture_publication_close(&pub);
+    fixture_publication_close(&other);
     kc_pact_close(trust);
     kc_redp2p_index_close(idx);
     return ok;
@@ -2304,17 +2381,17 @@ static int consumer_rendezvous_case(void) {
     tls.host = "localhost";
     tls.ca = test_ca;
     tls.ca_size = sizeof(test_ca) - 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 15000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
-        redp2p_publication_open(&pub, &target, trust, &reg, NULL) ||
-        redp2p_rendezvous_open(&invalid, &target, trust, reg.id,
+        fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
+        fixture_rendezvous_open(&invalid, &target, trust, reg.id,
             KC_REDP2P_TCP) != KC_REDP2P_EINVAL ||
-        redp2p_rendezvous_open(&a, &target, trust, reg.id, 0) ||
-        redp2p_rendezvous_open(&b, &target, trust, reg.id, KC_REDP2P_UDP) ||
+        fixture_rendezvous_open(&a, &target, trust, reg.id, 0) ||
+        fixture_rendezvous_open(&b, &target, trust, reg.id, KC_REDP2P_UDP) ||
         a.publisher.mode != KC_REDP2P_UDP ||
         b.publisher.mode != KC_REDP2P_UDP ||
         a.publisher.port != reg.port || b.publisher.port != reg.port ||
@@ -2390,7 +2467,7 @@ static int consumer_rendezvous_case(void) {
     body = NULL;
     if (redp2p_rendezvous_post(&a, first, REDP2P_SIGNAL_MAX + 1)
             != KC_REDP2P_ETOOBIG ||
-        redp2p_rendezvous_close(&a) ||
+        fixture_rendezvous_close(&a) ||
         redp2p_rendezvous_take(&a, &body, &length) != KC_REDP2P_ECLOSED ||
         redp2p_signal_post(&target, &pub.grant, b.connection,
             second, sizeof(second)) ||
@@ -2398,16 +2475,16 @@ static int consumer_rendezvous_case(void) {
         length != sizeof(second) || memcmp(body, second, length)) goto done;
     kc_pact_free(body);
     body = NULL;
-    if (redp2p_rendezvous_close(&b) ||
+    if (fixture_rendezvous_close(&b) ||
         !publication_visible(&target, &reg) ||
-        redp2p_publication_close(&pub)) goto done;
+        fixture_publication_close(&pub)) goto done;
     ok = 1;
 done:
     kc_pact_free(body);
-    if (redp2p_rendezvous_close(&a)) ok = 0;
-    if (redp2p_rendezvous_close(&b)) ok = 0;
-    if (redp2p_rendezvous_close(&invalid)) ok = 0;
-    if (redp2p_publication_close(&pub)) ok = 0;
+    if (fixture_rendezvous_close(&a)) ok = 0;
+    if (fixture_rendezvous_close(&b)) ok = 0;
+    if (fixture_rendezvous_close(&invalid)) ok = 0;
+    if (fixture_publication_close(&pub)) ok = 0;
     kc_pact_close(trust);
     kc_redp2p_index_close(idx);
     return ok;
@@ -2863,7 +2940,7 @@ static int connection_check(int scenario) {
     tls.host = "localhost";
     tls.ca = test_ca;
     tls.ca_size = sizeof(test_ca) - 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 30000) ||
@@ -2875,12 +2952,15 @@ static int connection_check(int scenario) {
         redp2p_sessions_open(&ps, dp, REDP2P_SESSION_PUBLISHER, 2) ||
         redp2p_sessions_open(&cs, dc, REDP2P_SESSION_CONSUMER, 1) ||
         !use_store("publisher") || kc_pact_init(&publisher) ||
-        redp2p_publication_open(&pub, &target, publisher, &rp, NULL) ||
+        redp2p_publication_open(&pub, &target, publisher, dp, &rp, NULL) ||
         !use_store("consumer") || kc_pact_init(&consumer)) goto done;
+    rp = pub.registration;
     rc.mode = 0;
     if (redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc) ||
-        c.local.mode != KC_REDP2P_UDP || redp2p_connection_ready(&c) ||
-        redp2p_connection_update(&c, &rc) ||
+        c.local.mode != KC_REDP2P_UDP || redp2p_connection_ready(&c))
+        goto done;
+    rc = c.local;
+    if (redp2p_connection_update(&c, &rc) ||
         redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload)) != KC_REDP2P_ECLOSED) goto done;
     pub.poll_at = 0;
@@ -2982,9 +3062,9 @@ done:
     if (redp2p_connection_close(&c)) ok = 0;
     redp2p_sessions_close(ps);
     redp2p_sessions_close(cs);
+    if (redp2p_publication_close(&pub)) ok = 0;
     redp2p_direct_close(dp);
     redp2p_direct_close(dc);
-    if (redp2p_publication_close(&pub)) ok = 0;
     kc_pact_close(publisher);
     kc_pact_close(consumer);
     kc_redp2p_index_close(idx);
@@ -3126,15 +3206,15 @@ static int enrollment_case(int scenario) {
     tls.host = "localhost";
     tls.ca = test_ca;
     tls.ca_size = sizeof(test_ca) - 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
     if (redp2p_index_target_init(&target, address, &tls, 30000) ||
         !use_store("publisher") || kc_pact_init(&publisher) ||
-        redp2p_publication_open(&pub, &target, publisher, &reg, NULL) ||
+        fixture_publication_open(&pub, &target, publisher, &reg, NULL) ||
         !use_store("consumer") || kc_pact_init(&consumer) ||
-        redp2p_rendezvous_open(&a, &target, consumer, reg.id, 0) ||
-        redp2p_rendezvous_open(&b, &target, consumer, reg.id, 0))
+        fixture_rendezvous_open(&a, &target, consumer, reg.id, 0) ||
+        fixture_rendezvous_open(&b, &target, consumer, reg.id, 0))
         goto done;
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
@@ -3201,7 +3281,7 @@ static int enrollment_case(int scenario) {
     if (scenario == 5 && !secure_sessions_check(&pa, &pb, &ca, &cb))
         goto done;
     if (scenario == 3) {
-        if (redp2p_rendezvous_close(&a) || redp2p_rendezvous_close(&b) ||
+        if (fixture_rendezvous_close(&a) || fixture_rendezvous_close(&b) ||
             !records_check(&pa, &ca, &cb)) goto done;
     }
     if (!scenario) {
@@ -3216,9 +3296,9 @@ done:
     if (redp2p_enrollment_close(&pb)) ok = 0;
     if (redp2p_enrollment_close(&ca)) ok = 0;
     if (redp2p_enrollment_close(&cb)) ok = 0;
-    if (redp2p_rendezvous_close(&a)) ok = 0;
-    if (redp2p_rendezvous_close(&b)) ok = 0;
-    if (redp2p_publication_close(&pub)) ok = 0;
+    if (fixture_rendezvous_close(&a)) ok = 0;
+    if (fixture_rendezvous_close(&b)) ok = 0;
+    if (fixture_publication_close(&pub)) ok = 0;
     kc_pact_close(publisher);
     kc_pact_close(consumer);
     kc_redp2p_index_close(idx);

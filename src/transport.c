@@ -299,14 +299,26 @@ int redp2p_direct_send(redp2p_direct *direct,
  * Take one queued datagram and release its slot before dispatch.
  * @return Nonzero when a datagram was available.
  */
-static int take(redp2p_direct *direct, datagram *out) {
+static int take(redp2p_direct *direct, datagram *out, int mapping_only) {
     lock(direct);
-    int available = direct->count != 0;
+    size_t offset = 0;
+    for (; mapping_only && offset < direct->count; ++offset) {
+        datagram *entry = &direct->queue[(direct->head + offset) %
+            REDP2P_UDP_QUEUE];
+        if (kc_stun_is_message(entry->bytes, entry->size)) break;
+    }
+    int available = offset < direct->count;
     if (available) {
-        datagram *entry = &direct->queue[direct->head];
+        datagram *entry = &direct->queue[(direct->head + offset) %
+            REDP2P_UDP_QUEUE];
         out->source = entry->source;
         out->size = entry->size;
         if (out->size) memcpy(out->bytes, entry->bytes, out->size);
+        while (offset) {
+            size_t to = (direct->head + offset) % REDP2P_UDP_QUEUE;
+            size_t from = (direct->head + --offset) % REDP2P_UDP_QUEUE;
+            direct->queue[to] = direct->queue[from];
+        }
         direct->head = (direct->head + 1) % REDP2P_UDP_QUEUE;
         --direct->count;
     }
@@ -336,15 +348,16 @@ static int private_response(const void *data, size_t size) {
  * Dispatch STUN separately from untrusted peer traffic.
  * @return Transport status.
  */
-int redp2p_direct_service(redp2p_direct *direct,
-    redp2p_datagram_fn receive, void *context) {
+static int service(redp2p_direct *direct, redp2p_datagram_fn receive,
+    void *context, int mapping_only) {
     if (!direct) return KC_REDP2P_EINVAL;
     lock(direct);
     int failure = direct->failure;
     unlock(direct);
     if (failure) return failure;
     datagram packet;
-    for (size_t i = 0; i < REDP2P_UDP_QUEUE && take(direct, &packet); ++i) {
+    for (size_t i = 0; i < REDP2P_UDP_QUEUE &&
+        take(direct, &packet, mapping_only); ++i) {
         if (kc_stun_is_message(packet.bytes, packet.size)) {
             if (direct->stun && (!direct->authenticated ||
                 private_response(packet.bytes, packet.size))) {
@@ -360,6 +373,23 @@ int redp2p_direct_service(redp2p_direct *direct,
     if (direct->stun)
         direct->stun_status = kc_stun_client_poll(direct->stun, 0);
     return KC_REDP2P_OK;
+}
+
+/**
+ * Service both mapping and peer traffic on the owning runtime.
+ * @return Transport status.
+ */
+int redp2p_direct_service(redp2p_direct *direct,
+    redp2p_datagram_fn receive, void *context) {
+    return service(direct, receive, context, 0);
+}
+
+/**
+ * Service mapping without consuming queued direct peer traffic.
+ * @return Transport status.
+ */
+int redp2p_direct_service_mapping(redp2p_direct *direct) {
+    return service(direct, NULL, NULL, 1);
 }
 
 /**

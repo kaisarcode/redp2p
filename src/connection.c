@@ -155,10 +155,9 @@ int redp2p_connection_consumer_open(redp2p_connection *connection,
     if (rc) return rc;
     connection->sessions = sessions;
     rc = redp2p_rendezvous_open(&connection->pending, target, trust,
-        local->id, local->mode);
+        redp2p_sessions_direct(sessions), local->id, local->mode);
     if (rc) return fail(connection, rc);
-    connection->local = *local;
-    connection->local.mode = connection->pending.publisher.mode;
+    connection->local = connection->pending.local;
     connection->expires_at = connection->pending.expires_at;
     memcpy(connection->id, connection->pending.connection, 33);
     uint64_t now;

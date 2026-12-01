@@ -11,6 +11,7 @@
 #define REDP2P_PUBLICATION_H
 
 #include "index-client.h"
+#include "transport.h"
 
 #define REDP2P_POLL_MAX 4
 
@@ -23,25 +24,29 @@ typedef struct {
     const redp2p_index_target *target;
     const char *password;
     kc_pact_t *trust;
+    redp2p_direct *direct;
     redp2p_registration registration;
     redp2p_index_grant grant;
     uint64_t renew_at;
     uint64_t expires_at;
     uint64_t poll_at;
+    uint64_t stun_retry_at;
     unsigned failures;
+    int suspended;
     int dirty;
     int terminal;
 } redp2p_publication;
 
 /**
  * Register and activate a publication using already bound UDP candidates.
- * Target, password and trust remain borrowed until close. Serialize all
+ * Target, password, trust and direct remain borrowed until close. Serialize all
  * calls from the owning runtime. Initialize the publication to zero.
  * @return Public status; close also releases partially opened state.
  */
 int redp2p_publication_open(redp2p_publication *pub,
     const redp2p_index_target *target, kc_pact_t *trust,
-    const redp2p_registration *registration, const char *password);
+    redp2p_direct *direct, const redp2p_registration *registration,
+    const char *password);
 
 /**
  * Stage updated candidates for the next authenticated heartbeat.

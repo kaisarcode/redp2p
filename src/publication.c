@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "publication.h"
+#include "candidate.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -54,7 +55,8 @@ static int validate(const redp2p_registration *registration) {
 static int heartbeat(redp2p_publication *pub) {
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t size = 0;
-    int rc = pub->dirty ? redp2p_registration_encode(&pub->registration,
+    int rc = pub->dirty && !pub->suspended ?
+        redp2p_registration_encode(&pub->registration,
         wire, sizeof(wire), &size) : KC_REDP2P_OK;
     if (rc) return rc;
     uint64_t sent = now_ms();
@@ -75,20 +77,26 @@ static int heartbeat(redp2p_publication *pub) {
     if (interval > RENEW_MS) interval = RENEW_MS;
     pub->renew_at = sent + interval;
     pub->expires_at = sent + lease;
-    pub->dirty = 0;
+    if (!pub->suspended) pub->dirty = 0;
     pub->failures = 0;
     return KC_REDP2P_OK;
 }
 
 /**
- * Enroll a fresh relationship and activate it with the first heartbeat.
+ * Enroll and map a fresh relationship before the first heartbeat.
  * @return Public status.
  */
 static int activate(redp2p_publication *pub) {
-    int rc = redp2p_index_enroll(pub->target, pub->trust, &pub->registration,
-        "", pub->password, &pub->grant);
+    uint64_t deadline = now_ms() + pub->target->timeout;
+    int rc = redp2p_candidates_collect(pub->direct, &pub->registration);
+    if (!rc) rc = redp2p_index_enroll(pub->target, pub->trust,
+        &pub->registration, "", pub->password, &pub->grant);
+    unsigned duration;
+    if (!rc) rc = redp2p_candidates_activate(pub->target, &pub->grant,
+        pub->direct, &pub->registration, deadline, &duration);
     if (rc) return rc;
-    pub->dirty = 1;
+    pub->suspended = 0;
+    pub->dirty = 0;
     rc = heartbeat(pub);
     if (!rc) pub->poll_at = now_ms();
     return rc;
@@ -178,13 +186,15 @@ static int poll_pending(redp2p_publication *pub, redp2p_pending_batch *batch) {
  */
 int redp2p_publication_open(redp2p_publication *pub,
     const redp2p_index_target *target, kc_pact_t *trust,
-    const redp2p_registration *registration, const char *password) {
-    if (!pub || !target || !trust || pub->target || !registration)
+    redp2p_direct *direct, const redp2p_registration *registration,
+    const char *password) {
+    if (!pub || !target || !trust || !direct || pub->target || !registration)
         return KC_REDP2P_EINVAL;
     int rc = validate(registration);
     if (rc) return rc;
     pub->target = target;
     pub->trust = trust;
+    pub->direct = direct;
     pub->password = password;
     pub->registration = *registration;
     rc = activate(pub);
@@ -206,10 +216,48 @@ int redp2p_publication_update(redp2p_publication *pub,
     int rc = validate(registration);
     if (rc) return rc;
     if (strcmp(pub->registration.id, registration->id) ||
-        pub->registration.mode != registration->mode) return KC_REDP2P_EINVAL;
+        pub->registration.mode != registration->mode ||
+        pub->registration.port != registration->port) return KC_REDP2P_EINVAL;
+    redp2p_registration current = pub->registration;
+    rc = redp2p_candidates_collect(pub->direct, &current);
+    if (rc) return rc;
+    size_t matched = 0, reflexive = 0;
+    for (size_t i = 0; i < registration->count; ++i) {
+        const redp2p_candidate *a = &registration->candidates[i];
+        if (a->type != REDP2P_REFLEXIVE) continue;
+        ++reflexive;
+        for (size_t j = 0; j < current.count; ++j) {
+            const redp2p_candidate *b = &current.candidates[j];
+            if (b->type == REDP2P_REFLEXIVE && a->family == b->family &&
+                a->port == b->port && !memcmp(a->address, b->address, 16))
+                ++matched;
+        }
+    }
+    if (matched != 1 || reflexive != 1) return KC_REDP2P_EAUTH;
     pub->registration = *registration;
     pub->dirty = 1;
     return KC_REDP2P_OK;
+}
+
+/**
+ * Renew authorization and reactivate without rebinding or draining peer data.
+ * @return Status.
+ */
+static int renew_mapping(redp2p_publication *pub) {
+    uint64_t now = now_ms();
+    uint64_t deadline = now + pub->target->timeout;
+    if (deadline > pub->expires_at) deadline = pub->expires_at;
+    unsigned duration;
+    pub->suspended = 1;
+    int rc = redp2p_candidates_activate(pub->target, &pub->grant,
+        pub->direct, &pub->registration, deadline, &duration);
+    pub->stun_retry_at = now_ms() + RETRY_MS;
+    if (!rc) {
+        pub->suspended = 0;
+        pub->dirty = 0;
+        pub->poll_at = now_ms();
+    }
+    return rc;
 }
 
 /**
@@ -224,8 +272,17 @@ int redp2p_publication_service(redp2p_publication *pub,
     if (pub->terminal) return pub->terminal;
     uint64_t now = now_ms();
     if (!pub->grant.remote) return recover(pub, 0);
-    if (pub->dirty || now >= pub->renew_at) {
-        int rc = heartbeat(pub);
+    int rc = redp2p_direct_service_mapping(pub->direct);
+    if (rc) return rc;
+    redp2p_udp_endpoint mapped;
+    int mapping = redp2p_direct_maintain(pub->direct, now, &mapped);
+    if (mapping || now >= pub->grant.stun_expires_at) pub->suspended = 1;
+    if ((!pub->suspended && pub->dirty) || now >= pub->renew_at) {
+        rc = heartbeat(pub);
+        if (rc == KC_REDP2P_EAUTH && pub->dirty && !pub->suspended) {
+            pub->suspended = 1;
+            rc = heartbeat(pub);
+        }
         if (rc) {
             if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
             if (rc == KC_REDP2P_EVERIFY || rc == KC_REDP2P_EPROTO) {
@@ -240,9 +297,25 @@ int redp2p_publication_service(redp2p_publication *pub,
             return rc;
         }
     }
+    now = now_ms();
+    if ((pub->suspended || now >= pub->grant.stun_renew_at) &&
+        now >= pub->stun_retry_at) {
+        rc = renew_mapping(pub);
+        if (rc == KC_REDP2P_EAUTH) {
+            rc = heartbeat(pub);
+            if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
+        }
+        if (rc) return rc;
+    }
+    if (pub->suspended) return KC_REDP2P_OK;
     if (now_ms() >= pub->poll_at) {
-        int rc = poll_pending(pub, batch);
-        if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
+        rc = poll_pending(pub, batch);
+        if (rc == KC_REDP2P_EAUTH) {
+            pub->suspended = 1;
+            rc = heartbeat(pub);
+            if (rc == KC_REDP2P_EAUTH) return recover(pub, 1);
+            if (!rc) rc = renew_mapping(pub);
+        }
         return rc;
     }
     return KC_REDP2P_OK;
@@ -262,6 +335,7 @@ int redp2p_publication_close(redp2p_publication *pub) {
             REDP2P_OP_DEREGISTER, "", NULL, 0, &body, &length);
         kc_pact_free(body);
     }
+    redp2p_direct_revoke(pub->direct);
     int cleanup = redp2p_index_grant_close(&pub->grant);
     if (cleanup) return cleanup;
     memset(pub, 0, sizeof(*pub));

@@ -123,7 +123,7 @@ when a reported failure requires a correction.
 
 ## 2. Publisher
 
-- [ ] Implement inactive publisher registration and implicit STUN authorization,
+- [x] Implement inactive publisher registration and implicit STUN authorization,
     authenticated mapping and activation before discovery.
 - [ ] Reconcile lease maintenance, recovery, credential renewal and candidate
     refresh, suspending discovery when required.
@@ -135,7 +135,7 @@ when a reported failure requires a correction.
 ## 3. Consumer
 
 - [x] Implement private consumer discovery and transport selection by ID.
-- [ ] Implement inactive consumer grants, implicit STUN authorization, mapping
+- [x] Implement inactive consumer grants, implicit STUN authorization, mapping
     and activation within the original deadline before scoped signaling.
 - [ ] Validate consumer discovery, signaling isolation, cancellation and
     timeout cases in the local native and Wine suites.
@@ -232,6 +232,17 @@ when a reported failure requires a correction.
 - [ ] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Private STUN role activation checkpoint
+
+Publisher and consumer now borrow the owning runtime UDP transport, obtain
+private STUN authorization and activate the actual socket before discovery
+or signaling. Mapping-only servicing preserves queued peer traffic during
+activation and renewal. Publisher renewal and recovery now use the bound
+mapping, while the consumer cancels and retires STUN even on partial open.
+Standalone role fixtures own real UDP sockets; connection tests use their
+existing session sockets. Positive low-level test migration and full
+maintenance/rotation validation remain pending.
 
 ### Private STUN bound transport checkpoint
 

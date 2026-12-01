@@ -80,6 +80,12 @@ int redp2p_direct_service(redp2p_direct *direct,
     redp2p_datagram_fn receive, void *context);
 
 /**
+ * Drive only STUN while leaving queued peer traffic for the owning runtime.
+ * @return Transport status.
+ */
+int redp2p_direct_service_mapping(redp2p_direct *direct);
+
+/**
  * Copy the current server-reflexive endpoint.
  * @return OK, NOT_FOUND while disabled or pending, or a mapping error.
  */

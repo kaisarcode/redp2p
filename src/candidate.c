@@ -358,7 +358,7 @@ int redp2p_candidates_activate(const redp2p_index_target *target,
     do {
         rc = activation_budget(&bounded, deadline);
         if (rc) break;
-        rc = redp2p_direct_service(direct, NULL, NULL);
+        rc = redp2p_direct_service_mapping(direct);
         if (rc) break;
         rc = redp2p_direct_mapping(direct, &mapped);
         if (rc == KC_REDP2P_NOT_FOUND) activation_pause();

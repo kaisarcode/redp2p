@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "rendezvous.h"
+#include "candidate.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,12 +200,13 @@ int redp2p_signal_cancel(const redp2p_index_target *target,
  * @return Public status.
  */
 int redp2p_rendezvous_open(redp2p_rendezvous *pending,
-    const redp2p_index_target *target, kc_pact_t *trust, const char *id,
-    int protocol) {
-    if (!pending || !target || !trust || !target->timeout ||
+    const redp2p_index_target *target, kc_pact_t *trust,
+    redp2p_direct *direct, const char *id, int protocol) {
+    if (!pending || !target || !trust || !direct || !target->timeout ||
         pending->grant.remote || pending->active) return KC_REDP2P_EINVAL;
     memset(pending, 0, sizeof(*pending));
     pending->target = *target;
+    pending->direct = direct;
     pending->timeout = target->timeout;
     unsigned budget = pending->timeout < REDP2P_PENDING_MS ?
         pending->timeout : REDP2P_PENDING_MS;
@@ -218,12 +220,13 @@ int redp2p_rendezvous_open(redp2p_rendezvous *pending,
         &pending->publisher, pending->connection, NULL, &pending->grant);
     if (!rc) rc = remaining(pending);
     if (!rc) {
-        void *body = NULL;
-        size_t length = 0;
-        rc = redp2p_index_command(&pending->target, &pending->grant,
-            REDP2P_OP_PUNCH_REQ, pending->connection, NULL, 0, &body, &length);
-        kc_pact_free(body);
-        if (!rc && length) rc = KC_REDP2P_EPROTO;
+        unsigned duration;
+        pending->local = pending->publisher;
+        pending->local.count = 0;
+        memset(pending->local.candidates, 0,
+            sizeof(pending->local.candidates));
+        rc = redp2p_candidates_activate(&pending->target, &pending->grant,
+            direct, &pending->local, pending->expires_at, &duration);
         if (!rc) pending->active = 1;
     }
     if (!rc) rc = remaining(pending);
@@ -276,12 +279,13 @@ int redp2p_rendezvous_take(redp2p_rendezvous *pending,
 int redp2p_rendezvous_close(redp2p_rendezvous *pending) {
     if (!pending) return KC_REDP2P_EINVAL;
     int rc = KC_REDP2P_OK;
-    if (pending->active && pending->grant.remote) {
+    if (pending->grant.remote) {
         pending->target.timeout = pending->timeout;
         rc = redp2p_signal_cancel(&pending->target, &pending->grant,
             pending->connection);
     }
     pending->active = 0;
+    redp2p_direct_revoke(pending->direct);
     int cleanup = redp2p_index_grant_close(&pending->grant);
     if (cleanup) return cleanup;
     memset(pending, 0, sizeof(*pending));
