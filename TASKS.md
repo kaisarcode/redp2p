@@ -231,7 +231,7 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Verify bounded state, failure cleanup and callback lifetime under load.
 - [x] Implement native end-to-end tests over native HTTPS and externally
     terminated HTTPS, with private index STUN and isolated Pact state.
-- [ ] Validate the Stage 8 native and Wine test matrices and distribution
+- [x] Validate the Stage 8 native and Wine test matrices and distribution
     artifacts locally; record the actual results.
 - [x] Verify self-contained static archive, shared library and CLI dependencies.
 - [x] Run KCS and resolve introduced violations.
@@ -239,10 +239,22 @@ Treat the user's instruction to continue as confirmation of validation.
 - [x] Update README, protocol and build docs to describe implemented behavior.
 - [x] Review the trust model and confirm no unsupported guarantees are claimed
     for the implemented index.
-- [ ] Remove obsolete rewrite-status documentation only after acceptance.
+- [x] Remove obsolete rewrite-status documentation only after acceptance.
 - [x] Record unresolved limitations and complete the implementation review.
 
 ## Evidence
+
+### Final acceptance
+
+The user confirmed the complete local validation at `8a174c96`:
+KCS, all configured builds, 67 native tests, 67 Wine tests and
+distribution packaging passed. The confirmation is user-reported;
+individual command logs were not supplied for this checkpoint.
+All implementation tasks are closed. The subsequent documentation
+cleanup removes this checklist, the plan and the handover from the
+working tree; their completed records remain available in Git history.
+No release, version change or tag operation is included.
+
 
 ### Stage 8 integration and review
 
