@@ -2105,8 +2105,22 @@ static int cli_case(void) {
     char portarg[32];
     char *obsolete[] = {(char *)cli(), (char *)"idx", (char *)"--pow-backend",
         (char *)"sha256", NULL};
+    char *invalid_stun[] = {(char *)cli(), (char *)"idx", NULL, NULL, NULL};
+    const char *invalid_stun_options[][2] = {
+        {"--stun-bind", "127.0.0.1:65536"},
+        {"--stun-public", "[::1]9876"},
+        {"--stun-pow", "0"},
+        {"--stun-pow", "1"},
+        {"--stun-lease", "14999"},
+        {"--stun-lease", "600001"}
+    };
     char *server[] = {(char *)cli(), (char *)"idx", portarg,
-        (char *)"--max-pub", (char *)"64", NULL};
+        (char *)"--max-pub", (char *)"64",
+        (char *)"--pow", (char *)"0",
+        (char *)"--stun-bind", (char *)"127.0.0.1:0",
+        (char *)"--stun-public", (char *)"127.0.0.1:3478",
+        (char *)"--stun-pow", (char *)"2",
+        (char *)"--stun-lease", (char *)"30000", NULL};
     child_process child = CHILD_NONE;
     endpoint ep = {0};
     exchange x;
@@ -2122,6 +2136,12 @@ static int cli_case(void) {
         ++i) {
         bad_endpoint[2] = (char *)invalid_endpoints[i];
         if (!run_cli(bad_endpoint, 2)) goto done;
+    }
+    for (size_t i = 0; i < sizeof(invalid_stun_options) /
+        sizeof(invalid_stun_options[0]); ++i) {
+        invalid_stun[2] = (char *)invalid_stun_options[i][0];
+        invalid_stun[3] = (char *)invalid_stun_options[i][1];
+        if (!run_cli(invalid_stun, 2)) goto done;
     }
     snprintf(portarg, sizeof(portarg), "%s:%u", "127.0.0.1",
         (unsigned)ep.port);

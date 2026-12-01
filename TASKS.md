@@ -210,7 +210,7 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## 7. CLI
 
-- [ ] Extend idx with private STUN bind/advertised endpoint and positive PoW
+- [x] Extend idx with private STUN bind/advertised endpoint and positive PoW
     policy; preserve HTTP/HTTPS and native TLS identity rules.
 - [ ] Implement pub and con commands using the public library only, with
     `id@host[:port]`, implicit verified HTTPS and `--tcp` or `--udp` endpoints.
@@ -256,9 +256,17 @@ endpoint termination when bridging. The stream fixture now verifies both
 disconnect events after ordered EOF and packet loss. Public REDP2P
 contracts remain unchanged. The completion event is local; a final
 datagram may still be lost, and libnetl accepts UDP output asynchronously.
-Run make deps before the full local validation matrix. Stage 7 remains
-gated on Stage 6 passing.
+The user confirmed KCS, all builds and native and Wine tests passed at
+`be1b8c72`. Stage 6 is complete.
 
+### Stage 7 index CLI
+
+The standalone index accepts private STUN bind and advertised endpoints,
+positive HashWX effort and credential lifetime through its existing public
+options. Zero registration effort remains independent. HTTP/HTTPS and
+native certificate/key handling are unchanged. The existing process test
+covers valid settings and rejects invalid endpoint and policy arguments.
+Implementation is complete; local validation is pending.
 
 ### Stage 6 KCS correction
 

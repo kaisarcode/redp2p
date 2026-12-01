@@ -65,7 +65,7 @@ static int numeric(const char *s, size_t maximum, size_t *out) {
  * Parse a positional host and port, including bracketed IPv6.
  * @return Nonzero for a valid endpoint.
  */
-static int endpoint(char *value, kc_redp2p_index_options_t *options) {
+static int endpoint(char *value, const char **out_host, uint16_t *out_port) {
     char *host = value, *separator;
     size_t port;
     if (*host == '[') {
@@ -83,8 +83,8 @@ static int endpoint(char *value, kc_redp2p_index_options_t *options) {
         if ((unsigned char)*p <= 32 || *p == '/' || *p == '[' || *p == ']')
             return 0;
     *separator = 0;
-    options->listen_host = host;
-    options->listen_port = (uint16_t)port;
+    *out_host = host;
+    *out_port = (uint16_t)port;
     return 1;
 }
 
@@ -131,21 +131,26 @@ static void usage(void) {
 static void idx_help(void) {
     puts("Usage: redp2p idx [<host>:<port>] [options]");
     puts("\nOptions:");
-    puts("  --url <url>             Public index URL");
-    puts("  --cert <file>           TLS certificate file");
-    puts("  --key <file>            TLS private key file");
-    puts("  --proxy <ip>            Trusted proxy address (repeatable)");
-    puts("  --pass <pass>           Publication password");
-    puts("  --vip <id>:<pass>       Reserved publication credentials (repeatable)");
-    puts("  --reserved <n>          Number of reserved publication slots");
-    puts("  --max-pub <n>           Maximum active publications");
-    puts("  --max-pending <n>       Maximum pending connections");
-    puts("  --max-request <n>       Maximum request size in bytes");
-    puts("  --lease <ms>            Publication lease in milliseconds");
-    puts("  --pow <n>               HashWX effort (0 disables proof of work)");
-    puts("  -h, --help              Show this help");
+    puts("  --url <url>               Public index URL");
+    puts("  --cert <file>             TLS certificate file");
+    puts("  --key <file>              TLS private key file");
+    puts("  --proxy <ip>              Trusted proxy address (repeatable)");
+    puts("  --pass <pass>             Publication password");
+    puts("  --vip <id>:<pass>         Reserved publication credentials (repeatable)");
+    puts("  --reserved <n>            Number of reserved publication slots");
+    puts("  --max-pub <n>             Maximum active publications");
+    puts("  --max-pending <n>         Maximum pending connections");
+    puts("  --max-request <n>         Maximum request size in bytes");
+    puts("  --lease <ms>              Publication lease in milliseconds");
+    puts("  --pow <n>                 Registration HashWX effort (0 disables it)");
+    puts("  --stun-bind <endpoint>    Private UDP bind host and port");
+    puts("  --stun-public <endpoint>  Advertised UDP host and port");
+    puts("  --stun-pow <n>            STUN HashWX effort (minimum 2)");
+    puts("  --stun-lease <ms>         STUN credential lifetime in milliseconds");
+    puts("  -h, --help                Show this help");
     puts("\nOmit the endpoint for loopback with an ephemeral port.");
     puts("Use [::1]:9876 for IPv6.");
+    puts("STUN defaults to the signaling host and port, with positive PoW.");
 }
 
 /**
@@ -170,7 +175,8 @@ static int run_index(int argc, char **argv) {
     options.error = runtime_error;
     int first = 2;
     if (first < argc && argv[first][0] != '-') {
-        if (!endpoint(argv[first], &options)) goto done;
+        if (!endpoint(argv[first], &options.listen_host,
+            &options.listen_port)) goto done;
         ++first;
     }
     for (int i = first; i < argc; ++i) {
@@ -187,6 +193,13 @@ static int run_index(int argc, char **argv) {
         else if (!strcmp(name, "--pass")) options.password = value;
         else if (!strcmp(name, "--cert")) cert = value;
         else if (!strcmp(name, "--key")) key = value;
+        else if (!strcmp(name, "--stun-bind")) {
+            if (!endpoint(value, &options.stun_bind_host,
+                &options.stun_bind_port)) goto done;
+        } else if (!strcmp(name, "--stun-public")) {
+            if (!endpoint(value, &options.stun_public_host,
+                &options.stun_public_port)) goto done;
+        }
         else if (!strcmp(name, "--proxy"))
             proxies[options.trusted_proxy_count++] = value;
         else if (!strcmp(name, "--vip")) {
@@ -201,6 +214,10 @@ static int run_index(int argc, char **argv) {
         else if (!strcmp(name, "--max-request")) options.max_request_bytes = n;
         else if (!strcmp(name, "--lease")) options.lease_ms = (unsigned)n;
         else if (!strcmp(name, "--pow")) options.pow_effort = (unsigned)n;
+        else if (!strcmp(name, "--stun-pow") && n >= 2)
+            options.stun_pow_effort = (unsigned)n;
+        else if (!strcmp(name, "--stun-lease") && n >= 15000 && n <= 600000)
+            options.stun_credential_ms = (unsigned)n;
         else goto done;
     }
     if (!!cert != !!key) goto done;

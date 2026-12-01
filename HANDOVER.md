@@ -23,37 +23,24 @@ authenticated route revalidation is complete. Existing private channel
 exposure satisfies the application-independent trust contract. Stage 5
 security and isolation coverage is complete using the validated suite.
 Application-owned admission before sensitive data transmission is verified.
-Stage 5 is complete. Stage 6 reliable stream composition is implemented;
-the user validated the 59-case stream checkpoint. Directional libnetl
-composition is exercised through the real TCP integration case. Local
-validation of the updated suite is pending. The user clarified that local
-endpoint bridging belongs to the library, with a thin CLI wrapper.
-Stage 6 now owns the public bridge contract, publisher and consumer endpoint
-composition and direct library tests. UDP datagram semantics are complete;
-the 59-case suite was user-confirmed at `ba524a35`. A public runtime
-and bridge implementation is now present. Stage 6 implementation and
-coverage are complete with 63 named tests; local build and validation are
-pending. At `df68aaa0`, KCS and all 21 build targets passed; 62 of 63
-native tests passed. The public TCP directional EOF test failed and Wine
-was not reached. The user released librstrm v1.1.0 and authorized integration.
-The pin, private stream adapter, runtime and tests now use its final
-disconnect event instead of polling or a fixed drain interval.
-Owner-side queued datagrams precede completion; locally accepted UDP
-output is asynchronous and final datagram receipt is not guaranteed.
-Run make deps, KCS, all builds, native and Wine tests.
-Do not start Stage 7 until the REDP2P test matrix passes.
+Stage 5 is complete. Stage 6 public runtimes, independent channels and
+local TCP/UDP bridges are complete. The user confirmed KCS, all builds,
+native and Wine tests passed at `be1b8c72` after integrating librstrm
+v1.1.0. Stream completion uses the final disconnect callback, without
+a fixed drain timer. Final UDP delivery remains subject to the transport.
+Stage 7 starts with the index CLI exposing private STUN endpoint and
+authorization options through the existing public library. The process
+test covers these options. Local validation of this increment is pending.
+Next implement the public-library-only publisher and consumer CLI commands.
 
 ## Repository and scope
 
 - Repository: [redp2p](https://gitlab.com/kaisarcode/redp2p).
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
-- Validated source checkpoint: [ba524a35](https://gitlab.com/kaisarcode/redp2p/-/commit/ba524a3515adcbf5f0df1b97e50e3eae031d10fb).
-- Current source: `slave`, public runtime and bridge implementation.
-    User confirmed continuation after `ba524a35` (59-case suite).
-    Publisher and consumer validation tasks are closed.
-    Validate Stage 6 before proceeding to the thin CLI wrapper in Stage 7. Check each
-    completed task immediately and record local validation separately.
+- Validated source checkpoint: [be1b8c72](https://gitlab.com/kaisarcode/redp2p/-/commit/be1b8c7245ee5228057a631f154e61c435616767).
+- Current source: `slave`, Stage 7 index CLI.
+    Check each completed task immediately and record local validation separately.
     The user's instruction to continue confirms the preceding increment.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
@@ -195,8 +182,8 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | librstrm v1.1.0 integrated; local validation pending. |
-| 7. CLI | idx implemented; pub and con pending. |
+| 6. Transport and public runtimes | Complete; user validated at be1b8c72. |
+| 7. CLI | idx STUN options implemented; local validation and pub/con pending. |
 | 8. Integration | Pending. |
 
 ### Direct connectivity

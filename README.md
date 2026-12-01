@@ -11,8 +11,9 @@ The index is implemented in the public library and the standalone
 `redp2p idx` command. It supports HTTP public discovery, native HTTPS,
 externally terminated HTTPS through explicitly trusted proxies, admission
 policy, proof of work, Pact-authenticated control, rendezvous, leases and
-cleanup. Publisher and consumer runtimes and direct peer transports are not
-implemented yet. See [implementation progress](TASKS.md) for tested behavior.
+cleanup. The public publisher and consumer runtimes support direct peer
+channels and endpoint bridging. Their CLI commands are planned.
+See [implementation progress](TASKS.md) for tested behavior.
 
 ## Index command
 
@@ -29,8 +30,15 @@ Options are `--url URL`,
 `--cert FILE`, `--key FILE`, `--proxy IP` (repeatable), `--pass PASS`,
 `--vip ID:PASS` (repeatable), `--reserved N`, `--max-pub N`,
 `--max-pending N`, `--max-request N`, `--lease N`, `--pow N`
-(expected nonce attempts; zero disables proof of work). Enabled proof of work
-always uses HashWX. A certificate and key enable native
+(expected nonce attempts; zero disables registration proof of work only).
+Private STUN authorization always requires positive HashWX effort.
+Use `--stun-bind HOST:PORT` for the private UDP listener and
+`--stun-public HOST:PORT` for its advertised endpoint. Zero bind port uses
+the signaling TCP port; zero public port uses the bound UDP port.
+Omitting these options uses the signaling bind host and public URL host,
+respectively. `--stun-pow N` accepts effort of at least 2 (default 64);
+`--stun-lease MS` accepts 15000 to 600000 milliseconds.
+A certificate and key enable native
 HTTPS; without them the listener is HTTP. The command prints `port=N` when
 ready, waits for `SIGINT` or `SIGTERM`, and exits nonzero on an asynchronous
 listener or credential-store failure.

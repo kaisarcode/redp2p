@@ -414,7 +414,10 @@ avoid accidental private dependency ABI exposure where the platform permits.
 Provide idx, pub and con commands as consumers of the public library.
 The index command configures an HTTP or HTTPS listener, certificate and key
 only for native TLS,
-admission policy, seats, TTL and PoW. Publisher and consumer commands accept
+admission policy, seats, TTL and PoW. Use `--stun-bind HOST:PORT` and
+`--stun-public HOST:PORT` for independent UDP routing, `--stun-pow N`
+for positive HashWX effort and `--stun-lease MS` for credential lifetime.
+Publisher and consumer commands accept
 a compact `id@host[:port]` address, implicit verified HTTPS, trust configuration
 and no client STUN settings. Use `--tcp PORT` or `--udp PORT` for local endpoints,
 also accepting `HOST:PORT` and bracketed IPv6. Bare local ports bind or connect
