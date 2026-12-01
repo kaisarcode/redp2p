@@ -48,19 +48,19 @@
            transform="matrix(0.04882812,0,0,-0.04882812,184.0391,78)"
            d="m 116,0 h 353 v 465 h 247 c 342,0 553,203 553,510 0,305 -207,515 -543,515 H 116 Z m 353,744 v 460 h 182 c 166,0 252,-89 252,-229 0,-138 -86,-231 -251,-231 z"
            id="path4"
-           style="fill:#333333;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
+           style="fill:#000000;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
         <path
            fill="#191919"
            transform="matrix(0.04882812,0,0,-0.04882812,247.2246,78)"
            d="M 111,0 H 1209 V 285 H 601 v 10 l 185,172 c 322,281 404,424 404,594 0,267 -217,449 -553,449 -327,0 -546,-190 -546,-491 h 336 c 0,135 83,214 209,214 123,0 212,-75 212,-199 C 848,921 776,844 653,732 L 111,253 Z"
            id="path5"
-           style="fill:#333333;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
+           style="fill:#000000;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
         <path
            fill="#191919"
            transform="matrix(0.04882812,0,0,-0.04882812,308.9941,78)"
            d="m 116,0 h 353 v 465 h 247 c 342,0 553,203 553,510 0,305 -207,515 -543,515 H 116 Z m 353,744 v 460 h 182 c 166,0 252,-89 252,-229 0,-138 -86,-231 -251,-231 z"
            id="path6"
-           style="fill:#333333;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
+           style="fill:#000000;fill-opacity:1;stroke:#d71920;stroke-opacity:1" />
       </g>
       <g
          clip-path="url(#network)"
@@ -74,7 +74,7 @@
            fill="#191919"
            d="m 380,120 q 14,-6 37,-5 l 18,-8 11,12 -21,24 12,19 q -11,22 -18,43 l -22,-22 v -29 z"
            id="path3-7"
-           style="fill:#333333" />
+           style="fill:#000000" />
       </g>
     </g>
   </g>
