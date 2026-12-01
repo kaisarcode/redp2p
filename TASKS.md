@@ -242,6 +242,21 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Stage 6 dependency blocker: reliable-stream close
+
+The user rejected the provisional fixed final drain interval at `edb6f847`.
+Stop REDP2P implementation and validate the independent librstrm change
+on its slave branch: [c3f5e19e](https://gitlab.com/kaisarcode/librstrm.c/-/commit/c3f5e19ed0bdb0880169e4a8a6072574fe303b33).
+It exposes `kc_rstrm_close_ready()` for acknowledged local FIN, remote
+EOF, drained protocol queues and completed callback dispatch, without
+an elapsed-time success condition. The query is local; external transport
+queues and loss of the last acknowledgment still require explicit transport
+lifecycle handling. KCP dead-link failure is propagated. The dependency
+has not been locally validated or released. After validation and an
+authorized release, update the pin and replace the provisional timer with
+the public completion contract, including REDP2P-owned output queues.
+The public TCP test and Wine validation remain open. Do not start Stage 7.
+
 ### Stage 6 graceful stream drain correction
 
 Local validation at `df68aaa0` passed KCS and all 21 configured build

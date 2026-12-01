@@ -37,7 +37,13 @@ pending. At `df68aaa0`, KCS and all 21 build targets passed; 62 of 63
 native tests passed. The public TCP directional EOF test failed and Wine
 was not reached. Added a bounded final stream drain after both EOFs and
 local shutdown acknowledgment, with phase diagnostics in the test.
-Repeat local validation before Stage 7.
+The user rejected the provisional final drain timer. REDP2P is blocked
+on independent librstrm close semantics. Validate its slave checkpoint
+[c3f5e19e](https://gitlab.com/kaisarcode/librstrm.c/-/commit/c3f5e19ed0bdb0880169e4a8a6072574fe303b33),
+then release and update the pin only with authorization. Replace the
+provisional timer with the public completion state and account for local
+transport queues; a deadline is failure, not graceful completion.
+Do not start Stage 7 until the REDP2P test matrix passes.
 
 ## Repository and scope
 
@@ -191,7 +197,7 @@ preempted. No direct peer relationship is created yet.
 | 3. Consumer | Complete; private rendezvous validated. |
 | 4. Direct connectivity | Complete; local validation confirmed. |
 | 5. Secure channels | Complete; local validation confirmed. |
-| 6. Transport and public runtimes | Implementation and test coverage complete; local validation pending. |
+| 6. Transport and public runtimes | Blocked on librstrm graceful-close contract and local validation. |
 | 7. CLI | idx implemented; pub and con pending. |
 | 8. Integration | Pending. |
 
