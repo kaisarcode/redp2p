@@ -50,7 +50,7 @@
     },
     "libtls": {
       "repository": "https://gitlab.com/kaisarcode/libtls.c.git",
-      "ref": "v1.0.1",
+      "ref": "v1.0.2",
       "path": "lib/kaisarcode/libtls.c"
     }
   }
