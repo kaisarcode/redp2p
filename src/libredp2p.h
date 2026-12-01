@@ -101,6 +101,10 @@ typedef struct kc_redp2p_client kc_redp2p_client_t;
  * Publishers and consumers always connect to the index using verified HTTPS.
  * TLS options customize verification. Cleartext client transport is
  * unsupported.
+ *
+ * UDP mapping uses only the index's private STUN service. Publishers and
+ * consumers obtain scoped credentials through authenticated index control.
+ * No application-supplied STUN credentials or endpoints are needed.
  */
 
 /**
@@ -263,9 +267,15 @@ typedef struct {
  * ephemeral port; kc_redp2p_index_port returns the bound port. A NULL
  * public_url is derived from the listener as HTTP.
  * A NULL password disables the global admission password. Zero sizes, counts
- * and durations select library defaults; zero pow_effort disables challenges.
+ * and durations select library defaults; zero pow_effort disables only
+ * registration challenges. Zero stun_pow_effort selects a positive default.
+ * Proof of work uses HashWX without backend fallback.
  * Only listed trusted proxies may supply forwarded client addresses.
- * Enabled proof of work always uses HashWX without backend fallback.
+ * A NULL stun_bind_host uses the effective listen_host; zero stun_bind_port
+ * uses the effective TCP listener port. A NULL stun_public_host uses the
+ * public URL host; zero stun_public_port uses the bound UDP port.
+ * stun_credential_ms bounds each temporary STUN credential's lifetime;
+ * no credential outlives its grant. Zero selects the library default.
  */
 typedef struct {
     const char *listen_host;
@@ -280,6 +290,12 @@ typedef struct {
     size_t max_request_bytes;
     unsigned lease_ms;
     unsigned pow_effort;
+    const char *stun_bind_host;
+    uint16_t stun_bind_port;
+    const char *stun_public_host;
+    uint16_t stun_public_port;
+    unsigned stun_pow_effort;
+    unsigned stun_credential_ms;
     const char *const *trusted_proxies;
     size_t trusted_proxy_count;
     const kc_redp2p_tls_options_t *tls;
@@ -290,18 +306,17 @@ typedef struct {
 /**
  * Publisher registration and channel callbacks. Initialize all fields to zero.
  * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
- * A NULL bind_host uses the wildcard
- * address and zero bind_port selects an ephemeral port. A NULL stun disables
- * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
- * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations
- * select library defaults.
+ * A NULL bind_host uses the wildcard address and zero bind_port selects an
+ * ephemeral port. The index supplies private STUN authorization and mapping
+ * configuration implicitly. max_queued_bytes bounds each TCP output queue;
+ * a send larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and
+ * durations select library defaults.
  */
 typedef struct {
     const char *index;
     const char *id;
     int protocol;
     const char *password;
-    const char *stun;
     const char *bind_host;
     uint16_t bind_port;
     size_t max_clients;
@@ -322,18 +337,17 @@ typedef struct {
  * Protocol zero selects the advertised publisher mode; an explicit TCP or UDP
  * mode must match that publication.
  * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
- * A NULL bind_host uses the wildcard
- * address and zero bind_port selects an ephemeral port. A NULL stun disables
- * mapping discovery. max_queued_bytes bounds each TCP output queue; a send
- * larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and durations
- * select library defaults.
+ * A NULL bind_host uses the wildcard address and zero bind_port selects an
+ * ephemeral port. The index supplies private STUN authorization and mapping
+ * configuration implicitly. max_queued_bytes bounds each TCP output queue;
+ * a send larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and
+ * durations select library defaults.
  */
 typedef struct {
     const char *index;
     const char *id;
     int protocol;
     const char *password;
-    const char *stun;
     const char *bind_host;
     uint16_t bind_port;
     size_t max_queued_bytes;
@@ -357,11 +371,13 @@ typedef struct {
 /**
  * Start one index listener with its admission policy.
  *
- * The listener is ready when this returns. Callbacks may begin before the
- * return. TLS options with a certificate and private key enable native HTTPS.
+ * Both the signaling listener and private UDP STUN responder must be ready
+ * when this returns. Failure leaves no handle or listener active. Callbacks
+ * may begin before the return. TLS options with a certificate and private
+ * key enable native HTTPS.
  *
  * @param out Destination index handle.
- * @param options Listener, policy and TLS configuration.
+ * @param options Signaling, STUN, admission policy and TLS configuration.
  * @return KC_REDP2P_OK on success, otherwise a negative status.
  */
 KC_REDP2P_API int kc_redp2p_index_open(
@@ -370,7 +386,7 @@ KC_REDP2P_API int kc_redp2p_index_open(
 );
 
 /**
- * Return the effective port bound by one index listener.
+ * Return the effective TCP signaling port bound by one index.
  *
  * The value equals listen_port unless zero requested an ephemeral port. It is
  * fixed for the lifetime of the handle and uses host-order numeric form.
@@ -385,7 +401,7 @@ KC_REDP2P_API int kc_redp2p_index_port(
 );
 
 /**
- * List live public publication identifiers known by one index.
+ * List active public publication identifiers known by one index.
  *
  * The returned array is a snapshot and may be stale immediately. An empty
  * index returns NULL with count zero. Release the array with kc_redp2p_free.
@@ -412,11 +428,13 @@ KC_REDP2P_API void kc_redp2p_index_close(kc_redp2p_index_t *index);
 /**
  * Register one publisher and prepare it to accept independent clients.
  *
- * Registration, control credential enrollment and the first authenticated
- * heartbeat complete before this returns; the publisher is ready to accept
- * consumers. This call does not establish a consumer channel. Publisher
- * callbacks may begin before the return. The connect callback is the
- * application admission point for each client.
+ * Registration, control enrollment, private STUN authorization, successful
+ * mapping, activation and the first authenticated heartbeat must complete
+ * before this returns. A failure returns no handle. A successful publisher
+ * is ready to accept consumers. Loss of current mapping or authorization
+ * suspends new work without closing established channels. This call does not
+ * establish a consumer channel. Callbacks may begin before the return. The
+ * connect callback is the application admission point for each client.
  *
  * @param out Destination publisher handle.
  * @param options Identity, index, transport, TLS and callback configuration.
@@ -441,8 +459,11 @@ KC_REDP2P_API void kc_redp2p_publisher_close(
 /**
  * Resolve one publication and establish one authenticated channel.
  *
- * The channel is established when this returns. Consumer callbacks may begin
- * before the return. A failure returns a negative status and no handle.
+ * The channel is established when this returns. The original connection
+ * timeout includes rendezvous enrollment, private STUN authorization,
+ * mapping, activation and authenticated peer establishment. Consumer
+ * callbacks may begin before the return. A failure returns a negative
+ * status and no handle.
  *
  * @param out Destination consumer handle.
  * @param options Target, index, transport, TLS and callback configuration.

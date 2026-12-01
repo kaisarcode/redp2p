@@ -111,6 +111,11 @@ its public UDP endpoint, independently of HTTP/TLS termination. For direct
 deployments the public index host and numeric TCP/UDP port may coincide;
 the index can configure a different UDP bind and advertised endpoint.
 Clients never configure an external STUN server or manual credentials.
+The public index options and readiness contract are defined in
+`src/libredp2p.h`; zero UDP bind port selects the effective TCP port, not
+an independently assigned port. A NULL advertised host uses the public
+index URL host and zero advertised port uses the actual UDP port. The
+index must open both listeners or fail and release partial state.
 
 1. Register with zero candidates or request rendezvous. Reserve bounded
     inactive state and complete Pact enrollment through protected HTTPS.

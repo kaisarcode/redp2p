@@ -1,9 +1,10 @@
 # REDP2P implementation tasks
 
-Track the reconstruction defined in [PLAN.md](PLAN.md). Check an item only
-when its implementation and stated acceptance conditions are satisfied.
-Record commit references, actual validation results and blockers in the
-corresponding milestone. Unexecuted validation remains open.
+Track the reconstruction defined in [PLAN.md](PLAN.md). Check implementation items when their implementation is complete, without
+waiting for local validation. Check explicit validation items when executed.
+Record commit references, actual validation results, pending checks and
+blockers separately in the corresponding milestone. Reopen affected items
+when a reported failure requires a correction.
 
 ## Baseline
 
@@ -18,7 +19,7 @@ corresponding milestone. Unexecuted validation remains open.
 ## Contract
 
 - [x] Define index, publisher, consumer and publisher-client public handles.
-- [ ] Reconcile options and readiness with index-owned private STUN; remove
+- [x] Reconcile options and readiness with index-owned private STUN; remove
     client STUN configuration and preserve errors, ownership and concurrency.
 - [x] Define bound index port query, publisher registration success and
     backpressure versus oversized-send statuses.
@@ -168,7 +169,7 @@ corresponding milestone. Unexecuted validation remains open.
 - [x] Implement authenticated peer record framing and session/direction binding.
 - [x] Implement replay rejection and bounded peer record framing.
 - [x] Verify secure path challenge generation and source-bound expiry.
-- [ ] Exercise OS entropy failure without weakening production behavior.
+- [x] Exercise OS entropy failure without weakening production behavior.
 - [x] Protect payload and transport-control records.
 - [ ] Revalidate rendezvous activation with peer enrollment and authenticated direct
     candidate checks; reject unauthenticated route establishment.
@@ -230,6 +231,20 @@ corresponding milestone. Unexecuted validation remains open.
 
 ## Evidence
 
+### Private STUN public API checkpoint
+
+The public header now places UDP bind, advertised endpoint, positive PoW
+and credential lifetime options exclusively on the index. Zero-initialized
+options select the effective signaling host/port and positive STUN defaults.
+Publisher and consumer options no longer expose a STUN endpoint. The open
+contracts require both index listeners and role authorization/activation
+before success. Existing status, ownership and callback contracts remain.
+This is an API declaration change; the index and private role implementations
+still follow the preceding behavior until their ordered tasks are completed.
+The public API task and the implemented entropy regression at `29b9d271`
+are checked as implemented. KCS, native and Wine execution remain pending;
+no tests were executed in this checkpoint.
+
 ### Private STUN contract revision
 
 The accepted private STUN design supersedes the optional external STUN
@@ -240,7 +255,7 @@ borrowed client/server transport, decode, integrity verification, credentials
 and SHA256 mode. No dependency extension or production implementation is
 included in this revision. The OS entropy fault test at 29b9d271 remains
 pending native and Wine confirmation (45 tests expected); no validation is
-claimed here.
+claimed here. The implementation checkbox is now checked independently.
 
 The checkpoints below are historical evidence. Earlier dependency acquisition
 and socket workarounds are superseded by the manifest resolver and libnetl

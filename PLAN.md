@@ -96,7 +96,8 @@ the handle on return.
 Index options cover listener and public URL separation, admission password,
 VIP reservations, publication and pending limits, request bounds, lease, PoW
 effort, trusted proxies, private STUN bind and advertised UDP endpoint,
-positive STUN PoW effort, credential lifetime and limits, and optional index TLS. `kc_redp2p_index_port` exposes the
+positive STUN PoW effort, credential lifetime and optional index TLS.
+STUN traffic and replay bounds are enforced by the index. `kc_redp2p_index_port` exposes the
 effective listener port when zero requests an ephemeral port. Publisher and
 consumer options cover the index URL, publication ID, transport, admission
 password, local bind address, queue limits, connect timeout,
@@ -218,7 +219,15 @@ server over borrowed transport. Advertise a reachable UDP host and port
 through the authenticated index response; HTTP reverse proxies and tunnels
 are independent of the UDP listener. Direct deployments may use the public
 index host and the same numeric TCP/UDP port; deployments with different
-public UDP routing configure the advertised endpoint at the index. No external
+public UDP routing configure the advertised endpoint at the index.
+The public index options use `stun_bind_host` and `stun_bind_port` for the UDP
+listener, `stun_public_host` and `stun_public_port` for the advertised endpoint,
+`stun_pow_effort` and `stun_credential_ms` for authorization policy. A NULL bind
+host uses the effective signaling listen host; zero bind port uses its actual
+TCP port. A NULL public host uses the public URL host; zero public port uses
+the bound UDP port. Zero STUN effort or credential lifetime selects positive
+library defaults. The index open operation succeeds only when both listeners
+are ready. The existing index port query continues to return the TCP port. No external
 STUN server, manual client credential or client STUN endpoint is supported.
 
 A confirmed but inactive publisher or consumer Pact grant can request a

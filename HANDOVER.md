@@ -1,13 +1,11 @@
 # REDP2P handover
 
-Checkpoint: 2026-11-30. Stage 4 (direct connectivity) is complete.
-The private UDP transport, candidate exchange, pending-session dispatch,
-hole punching, mapping maintenance and provisional route invalidation
-have been implemented and validated by the user. The scoped Pact index
-confirmation migration and regression are validated. The user confirmed
-private enrollment and authenticated records at `84b70cf` and route
-verification at `c58cbae`. Secure session dispatch is implemented;
-local validation remains pending.
+Checkpoint: 2026-12-01. The approved private index STUN design reopens
+Contract, Protocol codec and affected stages 1-4. The public API declaration
+is revised and its implementation item checked. Local validation is recorded
+separately and remains pending. Earlier direct connectivity and secure-session
+evidence remains historical. Resume at the first open Contract task in
+TASKS.md, then proceed strictly in order.
 
 ## Repository and scope
 
@@ -15,8 +13,9 @@ local validation remains pending.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [61dc09b](https://gitlab.com/kaisarcode/redp2p/-/commit/61dc09bfc3ddd6c9e5dc647fc2f80b1bb5799c29).
-- Current source: slave, OS entropy failure regression;
-    validation pending.
+- Current source: `slave`, private STUN public API declaration; source
+    baseline `29b9d271`, design checkpoint `a3b81414`. Validation pending,
+    including the OS entropy failure regression.
 - Manifest version: 0.1.0. This is an unfinished reconstruction.
 - Read the workspace AGENTS.md and applicable engineering instructions first.
 - Authoritative project requirements: [PLAN.md](PLAN.md),
@@ -41,7 +40,9 @@ The historical CLI was part of kccli, not the backup repository.
     certificate verification mode. The index may listen over HTTP behind
     an explicitly trusted HTTPS terminator, or serve native TLS itself.
 - Registration proof of work, when enabled, uses HashWX exclusively.
-    Zero effort disables challenges. No SHA-256 fallback or backend option.
+    Zero registration effort disables registration challenges only.
+    Private STUN issuance and renewal always require positive HashWX effort.
+    No SHA-256 fallback or backend option.
 - Pact enrollment is implicit through authorized signaling. Peer encryption,
     session binding and replay protection belong to REDP2P. The application
     determines whether the authenticated interlocutor is trusted and may
@@ -49,8 +50,13 @@ The historical CLI was part of kccli, not the backup repository.
 - Preserve index admission passwords, VIP/reserved capacity, source and
     target rate limits, active-ID protection, leases, bounded state,
     authenticated control, independent signaling and deterministic cleanup.
-- STUN is optional. No TURN, relay, WebRTC, PHP, SQLite, JavaScript, WASM,
-    GUI, installer, updater or legacy wire/ABI compatibility.
+- The index owns authenticated private STUN. Reserve inactive grants,
+    confirm Pact, acquire scoped credentials through positive HashWX proof,
+    map the bound UDP socket and activate before discovery or signaling.
+    No external STUN or manual client STUN configuration. The public header
+    defines index-only options; the responder and activation are pending.
+    No TURN, relay, WebRTC, PHP, SQLite, JavaScript, WASM, GUI, installer,
+    updater or legacy wire/ABI compatibility.
 - Keep all KCLIBs independent. Compose public APIs rather than accessing
     private library structures or copying their implementations.
 - Follow KCS, C11, existing layout and cross-platform build conventions.
@@ -332,7 +338,7 @@ declares 45 named cases in Linux and Wine (44 on other native runners).
     32-case suite. No separate command output was supplied.
 - `19eeb8b`: after the KCS fix, the user confirmed the requested validation
     checkpoint for the 33-case suite. No separate successful command output
-    was supplied. Stage 4 private connectivity acceptance is complete.
+    was supplied. Stage 4 private connectivity was accepted before the private STUN revision.
 - Scoped Pact confirmation: validated against the former v2.0.0 commit.
     The replacement v1.1.0 release and master resolve to `cdf0500`.
     The new pin includes fresh-only join; consumer validation is pending.
@@ -343,7 +349,7 @@ Run after synchronizing each new source increment:
 
 ```sh
 git pull --ff-only origin slave
-kcs . && make all && make test && make test wine
+kcs . && make test && make test wine
 ```
 
 Use `make deps` when the manifest changes or explicit dependency status is
