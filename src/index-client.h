@@ -16,11 +16,8 @@
 typedef struct {
     char host[256];
     char authority[264];
-    char verify_host[256];
     uint16_t port;
     unsigned timeout;
-    const void *ca;
-    size_t ca_size;
 } redp2p_index_target;
 
 typedef struct {
@@ -49,11 +46,11 @@ typedef struct {
 } redp2p_stun_credential;
 
 /**
- * Parse a verified HTTPS authority, borrowing the optional CA bytes.
+ * Parse an HTTPS authority for automatic identity verification.
  * @return Public status.
  */
 int redp2p_index_target_init(redp2p_index_target *out, const char *address,
-    const kc_redp2p_tls_options_t *tls, unsigned timeout);
+    unsigned timeout);
 
 /**
  * Send one request over HTTPS and return its correlated response envelope.

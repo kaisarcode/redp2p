@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "libredp2p-js.h"
+#include "test-tls.h"
 #include "control.h"
 #include "index-client.h"
 #include "publication.h"
@@ -130,19 +131,6 @@ int __wrap_redp2p_stun_random(uint8_t *out, size_t size) {
 }
 #endif
 
-static const char test_ca[] =
-    "-----BEGIN CERTIFICATE-----\n"
-    "MIIBhDCCASugAwIBAgIUdAI09dCzLbvdoEMrJ3iVBLNlZpowCgYIKoZIzj0EAwIw\n"
-    "GDEWMBQGA1UEAwwNdGxzaW8gdGVzdCBDQTAeFw0yNjEwMTYyMDE2MzBaFw0zNjEw\n"
-    "MTMyMDE2MzBaMBgxFjAUBgNVBAMMDXRsc2lvIHRlc3QgQ0EwWTATBgcqhkjOPQIB\n"
-    "BggqhkjOPQMBBwNCAARTGdP+upd/n2xdVJ4xu1mzuOXXc7jkuhnjKoW1vYuQK9UW\n"
-    "WaK8VcTDl0XXjy4G31/vgkmMje37zq7pElRQjYYRo1MwUTAdBgNVHQ4EFgQUl/Pu\n"
-    "LHzP5SwKhyiLo/NKMoXhivwwHwYDVR0jBBgwFoAUl/PuLHzP5SwKhyiLo/NKMoXh\n"
-    "ivwwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBOjtAkbM2JevQx\n"
-    "wYGaJloVN1Up1MPrn2KSHs60Kt2TjgIgXIzD6xz5mT2H7r8Ey7Pg1wONq12bB2No\n"
-    "H9c5uRLOXME=\n"
-    "-----END CERTIFICATE-----\n";
-
 static const char test_cert[] =
     "-----BEGIN CERTIFICATE-----\n"
     "MIIBnDCCAUGgAwIBAgIUP4nY0m5PvQwX/EDP6fYUATc6TCwwCgYIKoZIzj0EAwIw\n"
@@ -163,7 +151,7 @@ static const char test_key[] =
     "U7guhObEwDkroD0S1c2h/FUz4u/vicZmfg==\n"
     "-----END EC PRIVATE KEY-----\n";
 
-static const kc_redp2p_tls_options_t identity = {NULL, NULL, 0,
+static const kc_redp2p_tls_options_t identity = {
     test_cert, sizeof(test_cert) - 1, test_key, sizeof(test_key) - 1};
 static char test_root[512];
 
@@ -230,6 +218,15 @@ static const char *cli(void) {
 #else
     return "bin/linux/x86_64/redp2p";
 #endif
+}
+
+/**
+ * Resolve the CLI fixture linked with the isolated test root.
+ * @return Borrowed executable path.
+ */
+static const char *fixture_cli(void) {
+    const char *path = getenv("REDP2P_TEST_CLI");
+    return path && *path ? path : cli();
 }
 
 /**
@@ -1250,17 +1247,13 @@ static void leave(participant *p) {
  * @return Public status.
  */
 static int participant_activate(endpoint ep, participant *p) {
-    kc_redp2p_tls_options_t tls = {0};
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
     char address[64];
     unsigned duration;
     if (!ep.tls_host || !p->index_uid || !p->direct) return KC_REDP2P_EINVAL;
-    tls.host = ep.tls_host;
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)ep.port);
-    int rc = redp2p_index_target_init(&target, address, &tls, 15000);
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)ep.port);
+    int rc = redp2p_index_target_init(&target, address, 15000);
     if (rc) return rc;
     grant.trust = p->trust;
     grant.remote = p->index_uid;
@@ -1610,7 +1603,6 @@ static int transport_failed(int status) {
 static int response_loss_case(void) {
     const char *trusted[] = {"127.0.0.1"};
     kc_redp2p_index_options_t opt = {0}, proxy = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     kc_pact_t *trust = NULL;
@@ -1637,16 +1629,13 @@ static int response_loss_case(void) {
     opt.trusted_proxies = trusted;
     opt.trusted_proxy_count = 1;
     proxy.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &fixture.backend.port) ||
         redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
             &fixture) ||
         !use_store("client") || kc_pact_init(&trust)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, LOSS_TIMEOUT_MS))
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, LOSS_TIMEOUT_MS))
         goto done;
     if (fixture_socket(&dp, &reg)) goto done;
     loss_arm(&fixture, REDP2P_OP_REGISTER, 0, 1, 3);
@@ -1809,7 +1798,6 @@ done:
 static int index_client_case(int proxied) {
     const char *trusted[] = {"127.0.0.1"};
     kc_redp2p_index_options_t opt = {0}, proxy = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     endpoint backend = {0};
@@ -1838,16 +1826,13 @@ static int index_client_case(int proxied) {
         opt.trusted_proxy_count = 1;
         proxy.tls = &identity;
     } else opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!reply || !use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &backend.port)) goto done;
     port = backend.port;
     if (proxied && redp2p_listener_open(&terminator, &port, &proxy,
         forward_request, &backend)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         fixture_socket(&dp, &reg) ||
         redp2p_index_enroll(&target, trust, &reg, "", "wrong", &pub)
@@ -1899,10 +1884,17 @@ static int index_client_case(int proxied) {
         NULL, 0, &body, &length) || length ||
         redp2p_index_request(&target, REDP2P_OP_LOOKUP, 0, 12, &id, 1, reply) ||
         reply->status != REDP2P_WIRE_NOT_FOUND) goto done;
-    tls.host = "wrong.example";
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
         redp2p_index_request(&target, REDP2P_OP_LIST, 0, 13, NULL, 0, reply)
             != KC_REDP2P_EVERIFY) goto done;
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000)) goto done;
+    redp2p_test_trust(0);
+    int untrusted = redp2p_index_request(&target, REDP2P_OP_LIST,
+        0, 14, NULL, 0, reply);
+    redp2p_test_trust(1);
+    if (untrusted != KC_REDP2P_EVERIFY) goto done;
     ok = 1;
 done:
     kc_pact_free(body);
@@ -1944,15 +1936,15 @@ static int client_target_case(void) {
         "user@example.com", "example.com?x", "example.com#x", "example.com:",
         "example.com:443/path", "[::1", "::1:443", "[]:443"};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
-        if (redp2p_index_target_init(&target, invalid[i], NULL, 0)
+        if (redp2p_index_target_init(&target, invalid[i], 0)
             != KC_REDP2P_EINVAL) return 0;
-    if (redp2p_index_target_init(&target, "example.com", NULL, 0) ||
-        target.port != 443 || strcmp(target.verify_host, "example.com") ||
+    if (redp2p_index_target_init(&target, "example.com", 0) ||
+        target.port != 443 || strcmp(target.host, "example.com") ||
         strcmp(target.authority, "example.com")) return 0;
-    if (redp2p_index_target_init(&target, "https://example.com:8443", NULL, 0) ||
+    if (redp2p_index_target_init(&target, "https://example.com:8443", 0) ||
         target.port != 8443 || strcmp(target.host, "example.com") ||
         strcmp(target.authority, "example.com:8443")) return 0;
-    return !redp2p_index_target_init(&target, "[::1]:443", NULL, 0) &&
+    return !redp2p_index_target_init(&target, "[::1]:443", 0) &&
         !strcmp(target.host, "::1") && target.port == 443;
 }
 
@@ -1983,7 +1975,6 @@ static int weak_challenge(void *ctx, const char *source, int verified,
 static int client_pow_case(void) {
     redp2p_listener *listener = NULL;
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
     kc_pact_t *trust = NULL;
@@ -1993,14 +1984,11 @@ static int client_pow_case(void) {
     char address[64];
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("client") || kc_pact_init(&trust) ||
         redp2p_listener_open(&listener, &port, &opt, weak_challenge, NULL))
         goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
         redp2p_index_enroll(&target, trust, &reg, "", "secret", &grant)
             != KC_REDP2P_EAUTH || grant.remote) goto done;
     ok = 1;
@@ -2187,7 +2175,9 @@ static int cli_bridge_case(void) {
         {"pub", "id@localhost", "--tcp", "8080", "--stun", "localhost"},
         {"con", "id@localhost", "--udp", "8080", "--stun-user", "user"},
         {"con", "id@localhost", "--tcp", "8080", "--insecure", NULL},
-        {"pub", "id@localhost", "--tcp", "8080", "--pow-backend", "sha256"}
+        {"pub", "id@localhost", "--tcp", "8080", "--pow-backend", "sha256"},
+        {"pub", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"},
+        {"con", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"}
     };
     uint16_t port = 0;
     char address[64];
@@ -2424,7 +2414,6 @@ static int publication_visible(const redp2p_index_target *target,
  */
 static int publication_case(void) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
@@ -2441,13 +2430,10 @@ static int publication_case(void) {
     int ok = 0;
     opt.tls = &identity;
     opt.lease_ms = 4000;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
         !publication_visible(&target, &reg) ||
@@ -2504,7 +2490,6 @@ done:
 static int publication_rotation_case(void) {
     const char *trusted[] = {"127.0.0.1"};
     kc_redp2p_index_options_t opt = {0}, proxy = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     kc_pact_t *trust = NULL;
@@ -2526,17 +2511,14 @@ static int publication_rotation_case(void) {
     opt.trusted_proxies = trusted;
     opt.trusted_proxy_count = 1;
     proxy.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &fixture.backend.port) ||
         redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
             &fixture) || !use_store("client") || kc_pact_init(&trust))
         goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    if (redp2p_index_target_init(&target, address, 5000) ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
         redp2p_direct_local(pub.direct, &local) ||
         !publication_visible(&target, &reg)) goto done;
@@ -2586,7 +2568,6 @@ done:
  */
 static int publication_recovery_case(void) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
@@ -2598,13 +2579,10 @@ static int publication_recovery_case(void) {
     char address[64], original[KC_PACT_UID_SIZE + 1];
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL)) goto done;
     strcpy(original, pub.grant.remote);
@@ -2641,7 +2619,6 @@ done:
  */
 static int consumer_rendezvous_case(void) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
@@ -2659,13 +2636,10 @@ static int consumer_rendezvous_case(void) {
     size_t length = 0;
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 15000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 15000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
@@ -3549,7 +3523,6 @@ done:
  */
 static int connection_check(int scenario, int mode) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *publisher = NULL, *consumer = NULL;
     redp2p_direct *dp = NULL, *dc = NULL;
@@ -3568,13 +3541,10 @@ static int connection_check(int scenario, int mode) {
     int ok = 0, ready = 0;
     char retired[KC_PACT_UID_SIZE + 1] = {0};
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 30000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 30000) ||
         redp2p_direct_open(&dp, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(dp, &rp) || !rp.count ||
         redp2p_candidate_endpoint(&rp.candidates[0], &host) ||
@@ -3866,7 +3836,6 @@ done:
  */
 static int enrollment_case(int scenario) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *publisher = NULL, *consumer = NULL;
     redp2p_index_target target;
@@ -3882,13 +3851,10 @@ static int enrollment_case(int scenario) {
     size_t length = 0;
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1", (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 30000) ||
+    snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 30000) ||
         !use_store("publisher") || kc_pact_init(&publisher) ||
         fixture_publication_open(&pub, &target, publisher, &reg, NULL) ||
         !use_store("consumer") || kc_pact_init(&consumer) ||
@@ -4258,7 +4224,6 @@ static int stun_test_mapping(const redp2p_stun_credential *credential,
 static int index_stun_security_case(void) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_index_grant a = {0}, b = {0};
@@ -4276,21 +4241,18 @@ static int index_stun_security_case(void) {
     int ok = 0;
     opt.tls = &identity;
     opt.stun_pow_effort = 1;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") ||
         kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_EINVAL || idx)
         goto done;
     opt.stun_pow_effort = 2;
     if (fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
     sa = stun_test_socket(&ra.port);
     sb = stun_test_socket(&rb.port);
     if (sa == BAD_SOCKET || sb == BAD_SOCKET ||
-        redp2p_index_target_init(&target, address, &tls, 5000) ||
+        redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         redp2p_index_enroll(&target, trust, &ra, "", NULL, &a) ||
         redp2p_index_enroll(&target, trust, &rb, "", NULL, &b) ||
@@ -4384,7 +4346,6 @@ static int stun_entropy_rejected(const redp2p_index_target *target,
 static int index_stun_entropy_case(void) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
@@ -4399,16 +4360,13 @@ static int index_stun_entropy_case(void) {
     char address[64];
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     fd = stun_test_socket(&reg.port);
     if (fd == BAD_SOCKET || !use_store("index") ||
         fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
         !stun_entropy_rejected(&target, &grant, 16, 1) ||
@@ -4458,7 +4416,6 @@ done:
 static int index_stun_capacity_case(void) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
@@ -4472,16 +4429,13 @@ static int index_stun_capacity_case(void) {
     unsigned duration, replies = 0;
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     fd = stun_test_socket(&reg.port);
     if (fd == BAD_SOCKET || !use_store("index") ||
         fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
         redp2p_index_stun_authorize(&target, &grant, &credential) ||
@@ -4636,7 +4590,6 @@ static int index_stun_rate_case(void) {
 static int index_stun_loss_case(void) {
     const char *trusted[] = {"127.0.0.1"};
     kc_redp2p_index_options_t opt = {0}, proxy = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     kc_pact_t *trust = NULL;
@@ -4662,9 +4615,6 @@ static int index_stun_loss_case(void) {
     opt.trusted_proxies = trusted;
     opt.trusted_proxy_count = 1;
     proxy.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     fd = stun_test_socket(&reg.port);
     if (fd == BAD_SOCKET || !use_store("index") ||
         fixture_index_open(&idx, &opt) ||
@@ -4672,9 +4622,9 @@ static int index_stun_loss_case(void) {
         redp2p_listener_open(&terminator, &port, &proxy, loss_forward,
             &fixture) || !use_store("client") || kc_pact_init(&trust))
         goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, LOSS_TIMEOUT_MS) ||
+    if (redp2p_index_target_init(&target, address, LOSS_TIMEOUT_MS) ||
         redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant))
         goto done;
     loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 1, 0);
@@ -4764,7 +4714,6 @@ static int pending_batch_check(const redp2p_pending_batch *batch,
  */
 static int publication_pending_case(void) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
@@ -4787,14 +4736,11 @@ static int publication_pending_case(void) {
     unsigned seen = 0, duration;
     int ok = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
         redp2p_sessions_open(&sessions, pub.direct,
@@ -5068,7 +5014,6 @@ done:
  */
 static int direct_private_stun_case(void) {
     kc_redp2p_index_options_t opt = {0};
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
@@ -5083,14 +5028,11 @@ static int direct_private_stun_case(void) {
     uint16_t port;
     int ok = 0, expired = 0;
     opt.tls = &identity;
-    tls.host = "localhost";
-    tls.ca = test_ca;
-    tls.ca_size = sizeof(test_ca) - 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+    snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
-    if (redp2p_index_target_init(&target, address, &tls, 5000) ||
+    if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
         fixture_publication_open(&pub, &target, trust, &reg, NULL) ||
         redp2p_direct_local(pub.direct, &local) ||
@@ -5690,18 +5632,14 @@ static int public_bytes(public_consumer_result *result, const char *data) {
  * Open an index fixture for public runtime and endpoint tests.
  * @return Status.
  */
-static int public_index(kc_redp2p_index_t **idx, char address[64],
-    kc_redp2p_tls_options_t *tls) {
+static int public_index(kc_redp2p_index_t **idx, char address[64]) {
     kc_redp2p_index_options_t options = {0};
     uint16_t port;
     options.tls = &identity;
-    tls->host = "localhost";
-    tls->ca = test_ca;
-    tls->ca_size = sizeof(test_ca) - 1;
     if (!use_store("index")) return KC_REDP2P_EAUTH;
     int rc = fixture_index_open(idx, &options);
     if (!rc) rc = kc_redp2p_index_port(*idx, &port);
-    if (!rc) snprintf(address, 64, "%s:%u", "127.0.0.1", (unsigned)port);
+    if (!rc) snprintf(address, 64, "%s:%u", "localhost", (unsigned)port);
     return rc;
 }
 
@@ -5713,7 +5651,6 @@ static int public_channels_check(int mode) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_publisher_t *pub = NULL, *replacement = NULL;
     kc_redp2p_consumer_t *one = NULL, *two = NULL, *three = NULL;
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     public_publisher_result publisher = {0};
@@ -5721,11 +5658,10 @@ static int public_channels_check(int mode) {
     char address[64];
     int ok = 0;
     const char *phase = "index open";
-    if (public_index(&idx, address, &tls)) goto done;
+    if (public_index(&idx, address)) goto done;
     p.index = c.index = address;
     p.id = c.id = "Public";
     p.protocol = c.protocol = mode;
-    p.tls = c.tls = &tls;
     p.max_clients = 2;
     p.max_queued_bytes = c.max_queued_bytes = 32;
     p.connect = public_connect;
@@ -5936,17 +5872,15 @@ static int public_load_case(void) {
     public_consumer_result b = {0};
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_consumer_t *one = NULL, *two = NULL, *rejected = NULL;
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     char address[64];
     const char *greeting = "abcdefghijklmnopqrstuvwxyzABCDEF";
     int ok = 0;
-    if (public_index(&idx, address, &tls)) goto done;
+    if (public_index(&idx, address)) goto done;
     p.index = c.index = address;
     p.id = c.id = "Load";
     p.protocol = c.protocol = KC_REDP2P_TCP;
-    p.tls = c.tls = &tls;
     p.max_clients = 2;
     p.max_queued_bytes = c.max_queued_bytes = 16;
     p.connect = load_connect;
@@ -6117,7 +6051,6 @@ static int public_bridge_check(int mode, int proxied) {
     endpoint backend = {0};
     kc_redp2p_bridge_t *pub = NULL, *con = NULL;
     kc_netl_t *service = NULL, *one = NULL, *two = NULL;
-    kc_redp2p_tls_options_t tls = {0};
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     kc_redp2p_bridge_options_t bridge = {0};
@@ -6137,16 +6070,13 @@ static int public_bridge_check(int mode, int proxied) {
         options.trusted_proxies = trusted;
         options.trusted_proxy_count = 1;
         proxy.tls = &identity;
-        tls.host = "localhost";
-        tls.ca = test_ca;
-        tls.ca_size = sizeof(test_ca) - 1;
         if (!use_store("index") || fixture_index_open(&idx, &options) ||
             kc_redp2p_index_port(idx, &backend.port) ||
             redp2p_listener_open(&terminator, &port, &proxy,
                 forward_request, &backend)) goto done;
-        snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        snprintf(address, sizeof(address), "%s:%u", "localhost",
             (unsigned)port);
-    } else if (public_index(&idx, address, &tls)) goto done;
+    } else if (public_index(&idx, address)) goto done;
     local.host = "127.0.0.1";
     local.protocol = mode == KC_REDP2P_TCP ? KC_NETL_TCP : KC_NETL_UDP;
     local.tcp_mode = KC_NETL_TCP_LISTEN;
@@ -6160,7 +6090,6 @@ static int public_bridge_check(int mode, int proxied) {
     p.index = c.index = address;
     p.id = c.id = "Bridge";
     p.protocol = c.protocol = mode;
-    p.tls = c.tls = &tls;
     p.error = c.error = bridge_echo_error;
     p.userdata = c.userdata = &echo;
     p.max_clients = 2;
@@ -6629,13 +6558,12 @@ static int process_case(int mode, int proxied) {
     endpoint backend = {0};
     exchange x;
     uint16_t port = 0, first = 0, second = 0, published = 0;
-    char ca[600] = {0}, cert[600] = {0}, key[600] = {0};
+    char cert[600] = {0}, key[600] = {0};
     char stun[300], address[64], service_port[16];
     const char *phase = "identity and private STUN";
     const char *flag = mode == KC_REDP2P_TCP ? "--tcp" : "--udp";
     int ok = 0;
-    if (!process_identity(ca, "cli-ca.pem", test_ca) ||
-        !process_identity(cert, "cli-cert.pem", test_cert) ||
+    if (!process_identity(cert, "cli-cert.pem", test_cert) ||
         !process_identity(key, "cli-key.pem", test_key) ||
         !process_stun(stun) || !use_store("cli-index")) goto done;
     char *native[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
@@ -6673,12 +6601,10 @@ static int process_case(int mode, int proxied) {
     snprintf(address, sizeof(address), "%s:%u", "Process@localhost",
         (unsigned)port);
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
-    char *publisher[] = {(char *)cli(), (char *)"pub", address,
-        (char *)flag, service_port, (char *)"--ca", ca,
-        (char *)"--exit-on-eof", NULL};
-    char *consumer[] = {(char *)cli(), (char *)"con", address,
-        (char *)flag, (char *)"0", (char *)"--ca", ca,
-        (char *)"--exit-on-eof", NULL};
+    char *publisher[] = {(char *)fixture_cli(), (char *)"pub", address,
+        (char *)flag, service_port, (char *)"--exit-on-eof", NULL};
+    char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
+        (char *)flag, (char *)"0", (char *)"--exit-on-eof", NULL};
     if (!use_store("cli-publisher") ||
         !process_ready(publisher, &pub, &published) || published != bound.port)
         goto done;
@@ -6714,7 +6640,6 @@ done:
     kc_netl_close(service);
     redp2p_listener_close(terminator);
     if (!process_finish(&idx, "idx")) ok = 0;
-    if (*ca) remove(ca);
     if (*cert) remove(cert);
     if (*key) remove(key);
     if (!ok) fprintf(stderr, "process integration failure: %s\n", phase);
@@ -6749,7 +6674,6 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
     kc_redp2p_publisher_options_t pub = {0};
     kc_redp2p_consumer_options_t con = {0};
     kc_redp2p_bridge_options_t bridge = {0};
-    kc_redp2p_tls_options_t tls = {0};
     redp2p_direct *direct = NULL;
     redp2p_registration snapshot = {"Fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_udp_endpoint mapping;
@@ -6772,15 +6696,11 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
     } else {
         if (!use_store(publishing ? "publisher" : "consumer"))
             return KC_REDP2P_EAUTH;
-        snprintf(address, sizeof(address), "%s:%u", "127.0.0.1",
+        snprintf(address, sizeof(address), "%s:%u", "localhost",
             index_port);
-        tls.host = "localhost";
-        tls.ca = test_ca;
-        tls.ca_size = sizeof(test_ca) - 1;
         pub.index = con.index = address;
         pub.id = con.id = id;
         pub.protocol = con.protocol = protocol;
-        pub.tls = con.tls = &tls;
         pub.max_queued_bytes = con.max_queued_bytes = limit;
         if (role == KC_REDP2P_JS_BRIDGE) {
             bridge.publisher = publishing ? &pub : NULL;

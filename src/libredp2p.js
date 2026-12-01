@@ -88,8 +88,7 @@ function mode(value, optional = false) {
 function tlsOptions(tls) {
     const out = {};
     for (const key of Object.keys(tls)) {
-        if (key === "host") out.host = tls.host;
-        else if (["ca", "certificate", "privateKey"].includes(key))
+        if (["certificate", "privateKey"].includes(key))
             out[key === "privateKey" ? "private_key" : key] =
                 Array.from(bytes(tls[key]));
         else throw new TypeError("Unknown TLS option: " + key);
@@ -119,7 +118,7 @@ function configuration(kind, input) {
     for (const key of Object.keys(input)) {
         if (Object.prototype.hasOwnProperty.call(map, key))
             config[map[key]] = input[key];
-        else if (key === "tls") config.tls = tlsOptions(input.tls);
+        else if (key === "tls" && index) config.tls = tlsOptions(input.tls);
         else if (key === "vips" && index)
             config.vips = input.vips.map(vip =>
                 ({id: vip.id, pass: vip.password}));

@@ -320,6 +320,8 @@ build-target: check-deps
 	@echo "OK redp2p $(TARGET)"
 
 NATIVE_STATIC := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.a
+TEST_TLS_FLAGS := -Wl,--wrap=kc_tls_open
+TEST_CLI := $(BUILD_DIR)/test/redp2p-cli
 ifeq ($(NATIVE_PLATFORM),linux)
 TEST_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP \
     -Wl,--wrap=fopen,--wrap=redp2p_stun_random
@@ -335,19 +337,26 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		src/rendezvous.h src/transport.h src/candidate.h src/session.h \
 		src/enrollment.h src/record.h src/route.h src/connection.h src/rate.h \
 		src/entropy.h src/stream.h src/libredp2p-js.h \
-		$(NATIVE_STATIC)
+		src/test-tls.c src/test-tls.h $(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(TEST_ENTROPY_FLAGS) -o "$@" src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
+		$(TEST_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$@" src/test.c src/test-tls.c \
+		$(NATIVE_STATIC) -pthread -ldl -lm
 
-test: $(BUILD_DIR)/test/redp2p-test
+$(TEST_CLI): src/redp2p.c src/libredp2p.h src/test-tls.c src/test-tls.h $(NATIVE_STATIC)
+	@mkdir -p "$(BUILD_DIR)/test"
+	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
+		-DKC_REDP2P_VERSION='"$(KC_VERSION)"' $(TEST_TLS_FLAGS) -o "$@" \
+		src/redp2p.c src/test-tls.c $(NATIVE_STATIC) -pthread -ldl -lm
+
+test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
 		$(MAKE) -s --no-print-directory test-wine JS_TEST=$(if $(filter js,$(MAKECMDGOALS)),1,0); \
 	elif [ -n "$(filter js,$(MAKECMDGOALS))" ]; then \
 		"$(JS_NODE)" src/testjs.mjs "$(CURDIR)/$(BUILD_DIR)/test/redp2p-test"; \
 	else \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
-			"$(BUILD_DIR)/test/redp2p-test"; \
+			REDP2P_TEST_CLI="$(CURDIR)/$(TEST_CLI)" "$(BUILD_DIR)/test/redp2p-test"; \
 	fi
 
 wine:
@@ -383,9 +392,15 @@ test-wine:
 	tmp="$$out.tmp"; \
 	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(WINE_ENTROPY_FLAGS) -o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
+		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$$tmp" src/test.c src/test-tls.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
+	fixture="$(BUILD_DIR)/test-wine/redp2p-cli.exe"; \
+	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
+		-DKC_REDP2P_VERSION='"$(KC_VERSION)"' $(TEST_TLS_FLAGS) -o "$$fixture" \
+		src/redp2p.c src/test-tls.c "$(CURDIR)/$(WINE_STATIC)" \
+		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
+	export REDP2P_TEST_CLI="$$(winepath -w "$(CURDIR)/$$fixture")"; \
 	export WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all; \
 	export REDP2P_CLI='$(WINE_CLI_PATH)'; \
 	if [ "$(JS_TEST)" = 1 ]; then \

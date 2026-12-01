@@ -100,8 +100,8 @@ typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
  * and private key enables a native HTTPS listener. Without it the listener is
  * HTTP, including when the public URL is HTTPS behind a trusted terminator.
  * Publishers and consumers always connect to the index using verified HTTPS.
- * TLS options customize verification. Cleartext client transport is
- * unsupported.
+ * HTTPS verification uses the index hostname and system trust store.
+ * Direct peer traffic is protected by Pact, independently of HTTPS.
  *
  * UDP mapping uses only the index's private STUN service. Publishers and
  * consumers obtain scoped credentials through authenticated index control.
@@ -239,15 +239,11 @@ typedef void (*kc_redp2p_consumer_disconnect_fn)(
 );
 
 /**
- * Optional TLS configuration for index, publisher and consumer roles.
- * Initialize all fields to zero before use. Certificate and private key apply
- * only to a native HTTPS index listener. Host and CA apply only to HTTPS
- * clients; a NULL CA uses the native trust store. Bytes are copied at open.
+ * Optional native HTTPS index identity. Initialize all fields to zero.
+ * Supply a certificate chain and matching private key; bytes are copied
+ * during open.
  */
 typedef struct {
-    const char *host;
-    const void *ca;
-    size_t ca_size;
     const void *certificate;
     size_t certificate_size;
     const void *private_key;
@@ -323,7 +319,6 @@ typedef struct {
     size_t max_clients;
     size_t max_queued_bytes;
     unsigned connect_timeout_ms;
-    const kc_redp2p_tls_options_t *tls;
     kc_redp2p_connect_fn connect;
     kc_redp2p_receive_fn receive;
     kc_redp2p_client_drain_fn drain;
@@ -353,7 +348,6 @@ typedef struct {
     uint16_t bind_port;
     size_t max_queued_bytes;
     unsigned connect_timeout_ms;
-    const kc_redp2p_tls_options_t *tls;
     kc_redp2p_consumer_receive_fn receive;
     kc_redp2p_consumer_drain_fn drain;
     kc_redp2p_consumer_eof_fn remote_eof;

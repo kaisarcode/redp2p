@@ -101,7 +101,6 @@ struct runtime {
     redp2p_sessions *sessions;
     kc_netl_t *listener;
     kc_redp2p_client_t *clients[REDP2P_SESSION_LIMIT];
-    void *ca;
     char *password;
     char bind_host[256];
     char host[256];
@@ -979,7 +978,6 @@ static void destroy(runtime *r) {
         for (size_t i = 0, n = strlen(r->password); i < n; ++i) p[i] = 0;
         free(r->password);
     }
-    free(r->ca);
 #ifdef _WIN32
     DeleteCriticalSection(&r->mutex);
 #else
@@ -1120,7 +1118,7 @@ static void stop_runtime(runtime *r) {
  * @return Status.
  */
 static int configure(runtime *r, const char *index, const char *id,
-    int mode, const kc_redp2p_tls_options_t *tls, const char *password,
+    int mode, const char *password,
     size_t limit, unsigned timeout) {
     if (!id || !*id || strlen(id) > KC_REDP2P_ID_MAX ||
         (mode && mode != KC_REDP2P_TCP && mode != KC_REDP2P_UDP) ||
@@ -1132,14 +1130,8 @@ static int configure(runtime *r, const char *index, const char *id,
     strcpy(r->registration.id, id);
     r->registration.mode = (uint8_t)mode;
     r->registration.port = 1;
-    int rc = redp2p_index_target_init(&r->target, index, tls, r->timeout);
+    int rc = redp2p_index_target_init(&r->target, index, r->timeout);
     if (rc) return rc;
-    if (r->target.ca_size) {
-        r->ca = malloc(r->target.ca_size);
-        if (!r->ca) return KC_REDP2P_ENOMEM;
-        memcpy(r->ca, r->target.ca, r->target.ca_size);
-        r->target.ca = r->ca;
-    }
     if (password) {
         size_t n = strlen(password) + 1;
         r->password = malloc(n);
@@ -1220,7 +1212,7 @@ static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
             r->capacity = 0;
             return KC_REDP2P_EINVAL;
         }
-        return configure(r, pub->index, pub->id, pub->protocol, pub->tls,
+        return configure(r, pub->index, pub->id, pub->protocol,
             pub->password, pub->max_queued_bytes, pub->connect_timeout_ms);
     }
     r->con = *con;
@@ -1231,7 +1223,7 @@ static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
         strcpy(r->bind_host, con->bind_host);
         r->con.bind_host = r->bind_host;
     }
-    return configure(r, con->index, con->id, con->protocol, con->tls,
+    return configure(r, con->index, con->id, con->protocol,
         NULL, con->max_queued_bytes, con->connect_timeout_ms);
 }
 

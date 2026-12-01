@@ -96,11 +96,11 @@ static int host_valid(const char *host, size_t n, int ipv6) {
 }
 
 /**
- * Normalize an HTTPS authority and optional verification configuration.
+ * Normalize an HTTPS authority for automatic identity verification.
  * @return Public status.
  */
 int redp2p_index_target_init(redp2p_index_target *out, const char *address,
-    const kc_redp2p_tls_options_t *tls, unsigned timeout) {
+    unsigned timeout) {
     if (!out) return KC_REDP2P_EINVAL;
     memset(out, 0, sizeof(*out));
     if (!address) return KC_REDP2P_EINVAL;
@@ -125,21 +125,7 @@ int redp2p_index_target_init(redp2p_index_target *out, const char *address,
     if (port && !port_number(port, &out->port)) return KC_REDP2P_EINVAL;
     memcpy(out->host, host, n);
     strcpy(out->authority, address);
-    strcpy(out->verify_host, out->host);
     out->timeout = timeout ? timeout : 15000;
-    if (tls) {
-        if (!!tls->ca != !!tls->ca_size || tls->certificate ||
-            tls->certificate_size || tls->private_key || tls->private_key_size)
-            return KC_REDP2P_EINVAL;
-        if (tls->host) {
-            n = strlen(tls->host);
-            if (!host_valid(tls->host, n, strchr(tls->host, ':') != NULL))
-                return KC_REDP2P_EINVAL;
-            strcpy(out->verify_host, tls->host);
-        }
-        out->ca = tls->ca;
-        out->ca_size = tls->ca_size;
-    }
     return KC_REDP2P_OK;
 }
 
@@ -234,9 +220,7 @@ static void connected(kc_netl_peer_t *peer, void *context) {
         return;
     }
     tls.role = KC_TLS_CLIENT;
-    tls.host = x->target->verify_host;
-    tls.ca = x->target->ca;
-    tls.ca_size = x->target->ca_size;
+    tls.host = x->target->host;
     int rc = kc_tls_open(&x->tls, &tls, plaintext, ciphertext, x);
     if (!rc && !atomic_load(&x->done))
         rc = kc_tls_send(x->tls, x->request, x->request_size);

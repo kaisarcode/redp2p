@@ -170,6 +170,11 @@ async function pressure() {
     }
 
     const redp2p = createRedp2p(invoke);
+    await assert.rejects(redp2p.publish({id: "Test", index: "example.com",
+        protocol: "tcp", tls: {ca: "fixture"}}), TypeError);
+    await assert.rejects(redp2p.consume({id: "Test", index: "example.com",
+        tcp: 9000, tls: {host: "example.com"}}), TypeError);
+    await assert.rejects(redp2p.index({tls: {ca: "fixture"}}), TypeError);
     const channel = await redp2p.consume({id: "Test", index: "example.com",
         protocol: "tcp", maxQueuedBytes: 4});
     const data = Uint8Array.of(0, 2, 255);
@@ -203,7 +208,7 @@ async function direct(redp2p, protocol) {
     try {
         const index = await redp2p.index();
         roles.push(index);
-        const authority = "127.0.0.1:" + index.port;
+        const authority = "localhost:" + index.port;
         const id = protocol === "tcp" ? "ScriptTcp" : "ScriptUdp";
         const publisher = await redp2p.publish({
             index: authority, id, protocol, maxQueuedBytes: 32,
@@ -318,7 +323,7 @@ async function bridges(redp2p) {
     try {
         const index = await redp2p.index();
         roles.push(index);
-        const authority = "127.0.0.1:" + index.port;
+        const authority = "localhost:" + index.port;
         const publisher = await redp2p.publish({
             index: authority, id: "BridgeJs", tcp: service.address().port
         });

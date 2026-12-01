@@ -420,7 +420,6 @@ static void bridge_help(int publishing) {
     puts("\nOptions:");
     puts("  --tcp <endpoint>  Local TCP endpoint");
     puts("  --udp <endpoint>  Local UDP endpoint");
-    puts("  --ca <file>       Trusted TLS CA certificate file");
     if (publishing)
         puts("  --pass <pass>     Publication password");
     puts("  --timeout <ms>    Connection timeout in milliseconds");
@@ -451,9 +450,8 @@ static int run_bridge(int argc, char **argv, int publishing) {
     kc_redp2p_bridge_options_t options = {0};
     kc_redp2p_publisher_options_t pub = {0};
     kc_redp2p_consumer_options_t con = {0};
-    kc_redp2p_tls_options_t tls = {0};
     const char *role = publishing ? "pub" : "con";
-    const char *id = NULL, *index = NULL, *ca = NULL, *pass = NULL;
+    const char *id = NULL, *index = NULL, *pass = NULL;
     unsigned timeout = 0;
     int mode = 0, result = 2, exit_on_eof = 0;
     if (argc == 3 && (!strcmp(argv[2], "--help") ||
@@ -474,8 +472,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
             if (mode || !local_endpoint(value, &options.host,
                 &options.port)) goto done;
             mode = !strcmp(name, "--tcp") ? KC_REDP2P_TCP : KC_REDP2P_UDP;
-        } else if (!strcmp(name, "--ca") && !ca && *value) ca = value;
-        else if (publishing && !strcmp(name, "--pass") && !pass && *value)
+        } else if (publishing && !strcmp(name, "--pass") && !pass && *value)
             pass = value;
         else if (!strcmp(name, "--timeout") && !timeout) {
             size_t n;
@@ -486,20 +483,12 @@ static int run_bridge(int argc, char **argv, int publishing) {
     if (!mode || (publishing && !options.port) ||
         (exit_on_eof && !input_pipe())) goto done;
     result = 1;
-    if (ca) {
-        tls.ca = identity_file(ca, &tls.ca_size);
-        if (!tls.ca) {
-            fprintf(stderr, "redp2p %s: cannot read TLS CA\n", role);
-            goto done;
-        }
-    }
     if (publishing) {
         pub.index = index;
         pub.id = id;
         pub.protocol = mode;
         pub.password = pass;
         pub.connect_timeout_ms = timeout;
-        pub.tls = ca ? &tls : NULL;
         pub.error = bridge_error;
         pub.userdata = (void *)role;
         options.publisher = &pub;
@@ -508,7 +497,6 @@ static int run_bridge(int argc, char **argv, int publishing) {
         con.id = id;
         con.protocol = mode;
         con.connect_timeout_ms = timeout;
-        con.tls = ca ? &tls : NULL;
         con.error = bridge_error;
         con.userdata = (void *)role;
         options.consumer = &con;
@@ -538,7 +526,6 @@ done:
             role, role);
     kc_redp2p_bridge_close(bridge);
     if (!result && atomic_load(&listener_error)) result = 1;
-    free((void *)tls.ca);
     return result;
 }
 
