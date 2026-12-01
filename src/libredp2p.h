@@ -29,6 +29,7 @@ typedef struct kc_redp2p_index kc_redp2p_index_t;
 typedef struct kc_redp2p_publisher kc_redp2p_publisher_t;
 typedef struct kc_redp2p_consumer kc_redp2p_consumer_t;
 typedef struct kc_redp2p_client kc_redp2p_client_t;
+typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
 
 #define KC_REDP2P_OK 0
 #define KC_REDP2P_NOT_FOUND 1
@@ -362,6 +363,25 @@ typedef struct {
 } kc_redp2p_consumer_options_t;
 
 /**
+ * Local service or listener bridge. Exactly one role must be supplied.
+ * Publisher mode connects each remote channel to host:port. Consumer mode
+ * binds host:port and creates a separate channel per local TCP/UDP peer.
+ * NULL host selects loopback; zero port is allowed only for a listener.
+ * Role callbacks other than error and userdata must be NULL. Configuration
+ * is copied. Zero max_peers and idle_timeout_ms select bounded defaults.
+ * UDP associations expire after idle_timeout_ms without traffic; TCP
+ * associations use directional EOF and independent channel lifetime.
+ */
+typedef struct {
+    const kc_redp2p_publisher_options_t *publisher;
+    const kc_redp2p_consumer_options_t *consumer;
+    const char *host;
+    uint16_t port;
+    size_t max_peers;
+    unsigned idle_timeout_ms;
+} kc_redp2p_bridge_options_t;
+
+/**
  * One live public publication identifier.
  */
 typedef struct {
@@ -562,6 +582,39 @@ KC_REDP2P_API int kc_redp2p_client_shutdown_write(
  * @return void.
  */
 KC_REDP2P_API void kc_redp2p_client_close(kc_redp2p_client_t *client);
+
+/**
+ * Open a library-owned local TCP/UDP bridge synchronously.
+ * Publisher readiness means the publication is active; the local service
+ * is contacted per remote channel. Consumer readiness means the target
+ * has been discovered and the local listener is bound; remote channels
+ * are opened independently on local peer activity.
+ * @param out Destination bridge handle.
+ * @param options Role and local endpoint configuration.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_bridge_open(
+    kc_redp2p_bridge_t **out,
+    const kc_redp2p_bridge_options_t *options
+);
+
+/**
+ * Return the actual consumer bridge listener port.
+ * @param bridge Consumer bridge.
+ * @param port Destination numeric port.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_bridge_port(
+    kc_redp2p_bridge_t *bridge,
+    uint16_t *port
+);
+
+/**
+ * Close all endpoint associations and the owned publication or listener.
+ * @param bridge Bridge handle, or NULL.
+ * @return void.
+ */
+KC_REDP2P_API void kc_redp2p_bridge_close(kc_redp2p_bridge_t *bridge);
 
 /**
  * Release memory returned by REDP2P. NULL is a safe no-op.

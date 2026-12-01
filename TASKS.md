@@ -242,6 +242,18 @@ Treat the user's instruction to continue as confirmation of validation.
 
 ## Evidence
 
+### Public runtime and bridge implementation checkpoint
+
+Added a public publisher and consumer runtime, bounded per-channel queues,
+independent connection and stream ownership, callback admission, directional
+shutdown, final disconnect and library-owned local TCP/UDP bridges. The
+publisher drives its shared publication and session table; each consumer
+association owns an independent direct socket and rendezvous. Local peer
+callbacks copy bytes and clear borrowed peer references; the owner advances
+protocol state and callbacks. Bridge readiness and close operations are
+available through the public API. Tests and final contract review follow;
+no local compilation or validation is claimed at this checkpoint.
+
 ### Unreliable datagram semantics
 
 The existing UDP path sends one protected payload per connection send
@@ -253,7 +265,8 @@ send rejection, intentionally missing and delayed protected records,
 reversed arrival order, duplicate rejection and exact payload boundaries
 on the actual established private-STUN sockets. No production transport
 changes or additional test fixture are required. The updated 59-case
-suite awaits local validation; public runtime integration follows.
+suite was user-confirmed at `ba524a35` by the request to continue;
+public runtime integration follows.
 
 ### Library-owned endpoint bridge contract
 

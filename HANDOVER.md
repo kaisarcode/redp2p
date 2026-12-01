@@ -30,8 +30,9 @@ validation of the updated suite is pending. The user clarified that local
 endpoint bridging belongs to the library, with a thin CLI wrapper.
 Stage 6 now owns the public bridge contract, publisher and consumer endpoint
 composition and direct library tests. UDP datagram semantics are complete;
-the updated 59-case suite awaits local validation. Continue with bounded
-send/receive resources and transport error propagation.
+the 59-case suite was user-confirmed at `ba524a35`. A public runtime
+and bridge implementation checkpoint is now present. Continue with
+contract review and direct public runtime/bridge integration tests.
 
 ## Repository and scope
 
@@ -39,7 +40,7 @@ send/receive resources and transport error propagation.
 - Local project: `/home/kaisar/work/kaisarcode/kcbin/redp2p`.
 - Development branch: `slave`. Do not change `master` during reconstruction.
 - Validated source checkpoint: [dca10db6](https://gitlab.com/kaisarcode/redp2p/-/commit/dca10db67a17afc33e1c3a4f7ad701e6eda00e71).
-- Current source: `slave`, UDP datagram semantics coverage.
+- Current source: `slave`, public runtime and bridge implementation.
     User confirmed continuation after `dca10db6` (59-case suite).
     Publisher and consumer validation tasks are closed.
     Continue with Stage 6 in TASKS.md, one task per increment. Check each

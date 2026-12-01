@@ -1049,3 +1049,17 @@ are discarded, and neither retransmission nor ordered stream composition
 is performed for UDP. The owning runtime preserves the record boundary
 when invoking the public receive callback or forwarding to a local UDP
 endpoint.
+
+## Public endpoint bridge API
+
+`kc_redp2p_bridge_open` selects a publisher or consumer role through its
+options. The publisher owns a local service interface for each remote
+channel. The consumer binds a listener and reserves independent channel
+slots for TCP peers or UDP source endpoints. Consumer bridge readiness is
+verified discovery plus a bound listener; each local peer establishes its
+own authenticated channel afterward. The direct channel API retains its
+synchronous establishment contract. Consumer bridge port zero requests an
+assigned listener port, and the actual port is returned by the bridge port
+query. Local endpoints default to loopback. Bridge mode uses the role error
+callback but no direct application receive or admission callbacks. The CLI
+uses only the public bridge operations and never manages individual sockets.

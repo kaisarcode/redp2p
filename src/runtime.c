@@ -1,0 +1,1372 @@
+/**
+ * runtime.c - Public peer and endpoint runtimes.
+ * Summary: Own publication, channels, queues and local service composition.
+ *
+ * Author: KaisarCode
+ * Website: https://kaisarcode.com
+ * License: https://www.gnu.org/licenses/lgpl-3.0.html
+ */
+
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "connection.h"
+#include "stream.h"
+#include "libnetl.h"
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#endif
+
+#define QUEUE_DEFAULT (1024u * 1024u)
+#define QUEUE_PACKETS 1024u
+#define IO_CHUNK 32768u
+#define SERVICE_BUDGET 16u
+#define CONNECT_DEFAULT 30000u
+#define IDLE_DEFAULT 60000u
+#define CLIENT_DEFAULT 8u
+
+typedef struct runtime runtime;
+
+typedef struct packet {
+    struct packet *next;
+    size_t size;
+    size_t offset;
+    uint8_t data[];
+} packet;
+
+typedef struct {
+    packet *head;
+    packet *tail;
+    size_t bytes;
+    size_t count;
+} queue;
+
+struct kc_redp2p_publisher {
+    runtime *owner;
+};
+
+struct kc_redp2p_consumer {
+    runtime *owner;
+};
+
+struct kc_redp2p_bridge {
+    runtime *owner;
+};
+
+struct kc_redp2p_client {
+    runtime *owner;
+    redp2p_connection connection;
+    redp2p_direct *direct;
+    redp2p_sessions *sessions;
+    redp2p_stream *stream;
+    kc_netl_t *local;
+    kc_netl_peer_t *peer;
+    char host[256];
+    uint16_t port;
+    queue outgoing;
+    queue incoming;
+    size_t rejected;
+    uint64_t activity;
+    int started;
+    int admitted;
+    int write_closed;
+    int shutdown_sent;
+    int remote_eof;
+    int local_shutdown;
+    int local_ended;
+    int reason;
+    int failure;
+};
+
+struct runtime {
+    kc_redp2p_publisher_t publisher;
+    kc_redp2p_consumer_t consumer;
+    kc_redp2p_bridge_t bridge;
+    kc_redp2p_publisher_options_t pub;
+    kc_redp2p_consumer_options_t con;
+    redp2p_index_target target;
+    redp2p_registration registration;
+    redp2p_publication publication;
+    kc_pact_t *trust;
+    redp2p_direct *direct;
+    redp2p_sessions *sessions;
+    kc_netl_t *listener;
+    kc_redp2p_client_t *clients[REDP2P_SESSION_LIMIT];
+    void *ca;
+    char *password;
+    char host[256];
+    uint16_t port;
+    size_t limit;
+    size_t capacity;
+    unsigned timeout;
+    unsigned idle;
+    int publishing;
+    int bridging;
+    int stop;
+    int self_release;
+    int launched;
+    int failure;
+    int index_error;
+#ifdef _WIN32
+    CRITICAL_SECTION mutex;
+    HANDLE worker;
+    DWORD worker_id;
+#else
+    pthread_mutex_t mutex;
+    pthread_t worker;
+#endif
+};
+
+/**
+ * Read the monotonic runtime clock.
+ * @return Milliseconds.
+ */
+static uint64_t now_ms(void) {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+/**
+ * Yield to network and reliable-stream workers.
+ * @return void.
+ */
+static void pause_owner(void) {
+#ifdef _WIN32
+    Sleep(5);
+#else
+    struct timespec delay = {0, 5000000};
+    nanosleep(&delay, NULL);
+#endif
+}
+
+/**
+ * Serialize public operations and local endpoint callback state.
+ * @return void.
+ */
+static void lock(runtime *r) {
+#ifdef _WIN32
+    EnterCriticalSection(&r->mutex);
+#else
+    pthread_mutex_lock(&r->mutex);
+#endif
+}
+
+/**
+ * Release the runtime state lock.
+ * @return void.
+ */
+static void unlock(runtime *r) {
+#ifdef _WIN32
+    LeaveCriticalSection(&r->mutex);
+#else
+    pthread_mutex_unlock(&r->mutex);
+#endif
+}
+
+/**
+ * Determine whether the caller is the runtime worker.
+ * @return Nonzero on the worker.
+ */
+static int on_owner(runtime *r) {
+#ifdef _WIN32
+    return r->launched && GetCurrentThreadId() == r->worker_id;
+#else
+    return r->launched && pthread_equal(pthread_self(), r->worker);
+#endif
+}
+
+/**
+ * Translate public network status codes.
+ * @return Status.
+ */
+static int net_status(int rc) {
+    switch (rc) {
+        case KC_NETL_OK: return KC_REDP2P_OK;
+        case KC_NETL_EBUSY: return KC_REDP2P_EBUSY;
+        case KC_NETL_ECLOSED: return KC_REDP2P_ECLOSED;
+        case KC_NETL_ENOMEM: return KC_REDP2P_ENOMEM;
+        case KC_NETL_ETIMEDOUT: return KC_REDP2P_ETIMEOUT;
+        case KC_NETL_EINVAL: return KC_REDP2P_EINVAL;
+        default: return KC_REDP2P_ENET;
+    }
+}
+
+/**
+ * Copy one bounded queued payload without changing accepted bytes on failure.
+ * @return Status.
+ */
+static int append(queue *q, size_t limit, const void *data, size_t size) {
+    if (size > limit) return KC_REDP2P_ETOOBIG;
+    if (size > limit - q->bytes || q->count >= QUEUE_PACKETS)
+        return KC_REDP2P_EBUSY;
+    packet *p = malloc(sizeof(*p) + size);
+    if (!p) return KC_REDP2P_ENOMEM;
+    p->next = NULL;
+    p->size = size;
+    p->offset = 0;
+    if (size) memcpy(p->data, data, size);
+    if (q->tail) q->tail->next = p;
+    else q->head = p;
+    q->tail = p;
+    q->bytes += size;
+    ++q->count;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Release the first completed payload.
+ * @return void.
+ */
+static void pop(queue *q) {
+    packet *p = q->head;
+    q->head = p->next;
+    if (!q->head) q->tail = NULL;
+    q->bytes -= p->size;
+    --q->count;
+    free(p);
+}
+
+/**
+ * Release queued data.
+ * @return void.
+ */
+static void clear(queue *q) {
+    while (q->head) pop(q);
+}
+
+/**
+ * Allocate one stable channel slot with the runtime lock held.
+ * @return New channel or NULL.
+ */
+static kc_redp2p_client_t *reserve(runtime *r) {
+    if (r->stop) return NULL;
+    for (size_t i = 0; i < r->capacity; ++i) {
+        if (r->clients[i]) continue;
+        kc_redp2p_client_t *c = calloc(1, sizeof(*c));
+        if (!c) return NULL;
+        c->owner = r;
+        c->activity = now_ms();
+        r->clients[i] = c;
+        return c;
+    }
+    return NULL;
+}
+
+/**
+ * Find a live local TCP peer or UDP association with the lock held.
+ * @return Channel or NULL.
+ */
+static kc_redp2p_client_t *local_find(runtime *r, kc_netl_peer_t *peer) {
+    int tcp = r->registration.mode == KC_REDP2P_TCP;
+    for (size_t i = 0; i < r->capacity; ++i) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (!c || c->reason || c->failure) continue;
+        if (tcp ? c->peer == peer : c->port == kc_netl_peer_port(peer) &&
+            !strcmp(c->host, kc_netl_peer_host(peer))) return c;
+    }
+    return NULL;
+}
+
+/**
+ * Retain the first channel failure with the lock held.
+ * @return void.
+ */
+static void channel_fail(kc_redp2p_client_t *c, int rc) {
+    if (!c->failure) c->failure = rc;
+}
+
+/**
+ * Copy local service or listener input into the matching outgoing queue.
+ * @return void.
+ */
+static void local_input(kc_redp2p_client_t *c, const void *data, size_t size) {
+    runtime *r = c->owner;
+    if (c->reason || c->failure || c->write_closed) return;
+    if (r->registration.mode == KC_REDP2P_UDP && size > REDP2P_RECORD_MAX)
+        return;
+    int rc = append(&c->outgoing, r->limit, data, size);
+    if (rc && (r->registration.mode == KC_REDP2P_TCP ||
+        rc == KC_REDP2P_ENOMEM)) channel_fail(c, rc);
+    c->activity = now_ms();
+}
+
+/**
+ * Publish a local service peer before it can receive bytes.
+ * @return void.
+ */
+static void service_connect(kc_netl_peer_t *peer, void *context) {
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    c->peer = peer;
+    unlock(c->owner);
+}
+
+/**
+ * Queue bytes from one publisher-side local service.
+ * @return void.
+ */
+static void service_receive(kc_netl_peer_t *peer, const void *data,
+    size_t size, void *context) {
+    (void)peer;
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    local_input(c, data, size);
+    unlock(c->owner);
+}
+
+/**
+ * Record local service EOF after its previously received bytes.
+ * @return void.
+ */
+static void service_eof(kc_netl_peer_t *peer, void *context) {
+    (void)peer;
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    c->write_closed = 1;
+    unlock(c->owner);
+}
+
+/**
+ * Remove the borrowed local service peer before libnetl releases it.
+ * @return void.
+ */
+static void service_disconnect(kc_netl_peer_t *peer, int reason,
+    void *context) {
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    if (c->peer == peer) c->peer = NULL;
+    c->local_ended = 1;
+    if (reason != KC_NETL_REASON_REMOTE_CLOSE || !c->write_closed ||
+        !c->local_shutdown) channel_fail(c, KC_REDP2P_ENET);
+    unlock(c->owner);
+}
+
+/**
+ * Record an asynchronous failure of one local service.
+ * @return void.
+ */
+static void service_error(int status, void *context) {
+    kc_redp2p_client_t *c = context;
+    lock(c->owner);
+    channel_fail(c, net_status(status));
+    unlock(c->owner);
+}
+
+/**
+ * Admit a local TCP peer without performing index operations on its worker.
+ * @return void.
+ */
+static void listener_connect(kc_netl_peer_t *peer, void *context) {
+    runtime *r = context;
+    lock(r);
+    kc_redp2p_client_t *c = reserve(r);
+    if (c) c->peer = peer;
+    else kc_netl_peer_abort(peer);
+    unlock(r);
+}
+
+/**
+ * Queue local input, creating bounded UDP associations on first use.
+ * @return void.
+ */
+static void listener_receive(kc_netl_peer_t *peer, const void *data,
+    size_t size, void *context) {
+    runtime *r = context;
+    lock(r);
+    kc_redp2p_client_t *c = local_find(r, peer);
+    if (!c && r->registration.mode == KC_REDP2P_UDP) {
+        const char *host = kc_netl_peer_host(peer);
+        if (host && strlen(host) < sizeof(r->host) &&
+            kc_netl_peer_port(peer)) {
+            c = reserve(r);
+            if (c) {
+                strcpy(c->host, host);
+                c->port = kc_netl_peer_port(peer);
+            }
+        }
+    }
+    if (c) local_input(c, data, size);
+    unlock(r);
+}
+
+/**
+ * Record a local listener peer's directional EOF.
+ * @return void.
+ */
+static void listener_eof(kc_netl_peer_t *peer, void *context) {
+    runtime *r = context;
+    lock(r);
+    kc_redp2p_client_t *c = local_find(r, peer);
+    if (c) c->write_closed = 1;
+    unlock(r);
+}
+
+/**
+ * Clear a listener peer reference before it is released.
+ * @return void.
+ */
+static void listener_disconnect(kc_netl_peer_t *peer, int reason,
+    void *context) {
+    runtime *r = context;
+    lock(r);
+    for (size_t i = 0; i < r->capacity; ++i) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (!c || c->peer != peer) continue;
+        c->peer = NULL;
+        c->local_ended = 1;
+        if (reason != KC_NETL_REASON_REMOTE_CLOSE || !c->write_closed ||
+            !c->local_shutdown) channel_fail(c, KC_REDP2P_ENET);
+        break;
+    }
+    unlock(r);
+}
+
+/**
+ * Latch a shared listener failure.
+ * @return void.
+ */
+static void listener_error(int status, void *context) {
+    runtime *r = context;
+    lock(r);
+    if (!r->failure) r->failure = net_status(status);
+    unlock(r);
+}
+
+/**
+ * Configure bounded local endpoints through libnetl's public API.
+ * @return Options.
+ */
+static kc_netl_options_t local_options(runtime *r) {
+    kc_netl_options_t o = {0};
+    o.host = r->host;
+    o.port = r->port;
+    o.protocol = r->registration.mode == KC_REDP2P_TCP ?
+        KC_NETL_TCP : KC_NETL_UDP;
+    o.directional = 1;
+    o.max_active_connections = r->capacity;
+    o.max_queued_bytes = r->limit + 1024;
+    o.max_total_queued_bytes = (r->limit + 1024) * r->capacity;
+    o.connect_timeout_ms = r->timeout;
+    return o;
+}
+
+/**
+ * Open one local service for an admitted publisher channel.
+ * @return Status.
+ */
+static int service_open(kc_redp2p_client_t *c) {
+    kc_netl_options_t o = local_options(c->owner);
+    o.tcp_mode = KC_NETL_TCP_CONNECT;
+    o.connect = service_connect;
+    o.remote_eof = service_eof;
+    o.disconnect_ex = service_disconnect;
+    o.max_total_queued_bytes = o.max_queued_bytes;
+    return net_status(kc_netl_open(&c->local, &o, service_receive, NULL,
+        service_error, c));
+}
+
+/**
+ * Bind a consumer bridge listener before reporting readiness.
+ * @return Status.
+ */
+static int listener_open(runtime *r) {
+    kc_netl_options_t o = local_options(r);
+    o.tcp_mode = KC_NETL_TCP_LISTEN;
+    o.udp_mode = KC_NETL_UDP_BIND;
+    o.connect = listener_connect;
+    o.remote_eof = listener_eof;
+    o.disconnect_ex = listener_disconnect;
+    int rc = net_status(kc_netl_open(&r->listener, &o, listener_receive,
+        NULL, listener_error, r));
+    kc_netl_endpoint_t endpoint = {0};
+    if (!rc) rc = net_status(kc_netl_local(r->listener, &endpoint));
+    if (!rc) r->port = endpoint.port;
+    return rc;
+}
+
+/**
+ * Start one consumer rendezvous with its own bound UDP socket.
+ * @return Status.
+ */
+static int consumer_start(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    int rc = redp2p_direct_open(&c->direct, r->con.bind_host,
+        r->con.bind_port, NULL, 0);
+    redp2p_registration local = r->registration;
+    if (!rc) rc = redp2p_candidates_collect(c->direct, &local);
+    if (!rc) rc = redp2p_sessions_open(&c->sessions, c->direct,
+        REDP2P_SESSION_CONSUMER, 1);
+    if (!rc) rc = redp2p_connection_consumer_open(&c->connection,
+        c->sessions, &r->target, r->trust, &local);
+    if (!rc) c->started = 1;
+    return rc;
+}
+
+/**
+ * Queue a public send or reject it without losing previously accepted bytes.
+ * @return Status.
+ */
+static int send_locked(kc_redp2p_client_t *c, const void *data, size_t size) {
+    runtime *r = c->owner;
+    if (r->stop || !c->admitted || c->reason || c->failure ||
+        c->write_closed) return KC_REDP2P_ECLOSED;
+    if (!data && size) return KC_REDP2P_EINVAL;
+    int tcp = c->connection.local.mode == KC_REDP2P_TCP;
+    if (!tcp && size > REDP2P_RECORD_MAX) return KC_REDP2P_ETOOBIG;
+    if (tcp && !size) return KC_REDP2P_OK;
+    int rc = append(&c->outgoing, r->limit, data, size);
+    if (rc == KC_REDP2P_EBUSY && tcp) c->rejected = size;
+    return rc;
+}
+
+/**
+ * Mark directional shutdown after previously accepted bytes.
+ * @return Status.
+ */
+static int shutdown_locked(kc_redp2p_client_t *c) {
+    if (!c->admitted || c->reason || c->failure || c->owner->stop)
+        return KC_REDP2P_ECLOSED;
+    if (c->connection.local.mode != KC_REDP2P_TCP) return KC_REDP2P_EINVAL;
+    c->write_closed = 1;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Notify an admitted channel without holding its queue lock.
+ * @return void.
+ */
+static void notify_data(kc_redp2p_client_t *c, const void *data, size_t size) {
+    runtime *r = c->owner;
+    if (r->publishing) {
+        if (r->pub.receive) r->pub.receive(c, data, size, r->pub.userdata);
+    } else if (r->con.receive)
+        r->con.receive(&r->consumer, data, size, r->con.userdata);
+}
+
+/**
+ * Deliver ordered EOF without closing the reverse write direction.
+ * @return void.
+ */
+static void notify_eof(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    if (r->publishing) {
+        if (r->pub.remote_eof) r->pub.remote_eof(c, r->pub.userdata);
+    } else if (r->con.remote_eof)
+        r->con.remote_eof(&r->consumer, r->con.userdata);
+}
+
+/**
+ * Notify restored queue capacity.
+ * @return void.
+ */
+static void notify_drain(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    if (r->publishing) {
+        if (r->pub.drain) r->pub.drain(c, r->pub.userdata);
+    } else if (r->con.drain)
+        r->con.drain(&r->consumer, r->con.userdata);
+}
+
+/**
+ * Admit a completed authenticated channel before delivering any payload.
+ * @return Status.
+ */
+static int admit(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    int rc = KC_REDP2P_OK;
+    if (c->connection.local.mode == KC_REDP2P_TCP)
+        rc = redp2p_stream_open(&c->stream, &c->connection);
+    if (!rc && r->bridging && r->publishing) rc = service_open(c);
+    if (rc) return rc;
+    lock(r);
+    c->admitted = 1;
+    unlock(r);
+    if (!r->bridging && r->publishing && r->pub.connect)
+        r->pub.connect(c, r->pub.userdata);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Deliver protected datagrams to the correct stream or application.
+ * @return void.
+ */
+static void payload(kc_redp2p_client_t *c, uint8_t kind,
+    const void *data, size_t size) {
+    runtime *r = c->owner;
+    lock(r);
+    int live = c->admitted && !c->reason && !c->failure && !r->stop;
+    if (live && kind == REDP2P_RECORD_CLOSE)
+        c->reason = KC_REDP2P_REASON_REMOTE_CLOSE;
+    unlock(r);
+    if (!live || kind != REDP2P_RECORD_PAYLOAD) return;
+    if (c->stream) {
+        int rc = redp2p_stream_input(c->stream, data, size);
+        if (rc) {
+            lock(r);
+            channel_fail(c, rc);
+            unlock(r);
+        }
+        return;
+    }
+    if (!r->bridging) notify_data(c, data, size);
+    else {
+        lock(r);
+        int rc = append(&c->incoming, r->limit, data, size);
+        if (rc == KC_REDP2P_ENOMEM) channel_fail(c, rc);
+        c->activity = now_ms();
+        unlock(r);
+    }
+}
+
+/**
+ * Dispatch one publisher record without creating or replacing a session.
+ * @return void.
+ */
+static void publisher_input(const char *id, uint8_t kind, const void *data,
+    size_t size, void *context) {
+    runtime *r = context;
+    for (size_t i = 0; i < r->capacity; ++i) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (c && !strcmp(c->connection.id, id)) {
+            payload(c, kind, data, size);
+            break;
+        }
+    }
+}
+
+/**
+ * Dispatch one consumer record to its exclusive channel.
+ * @return void.
+ */
+static void consumer_input(const char *id, uint8_t kind, const void *data,
+    size_t size, void *context) {
+    kc_redp2p_client_t *c = context;
+    if (!strcmp(c->connection.id, id)) payload(c, kind, data, size);
+}
+
+/**
+ * Deliver reliable stream events on the runtime owner.
+ * @return void.
+ */
+static void stream_event(unsigned event, const void *data, size_t size,
+    void *context) {
+    kc_redp2p_client_t *c = context;
+    runtime *r = c->owner;
+    lock(r);
+    int live = c->admitted && !c->reason && !c->failure && !r->stop;
+    if (live && event == REDP2P_STREAM_EOF) c->remote_eof = 1;
+    if (live && r->bridging && event == REDP2P_STREAM_DATA) {
+        int rc = append(&c->incoming, r->limit, data, size);
+        if (rc) channel_fail(c, rc);
+    }
+    unlock(r);
+    if (!live || r->bridging) return;
+    if (event == REDP2P_STREAM_DATA) notify_data(c, data, size);
+    else if (event == REDP2P_STREAM_EOF) notify_eof(c);
+}
+
+/**
+ * Transfer accepted output in bounded chunks on the runtime owner.
+ * @return Status.
+ */
+static int send_queue(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
+        lock(r);
+        packet *p = c->outgoing.head;
+        int live = !c->reason && !c->failure && !r->stop;
+        int shutdown = live && !p && c->write_closed &&
+            !c->shutdown_sent && c->stream;
+        unlock(r);
+        if (!live) return KC_REDP2P_OK;
+        if (shutdown) {
+            int rc = redp2p_stream_shutdown(c->stream);
+            if (!rc) c->shutdown_sent = 1;
+            return rc;
+        }
+        if (!p) break;
+        size_t n = p->size - p->offset;
+        if (c->stream && n > IO_CHUNK) n = IO_CHUNK;
+        int rc = c->stream ? redp2p_stream_send(c->stream,
+            p->data + p->offset, n) : redp2p_connection_send(&c->connection,
+            REDP2P_RECORD_PAYLOAD, p->data, p->size);
+        if (rc == KC_REDP2P_EBUSY && c->stream) break;
+        if (rc && rc != KC_REDP2P_EBUSY) return rc;
+        lock(r);
+        p->offset += n;
+        if (p->offset == p->size) pop(&c->outgoing);
+        int drain = c->rejected &&
+            c->rejected <= r->limit - c->outgoing.bytes &&
+            c->outgoing.count < QUEUE_PACKETS;
+        if (drain) c->rejected = 0;
+        unlock(r);
+        if (drain && !r->bridging) notify_drain(c);
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Forward remote data to a bounded local socket without losing TCP bytes.
+ * @return Status.
+ */
+static int local_output(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
+        lock(r);
+        if (c->reason || c->failure || r->stop) {
+            unlock(r);
+            return KC_REDP2P_OK;
+        }
+        packet *p = c->incoming.head;
+        int rc = KC_REDP2P_OK;
+        if (c->stream) {
+            if (!c->peer) {
+                unlock(r);
+                return KC_REDP2P_OK;
+            }
+            if (p) {
+                size_t n = p->size - p->offset;
+                if (n > IO_CHUNK) n = IO_CHUNK;
+                if (n > r->limit) n = r->limit;
+                rc = net_status(kc_netl_peer_send(c->peer,
+                    p->data + p->offset, n));
+                if (!rc) {
+                    p->offset += n;
+                    if (p->offset == p->size) pop(&c->incoming);
+                }
+            } else if (c->remote_eof && !c->local_shutdown) {
+                rc = net_status(kc_netl_peer_shutdown_write(c->peer));
+                if (!rc) c->local_shutdown = 1;
+            }
+        } else if (p) {
+            kc_netl_endpoint_t target = {c->host, c->port};
+            rc = net_status(kc_netl_send(r->publishing ? c->local :
+                r->listener, p->data, p->size,
+                r->publishing ? NULL : &target));
+            if (!rc || rc == KC_REDP2P_EBUSY) pop(&c->incoming);
+        }
+        unlock(r);
+        if (rc == KC_REDP2P_EBUSY) return KC_REDP2P_OK;
+        if (rc) return rc;
+        if (!p) break;
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Advance one connection without exposing unadmitted payloads.
+ * @return Status.
+ */
+static int channel_service(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    if (!c->started) {
+        int rc = consumer_start(c);
+        if (rc) return rc;
+    }
+    if (!c->admitted) {
+        int rc = redp2p_connection_service(&c->connection);
+        if (rc && rc != KC_REDP2P_NOT_FOUND) return rc;
+        if (!rc) {
+            rc = admit(c);
+            if (rc) return rc;
+        }
+    }
+    if (!r->publishing) {
+        int rc = redp2p_sessions_service(c->sessions, now_ms(),
+            consumer_input, c);
+        if (rc) return rc;
+    }
+    if (!c->admitted) return KC_REDP2P_OK;
+    int rc = c->stream ? redp2p_stream_service(c->stream, stream_event, c) :
+        KC_REDP2P_OK;
+    if (!rc) rc = send_queue(c);
+    if (!rc && r->bridging) rc = local_output(c);
+    if (!rc && c->stream && c->shutdown_sent && c->remote_eof &&
+        redp2p_stream_shutdown_complete(c->stream)) {
+        lock(r);
+        if (!r->bridging || (c->local_ended && !c->incoming.head))
+            c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+        unlock(r);
+    }
+    return rc;
+}
+
+/**
+ * Notify a runtime error outside its lock.
+ * @return void.
+ */
+static void report(runtime *r, int rc) {
+    if (!rc) return;
+    kc_redp2p_error_fn fn = r->publishing ? r->pub.error : r->con.error;
+    if (fn) fn(rc, r->publishing ? r->pub.userdata : r->con.userdata);
+}
+
+/**
+ * Remove a channel, revoke its owned credentials and deliver final callback.
+ * @return void.
+ */
+static void channel_close(runtime *r, size_t i, int reason) {
+    lock(r);
+    kc_redp2p_client_t *c = r->clients[i];
+    if (!c) {
+        unlock(r);
+        return;
+    }
+    c->reason = reason;
+    if (r->bridging && c->peer && !r->publishing)
+        kc_netl_peer_abort(c->peer);
+    unlock(r);
+    if (c->admitted && reason != KC_REDP2P_REASON_REMOTE_CLOSE)
+        (void)redp2p_connection_send(&c->connection, REDP2P_RECORD_CLOSE,
+            NULL, 0);
+    kc_netl_close(c->local);
+    redp2p_stream_close(c->stream);
+    int rc = redp2p_connection_close(&c->connection);
+    if (c->connection.peer.remote || c->connection.pending.grant.remote)
+        rc = redp2p_connection_close(&c->connection);
+    if (rc && rc != KC_REDP2P_EAUTH) report(r, rc);
+    kc_pact_free(c->connection.peer.remote);
+    kc_pact_free(c->connection.pending.grant.remote);
+    redp2p_sessions_close(c->sessions);
+    redp2p_direct_close(c->direct);
+    if (c->admitted && !r->bridging) {
+        if (r->publishing && r->pub.disconnect)
+            r->pub.disconnect(c, reason, r->pub.userdata);
+        if (!r->publishing && r->con.disconnect)
+            r->con.disconnect(&r->consumer, reason, r->con.userdata);
+    }
+    lock(r);
+    r->clients[i] = NULL;
+    clear(&c->outgoing);
+    clear(&c->incoming);
+    unlock(r);
+    free(c);
+}
+
+/**
+ * Advance publication readiness and reserve independent pending channels.
+ * @return void.
+ */
+static void publication_service(runtime *r) {
+    redp2p_pending_batch batch;
+    if (r->publication.terminal) return;
+    int rc = redp2p_publication_service(&r->publication, &batch);
+    if (rc) {
+        if (r->index_error != rc) report(r, rc);
+        r->index_error = rc;
+        return;
+    }
+    r->index_error = 0;
+    for (size_t i = 0; i < batch.count; ++i) {
+        lock(r);
+        kc_redp2p_client_t *c = reserve(r);
+        unlock(r);
+        if (!c) {
+            redp2p_index_target target = r->target;
+            if (target.timeout > 1000) target.timeout = 1000;
+            (void)redp2p_signal_cancel(&target, &r->publication.grant,
+                batch.ids[i]);
+            continue;
+        }
+        rc = redp2p_connection_publisher_open(&c->connection, r->sessions,
+            &r->publication, batch.ids[i], now_ms() + r->timeout);
+        c->started = !rc;
+        if (rc) {
+            lock(r);
+            channel_fail(c, rc);
+            unlock(r);
+        }
+    }
+}
+
+/**
+ * Release every runtime-owned endpoint and configuration allocation.
+ * @return void.
+ */
+static void destroy(runtime *r) {
+    if (!r) return;
+    lock(r);
+    r->stop = 1;
+    unlock(r);
+    kc_netl_close(r->listener);
+    r->listener = NULL;
+    for (size_t i = 0; i < r->capacity; ++i)
+        channel_close(r, i, KC_REDP2P_REASON_LOCAL_CLOSE);
+    if (r->publication.target) {
+        int rc = redp2p_publication_close(&r->publication);
+        if (r->publication.grant.remote)
+            rc = redp2p_publication_close(&r->publication);
+        if (rc && rc != KC_REDP2P_EAUTH) report(r, rc);
+        kc_pact_free(r->publication.grant.remote);
+    }
+    redp2p_sessions_close(r->sessions);
+    redp2p_direct_close(r->direct);
+    kc_pact_close(r->trust);
+    if (r->password) {
+        volatile char *p = r->password;
+        for (size_t i = 0, n = strlen(r->password); i < n; ++i) p[i] = 0;
+        free(r->password);
+    }
+    free(r->ca);
+#ifdef _WIN32
+    DeleteCriticalSection(&r->mutex);
+#else
+    pthread_mutex_destroy(&r->mutex);
+#endif
+    free(r);
+}
+
+/**
+ * Run the owning runtime, serializing channel state and callbacks.
+ * @return Platform thread result.
+ */
+#ifdef _WIN32
+static DWORD WINAPI worker(void *context) {
+#else
+static void *worker(void *context) {
+#endif
+    runtime *r = context;
+    for (;;) {
+        lock(r);
+        int launched = r->launched;
+        unlock(r);
+        if (launched) break;
+        pause_owner();
+    }
+    for (;;) {
+        lock(r);
+        int stop = r->stop, failure = r->failure;
+        unlock(r);
+        if (stop || failure) {
+            if (failure) report(r, failure);
+            break;
+        }
+        if (r->publishing) {
+            publication_service(r);
+            int rc = redp2p_sessions_service(r->sessions, now_ms(),
+                publisher_input, r);
+            if (rc) {
+                lock(r);
+                r->failure = rc;
+                unlock(r);
+                continue;
+            }
+        }
+        for (size_t i = 0; i < r->capacity; ++i) {
+            lock(r);
+            kc_redp2p_client_t *c = r->clients[i];
+            int reason = c ? c->reason : 0;
+            int rc = c ? c->failure : 0;
+            if (c && !reason && !rc && r->bridging &&
+                r->registration.mode == KC_REDP2P_UDP &&
+                now_ms() - c->activity >= r->idle)
+                reason = KC_REDP2P_REASON_TIMEOUT;
+            unlock(r);
+            if (!c) continue;
+            if (!reason && !rc) rc = channel_service(c);
+            lock(r);
+            if (!rc) rc = c->failure;
+            if (!reason) reason = c->reason;
+            unlock(r);
+            if (rc && !reason) reason = rc == KC_REDP2P_ETIMEOUT ?
+                KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
+            if (reason) channel_close(r, i, reason);
+        }
+        pause_owner();
+    }
+    lock(r);
+    r->stop = 1;
+    int self = r->self_release;
+    unlock(r);
+    for (size_t i = 0; i < r->capacity; ++i)
+        channel_close(r, i, r->failure ?
+            KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
+    lock(r);
+    self = r->self_release;
+    unlock(r);
+    if (self) {
+#ifdef _WIN32
+        CloseHandle(r->worker);
+#else
+        pthread_detach(pthread_self());
+#endif
+        destroy(r);
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+/**
+ * Start a worker after synchronous initialization.
+ * @return Status.
+ */
+static int launch(runtime *r) {
+#ifdef _WIN32
+    r->worker = CreateThread(NULL, 0, worker, r, 0, &r->worker_id);
+    if (!r->worker) return KC_REDP2P_ENOMEM;
+#else
+    if (pthread_create(&r->worker, NULL, worker, r)) return KC_REDP2P_ENOMEM;
+#endif
+    lock(r);
+    r->launched = 1;
+    unlock(r);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Stop and join the owning runtime, deferring self-close past callbacks.
+ * @return void.
+ */
+static void stop_runtime(runtime *r) {
+    if (!r) return;
+    lock(r);
+    r->stop = 1;
+    int self = on_owner(r);
+    if (self) r->self_release = 1;
+    unlock(r);
+    if (self) return;
+    if (r->launched) {
+#ifdef _WIN32
+        WaitForSingleObject(r->worker, INFINITE);
+        CloseHandle(r->worker);
+#else
+        pthread_join(r->worker, NULL);
+#endif
+    }
+    destroy(r);
+}
+
+/**
+ * Copy target settings used after the public open returns.
+ * @return Status.
+ */
+static int configure(runtime *r, const char *index, const char *id,
+    int mode, const kc_redp2p_tls_options_t *tls, const char *password,
+    size_t limit, unsigned timeout) {
+    if (!id || !*id || strlen(id) > KC_REDP2P_ID_MAX ||
+        (mode && mode != KC_REDP2P_TCP && mode != KC_REDP2P_UDP) ||
+        (r->publishing && !mode) || limit > 64u * QUEUE_DEFAULT)
+        return KC_REDP2P_EINVAL;
+    r->limit = limit ? limit : QUEUE_DEFAULT;
+    r->timeout = timeout ? timeout : CONNECT_DEFAULT;
+    if (r->timeout > CONNECT_DEFAULT) r->timeout = CONNECT_DEFAULT;
+    strcpy(r->registration.id, id);
+    r->registration.mode = (uint8_t)mode;
+    r->registration.port = 1;
+    int rc = redp2p_index_target_init(&r->target, index, tls, r->timeout);
+    if (rc) return rc;
+    if (r->target.ca_size) {
+        r->ca = malloc(r->target.ca_size);
+        if (!r->ca) return KC_REDP2P_ENOMEM;
+        memcpy(r->ca, r->target.ca, r->target.ca_size);
+        r->target.ca = r->ca;
+    }
+    if (password) {
+        size_t n = strlen(password) + 1;
+        r->password = malloc(n);
+        if (!r->password) return KC_REDP2P_ENOMEM;
+        memcpy(r->password, password, n);
+    }
+    return kc_pact_init(&r->trust) ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
+}
+
+/**
+ * Allocate and initialize one role runtime.
+ * @return Runtime or NULL.
+ */
+static runtime *allocate(void) {
+    runtime *r = calloc(1, sizeof(*r));
+    if (!r) return NULL;
+#ifdef _WIN32
+    InitializeCriticalSection(&r->mutex);
+#else
+    if (pthread_mutex_init(&r->mutex, NULL)) {
+        free(r);
+        return NULL;
+    }
+#endif
+    r->publisher.owner = r;
+    r->consumer.owner = r;
+    r->bridge.owner = r;
+    return r;
+}
+
+/**
+ * Initialize the publisher's shared socket, session table and publication.
+ * @return Status.
+ */
+static int publisher_start(runtime *r) {
+    int rc = redp2p_direct_open(&r->direct, r->pub.bind_host,
+        r->pub.bind_port, NULL, 0);
+    if (!rc) rc = redp2p_candidates_collect(r->direct, &r->registration);
+    if (!rc) rc = redp2p_sessions_open(&r->sessions, r->direct,
+        REDP2P_SESSION_PUBLISHER, r->capacity);
+    if (!rc) rc = redp2p_publication_open(&r->publication, &r->target,
+        r->trust, r->direct, &r->registration, r->password);
+    return rc;
+}
+
+/**
+ * Finish a direct consumer open before returning its public handle.
+ * @return Status.
+ */
+static int consumer_open(runtime *r) {
+    kc_redp2p_client_t *c = reserve(r);
+    if (!c) return KC_REDP2P_ENOMEM;
+    int rc = consumer_start(c);
+    while (!rc && !c->admitted) {
+        rc = channel_service(c);
+        if (!rc && !c->admitted) pause_owner();
+    }
+    return rc;
+}
+
+/**
+ * Copy and validate role configuration.
+ * @return Status.
+ */
+static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
+    const kc_redp2p_consumer_options_t *con) {
+    r->publishing = pub != NULL;
+    if (pub) {
+        r->pub = *pub;
+        r->capacity = pub->max_clients ? pub->max_clients : CLIENT_DEFAULT;
+        if (r->capacity > REDP2P_SESSION_LIMIT) return KC_REDP2P_EINVAL;
+        return configure(r, pub->index, pub->id, pub->protocol, pub->tls,
+            pub->password, pub->max_queued_bytes, pub->connect_timeout_ms);
+    }
+    r->con = *con;
+    r->capacity = 1;
+    return configure(r, con->index, con->id, con->protocol, con->tls,
+        NULL, con->max_queued_bytes, con->connect_timeout_ms);
+}
+
+/**
+ * Register one public publisher and start its owner worker.
+ * @return Status.
+ */
+int kc_redp2p_publisher_open(kc_redp2p_publisher_t **out,
+    const kc_redp2p_publisher_options_t *options) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (!options) return KC_REDP2P_EINVAL;
+    runtime *r = allocate();
+    if (!r) return KC_REDP2P_ENOMEM;
+    int rc = role_config(r, options, NULL);
+    if (!rc) rc = publisher_start(r);
+    if (!rc) {
+        *out = &r->publisher;
+        rc = launch(r);
+    }
+    if (rc) {
+        *out = NULL;
+        destroy(r);
+    }
+    return rc;
+}
+
+/**
+ * Stop publication and all its independent channels.
+ * @return void.
+ */
+void kc_redp2p_publisher_close(kc_redp2p_publisher_t *publisher) {
+    if (publisher) stop_runtime(publisher->owner);
+}
+
+/**
+ * Establish one public consumer synchronously.
+ * @return Status.
+ */
+int kc_redp2p_consumer_open(kc_redp2p_consumer_t **out,
+    const kc_redp2p_consumer_options_t *options) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (!options) return KC_REDP2P_EINVAL;
+    runtime *r = allocate();
+    if (!r) return KC_REDP2P_ENOMEM;
+    int rc = role_config(r, NULL, options);
+    if (!rc) rc = consumer_open(r);
+    if (!rc) {
+        *out = &r->consumer;
+        rc = launch(r);
+    }
+    if (rc) {
+        *out = NULL;
+        destroy(r);
+    }
+    return rc;
+}
+
+/**
+ * Queue consumer bytes with a stable owned handle.
+ * @return Status.
+ */
+int kc_redp2p_consumer_send(kc_redp2p_consumer_t *consumer,
+    const void *data, size_t size) {
+    if (!consumer) return KC_REDP2P_EINVAL;
+    runtime *r = consumer->owner;
+    lock(r);
+    int rc = r->clients[0] ? send_locked(r->clients[0], data, size) :
+        KC_REDP2P_ECLOSED;
+    unlock(r);
+    return rc;
+}
+
+/**
+ * End the consumer write direction.
+ * @return Status.
+ */
+int kc_redp2p_consumer_shutdown_write(kc_redp2p_consumer_t *consumer) {
+    if (!consumer) return KC_REDP2P_EINVAL;
+    runtime *r = consumer->owner;
+    lock(r);
+    int rc = r->clients[0] ? shutdown_locked(r->clients[0]) :
+        KC_REDP2P_ECLOSED;
+    unlock(r);
+    return rc;
+}
+
+/**
+ * Stop one owned consumer handle.
+ * @return void.
+ */
+void kc_redp2p_consumer_close(kc_redp2p_consumer_t *consumer) {
+    if (consumer) stop_runtime(consumer->owner);
+}
+
+/**
+ * Queue bytes for one borrowed publisher client.
+ * @return Status.
+ */
+int kc_redp2p_client_send(kc_redp2p_client_t *client,
+    const void *data, size_t size) {
+    if (!client) return KC_REDP2P_EINVAL;
+    runtime *r = client->owner;
+    lock(r);
+    int rc = send_locked(client, data, size);
+    unlock(r);
+    return rc;
+}
+
+/**
+ * End one publisher client's write direction.
+ * @return Status.
+ */
+int kc_redp2p_client_shutdown_write(kc_redp2p_client_t *client) {
+    if (!client) return KC_REDP2P_EINVAL;
+    runtime *r = client->owner;
+    lock(r);
+    int rc = shutdown_locked(client);
+    unlock(r);
+    return rc;
+}
+
+/**
+ * Close one client, deferring removal while its own callback is active.
+ * @return void.
+ */
+void kc_redp2p_client_close(kc_redp2p_client_t *client) {
+    if (!client) return;
+    runtime *r = client->owner;
+    lock(r);
+    size_t i;
+    for (i = 0; i < r->capacity; ++i)
+        if (r->clients[i] == client) break;
+    if (i == r->capacity) {
+        unlock(r);
+        return;
+    }
+    if (!client->reason) client->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+    int self = on_owner(r);
+    unlock(r);
+    if (self) return;
+    for (;;) {
+        lock(r);
+        int present = r->clients[i] == client;
+        unlock(r);
+        if (!present) return;
+        pause_owner();
+    }
+}
+
+/**
+ * Open one publisher or consumer local endpoint bridge.
+ * @return Status.
+ */
+int kc_redp2p_bridge_open(kc_redp2p_bridge_t **out,
+    const kc_redp2p_bridge_options_t *options) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    if (!options || (!!options->publisher == !!options->consumer) ||
+        (options->publisher && !options->port)) return KC_REDP2P_EINVAL;
+    const kc_redp2p_publisher_options_t *p = options->publisher;
+    const kc_redp2p_consumer_options_t *c = options->consumer;
+    if ((p && (p->connect || p->receive || p->drain || p->remote_eof ||
+        p->disconnect)) || (c && (c->receive || c->drain || c->remote_eof ||
+        c->disconnect || c->bind_port))) return KC_REDP2P_EINVAL;
+    const char *host = options->host ? options->host : "127.0.0.1";
+    if (!*host || strlen(host) >= 256) return KC_REDP2P_EINVAL;
+    runtime *r = allocate();
+    if (!r) return KC_REDP2P_ENOMEM;
+    r->bridging = 1;
+    strcpy(r->host, host);
+    r->port = options->port;
+    r->idle = options->idle_timeout_ms ? options->idle_timeout_ms : IDLE_DEFAULT;
+    int rc = role_config(r, p, c);
+    if (!rc) {
+        if (options->max_peers) r->capacity = options->max_peers;
+        else if (!p) r->capacity = CLIENT_DEFAULT;
+        if (r->capacity > REDP2P_SESSION_LIMIT) rc = KC_REDP2P_EINVAL;
+    }
+    if (!rc && p) rc = publisher_start(r);
+    if (!rc && c) {
+        redp2p_registration remote;
+        rc = redp2p_discover(&r->target, r->registration.id,
+            r->registration.mode, &remote);
+        if (!rc) {
+            r->registration.mode = remote.mode;
+            rc = listener_open(r);
+        }
+    }
+    if (!rc) {
+        *out = &r->bridge;
+        rc = launch(r);
+    }
+    if (rc) {
+        *out = NULL;
+        destroy(r);
+    }
+    return rc;
+}
+
+/**
+ * Return a bound local bridge listener port.
+ * @return Status.
+ */
+int kc_redp2p_bridge_port(kc_redp2p_bridge_t *bridge, uint16_t *port) {
+    if (!bridge || !port || bridge->owner->publishing)
+        return KC_REDP2P_EINVAL;
+    *port = bridge->owner->port;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Stop a bridge and all its endpoint associations.
+ * @return void.
+ */
+void kc_redp2p_bridge_close(kc_redp2p_bridge_t *bridge) {
+    if (bridge) stop_runtime(bridge->owner);
+}
