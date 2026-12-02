@@ -823,6 +823,8 @@ static int fixture_release_indexes(const char *root) {
         if (remove_dir(directory)) ok = 0;
     }
     free(names);
+    if (!fixture_remove_names(root, ".index-gate-") ||
+        !fixture_remove_names(root, ".index-delete-")) ok = 0;
     return ok;
 }
 
@@ -7114,6 +7116,14 @@ static int management_worker(int argc, char **argv) {
         rc = kc_redp2p_consumer_delete(argv[3]);
     else if (argc == 4 && !strcmp(argv[2], "publisher-delete"))
         rc = kc_redp2p_publisher_delete(argv[3]);
+    else if (argc == 4 && !strcmp(argv[2], "index-close"))
+        rc = kc_redp2p_index_close_local(argv[3]);
+    else if (argc == 4 && !strcmp(argv[2], "index-purge"))
+        rc = kc_redp2p_index_delete_instance(argv[3]);
+    else if (argc == 4 && !strcmp(argv[2], "publisher-close"))
+        rc = kc_redp2p_publisher_close_local(argv[3]);
+    else if (argc == 4 && !strcmp(argv[2], "consumer-close"))
+        rc = kc_redp2p_consumer_close_local(argv[3]);
     else if (argc == 3 && !strcmp(argv[2], "index")) {
         kc_redp2p_index_t *idx = NULL;
         kc_redp2p_vip_t vip = {"stale", "fixture"};
@@ -7320,6 +7330,220 @@ done:
     kc_redp2p_publisher_close(ordinary);
     kc_redp2p_index_close(a);
     kc_redp2p_index_close(b);
+    return ok;
+}
+
+/**
+ * Run a C lifecycle operation from a separate local process.
+ * @return Nonzero for the expected process exit status.
+ */
+static int lifecycle_child(const char *op, const char *address, int status) {
+    char *args[] = {(char *)test_program, (char *)"--management-worker",
+        (char *)op, (char *)address, NULL};
+    return run_cli(args, status);
+}
+
+/**
+ * Verify graceful close, authenticated restart and full isolated deletion.
+ * @return Nonzero on success.
+ */
+static int local_lifecycle_case(void) {
+    kc_redp2p_index_t *a = NULL, *b = NULL;
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_consumer_t *one = NULL, *two = NULL;
+    kc_redp2p_index_options_t opt = {0}, other = {0};
+    kc_redp2p_vip_t vip = {"storage", "fixture"};
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    public_publisher_result publisher = {0};
+    public_consumer_result received = {0};
+    kc_redp2p_instance_entry_t *instances = NULL;
+    kc_redp2p_identity_entry_t *entries = NULL;
+    redp2p_contract original = {0}, restored = {0};
+    char endpoint[64], neighbor[64], authority[64], directory[4096];
+    char address[KC_REDP2P_ADDRESS_MAX + 1];
+    uint16_t port, other_port, ignored;
+    size_t count = 0;
+    int ok = 0;
+    const char *phase = "open isolated instances";
+    opt.tls = other.tls = &identity;
+    opt.vips = other.vips = &vip;
+    opt.vip_count = other.vip_count = 1;
+    if (!use_store("index") || fixture_index_open(&a, &opt) ||
+        fixture_index_open(&b, &other) ||
+        kc_redp2p_index_port(a, &port) ||
+        kc_redp2p_index_port(b, &other_port) ||
+        redp2p_endpoint_format("127.0.0.1", port, endpoint) ||
+        redp2p_endpoint_format("127.0.0.1", other_port, neighbor) ||
+        redp2p_instance_path(endpoint, directory)) goto done;
+    snprintf(authority, sizeof(authority), "localhost:%u", (unsigned)port);
+    if (redp2p_role_address(vip.id, authority, address)) goto done;
+    p.index = c.index = authority;
+    p.id = c.id = vip.id;
+    p.password = vip.pass;
+    p.protocol = c.protocol = KC_REDP2P_UDP;
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.userdata = &publisher;
+    c.receive = public_receive;
+    c.userdata = &received;
+    phase = "open publisher and two consumers";
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
+        !use_store("consumer") || kc_redp2p_consumer_open(&one, &c) ||
+        kc_redp2p_consumer_open(&two, &c) ||
+        !saved_peer("consumer", REDP2P_STORE_CONSUMER, vip.id, &original))
+        goto done;
+    phase = "close all local consumers without revocation";
+    if (!lifecycle_child("consumer-close", address, 0) ||
+        kc_redp2p_consumer_send(one, "x", 1) != KC_REDP2P_ECLOSED ||
+        kc_redp2p_consumer_send(two, "x", 1) != KC_REDP2P_ECLOSED ||
+        kc_redp2p_consumer_close_local(address) ||
+        !role_addresses(REDP2P_STORE_CONSUMER, address, NULL) ||
+        !saved_peer("consumer", REDP2P_STORE_CONSUMER, vip.id, &restored) ||
+        strcmp(original.uid, restored.uid) ||
+        kc_redp2p_consumer_close_local("missing@localhost") !=
+            KC_REDP2P_NOT_FOUND) goto done;
+    kc_redp2p_consumer_close(one);
+    one = NULL;
+    kc_redp2p_consumer_close(two);
+    two = NULL;
+    phase = "close publisher without revocation";
+    if (!use_store("publisher") ||
+        !lifecycle_child("publisher-close", address, 0) ||
+        kc_redp2p_publisher_close_local(address) ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, address, NULL) ||
+        kc_redp2p_publisher_close_local("missing@localhost") !=
+            KC_REDP2P_NOT_FOUND) goto done;
+    kc_redp2p_publisher_close(pub);
+    pub = NULL;
+    phase = "close index and preserve offline ownership";
+    if (!use_store("index") || !lifecycle_child("index-close", endpoint, 0) ||
+        kc_redp2p_index_port(a, &ignored) != KC_REDP2P_ECLOSED ||
+        kc_redp2p_index_close_local(endpoint) ||
+        !identity_present(endpoint, vip.id, 0, 1, 1) ||
+        !identity_present(neighbor, vip.id, 0, 1, 1) ||
+        kc_redp2p_index_instances(&instances, &count) || count != 1 ||
+        strcmp(instances[0].endpoint, neighbor)) goto done;
+    kc_redp2p_free(instances);
+    instances = NULL;
+    kc_redp2p_index_close(a);
+    a = NULL;
+    opt.listen_port = port;
+    p.password = NULL;
+    phase = "restart exact index, publisher and consumer";
+    if (fixture_index_open(&a, &opt) || !use_store("publisher") ||
+        kc_redp2p_publisher_open(&pub, &p) || !use_store("consumer") ||
+        kc_redp2p_consumer_open(&one, &c) ||
+        kc_redp2p_consumer_send(one, "resume", 6) ||
+        !public_bytes(&received, "resume") ||
+        !saved_peer("consumer", REDP2P_STORE_CONSUMER, vip.id, &restored) ||
+        strcmp(original.uid, restored.uid) ||
+        strcmp(original.local, restored.local)) goto done;
+    phase = "delete entire running index";
+    if (!use_store("index") ||
+        !lifecycle_child("index-purge", endpoint, 0) ||
+        kc_redp2p_index_port(a, &ignored) != KC_REDP2P_ECLOSED ||
+        redp2p_local_check(directory) != KC_REDP2P_NOT_FOUND ||
+        kc_redp2p_index_contracts(endpoint, &entries, &count) !=
+            KC_REDP2P_NOT_FOUND || entries || count ||
+        kc_redp2p_index_close_local(endpoint) != KC_REDP2P_NOT_FOUND ||
+        kc_redp2p_index_delete_instance(endpoint) != KC_REDP2P_NOT_FOUND ||
+        !identity_present(neighbor, vip.id, 0, 1, 1) ||
+        kc_redp2p_consumer_send(one, "live", 4) ||
+        !public_bytes(&received, "resumelive")) goto done;
+    kc_redp2p_consumer_close(one);
+    one = NULL;
+    kc_redp2p_publisher_close(pub);
+    pub = NULL;
+    kc_redp2p_index_close(a);
+    a = NULL;
+    phase = "fresh instance has no prior reservations or identities";
+    opt.vips = NULL;
+    opt.vip_count = 0;
+    if (kc_redp2p_index_open(&a, &opt) ||
+        kc_redp2p_index_contracts(endpoint, &entries, &count) ||
+        entries || count || !use_store("publisher") ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, address, NULL) ||
+        !use_store("consumer") ||
+        !role_addresses(REDP2P_STORE_CONSUMER, address, NULL))
+        goto done;
+    phase = "delete offline neighboring instance";
+    if (!use_store("index") || kc_redp2p_index_close_local(neighbor) ||
+        kc_redp2p_index_delete_instance(neighbor) ||
+        kc_redp2p_index_contracts(neighbor, &entries, &count) !=
+            KC_REDP2P_NOT_FOUND || entries || count ||
+        kc_redp2p_index_contracts(endpoint, &entries, &count) ||
+        entries || count || kc_redp2p_index_instances(&instances, &count) ||
+        count != 1 || strcmp(instances[0].endpoint, endpoint)) goto done;
+    ok = 1;
+done:
+    if (!ok) fprintf(stderr, "local lifecycle: %s\n", phase);
+    kc_redp2p_free(entries);
+    kc_redp2p_free(instances);
+    kc_redp2p_consumer_close(one);
+    kc_redp2p_consumer_close(two);
+    kc_redp2p_publisher_close(pub);
+    kc_redp2p_index_close(a);
+    kc_redp2p_index_close(b);
+    return ok;
+}
+
+/**
+ * Recover interrupted instance deletion and serialize concurrent purges.
+ * @return Nonzero on success.
+ */
+static int interrupted_deletion_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_identity_entry_t *items = NULL;
+    kc_redp2p_vip_t vip = {"reserved", "fixture"};
+    child_process a = CHILD_NONE, b = CHILD_NONE;
+    char endpoint[64], directory[4096], root[4096], marker[128];
+    uint16_t port;
+    size_t count = 0;
+    int first = -1, second = -1, ok = 0;
+    opt.tls = &identity;
+    opt.vips = &vip;
+    opt.vip_count = 1;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port) ||
+        redp2p_endpoint_format("127.0.0.1", port, endpoint) ||
+        redp2p_instance_path(endpoint, directory) ||
+        redp2p_store_directory("redp2p-index", root, sizeof(root)))
+        goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    const char *name = strrchr(directory, '/');
+    if (!name) goto done;
+    int n = snprintf(marker, sizeof(marker), ".index-delete-%s",
+        name + sizeof(REDP2P_INSTANCE_PREFIX));
+    if (n <= 0 || (size_t)n >= sizeof(marker) ||
+        redp2p_local_write(root, marker, endpoint, strlen(endpoint)) ||
+        redp2p_local_remove(directory, ".index-endpoint")) goto done;
+    opt.listen_port = port;
+    opt.vips = NULL;
+    opt.vip_count = 0;
+    if (kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_contracts(endpoint, &items, &count) ||
+        items || count) goto done;
+    char *args[] = {(char *)test_program, (char *)"--management-worker",
+        (char *)"index-purge", endpoint, NULL};
+    if (!start_child(args, &a) || !start_child(args, &b) ||
+        !wait_child(&a, &first) || !wait_child(&b, &second) ||
+        !((first == 0 && second == 3) || (first == 3 && second == 0)) ||
+        redp2p_local_check(directory) != KC_REDP2P_NOT_FOUND ||
+        kc_redp2p_index_port(idx, &port) != KC_REDP2P_ECLOSED) goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    if (kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_contracts(endpoint, &items, &count) ||
+        items || count) goto done;
+    ok = 1;
+done:
+    stop_child(&a);
+    stop_child(&b);
+    kc_redp2p_free(items);
+    kc_redp2p_index_close(idx);
     return ok;
 }
 
@@ -9065,6 +9289,10 @@ int main(int argc, char **argv) {
             stale_instance_case},
         {"management: reject nonprivate local administration records",
             management_security_case},
+        {"management: graceful close, restart and complete index deletion",
+            local_lifecycle_case},
+        {"management: interrupted deletion and concurrent instance removal",
+            interrupted_deletion_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
