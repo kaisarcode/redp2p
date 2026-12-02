@@ -223,3 +223,13 @@ session test. The user confirmed local validation and publication;
 the tag resolves to `9f94821cfa1161d97cc80730019a707ed590fa88`.
 REDP2P now pins that release. The isolated case and full matrix still
 require local validation with the new dependency.
+
+At `7494b2d5dba1d3dbb7c8235f4eea7438f489e77a` the user reported
+all nine pinned dependencies ready, KCS successful, all 21 targets
+built and 86 of 86 native cases passed, including case 72. Wine did
+not start: the temporary output name lacked the final .exe suffix,
+consistent with MinGW appending .exe before the subsequent rename.
+The Wine recipe now uses a temporary name ending in .exe. Temporary
+TLS trace wrappers were removed after the successful native run;
+fixture phase and status diagnostics remain. The final matrix on
+this revision is pending.

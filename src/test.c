@@ -109,160 +109,6 @@ int __wrap_kc_tls_open(kc_tls_t **out, const kc_tls_options_t *options,
 
 #ifndef REDP2P_TEST_CLI_FIXTURE
 
-static atomic_int management_trace;
-
-extern int __real_kc_netl_open(kc_netl_t **out,
-    const kc_netl_options_t *options, kc_netl_receive_fn receive,
-    kc_netl_disconnect_fn disconnect, kc_netl_error_fn error, void *userdata);
-extern int __real_kc_tls_receive(kc_tls_t *tls, const void *data, size_t size);
-extern int __real_kc_tls_send(kc_tls_t *tls, const void *data, size_t size);
-extern void __real_kc_netl_peer_abort(kc_netl_peer_t *peer);
-extern int __real_redp2p_index_enroll(const redp2p_index_target *target,
-    kc_pact_t *trust, const redp2p_registration *registration,
-    const char *connection, const char *password, redp2p_index_grant *grant);
-extern int __real_redp2p_candidates_activate(const redp2p_index_target *target,
-    redp2p_index_grant *grant, redp2p_direct *direct,
-    redp2p_registration *registration, uint64_t deadline, unsigned *duration);
-extern int __real_redp2p_index_stun_authorize(const redp2p_index_target *target,
-    redp2p_index_grant *grant, redp2p_stun_credential *credential);
-extern int __real_redp2p_direct_authorize(redp2p_direct *direct,
-    const char *host, uint16_t port, const char *username,
-    const uint8_t key[32], unsigned timeout);
-extern int __real_redp2p_direct_service_mapping(redp2p_direct *direct);
-extern int __real_redp2p_index_activate(const redp2p_index_target *target,
-    redp2p_index_grant *grant, const redp2p_registration *registration,
-    unsigned *duration);
-
-/**
- * Report an isolated management fixture stage without changing its result.
- * @return Original status.
- */
-static int trace_status(const char *stage, int rc) {
-    if (rc && atomic_load(&management_trace))
-        fprintf(stderr, "Management trace: %s returned %d\n", stage, rc);
-    return rc;
-}
-
-/**
- * Trace native network open failures in the independent index fixture.
- * @return Native status.
- */
-int __wrap_kc_netl_open(kc_netl_t **out, const kc_netl_options_t *options,
-    kc_netl_receive_fn receive, kc_netl_disconnect_fn disconnect,
-    kc_netl_error_fn error, void *userdata) {
-    int rc = __real_kc_netl_open(out, options, receive, disconnect, error,
-        userdata);
-    if (rc && options && atomic_load(&management_trace))
-        fprintf(stderr, "Management socket: %s port %u protocol %d\n",
-            options->host ? options->host : "any", (unsigned)options->port,
-            options->protocol);
-    return trace_status("netl open", rc);
-}
-
-/**
- * Trace native TLS input failures.
- * @return Native status.
- */
-int __wrap_kc_tls_receive(kc_tls_t *tls, const void *data, size_t size) {
-    int rc = __real_kc_tls_receive(tls, data, size);
-    if (rc < 0) trace_status("TLS receive", rc);
-    return rc;
-}
-
-/**
- * Trace native TLS output failures.
- * @return Native status.
- */
-int __wrap_kc_tls_send(kc_tls_t *tls, const void *data, size_t size) {
-    int rc = __real_kc_tls_send(tls, data, size);
-    if (rc < 0) trace_status("TLS send", rc);
-    return rc;
-}
-
-/**
- * Report explicit peer aborts during the isolated management fixture.
- * @return void.
- */
-void __wrap_kc_netl_peer_abort(kc_netl_peer_t *peer) {
-    if (peer && atomic_load(&management_trace))
-        fprintf(stderr, "Management peer abort: %s port %u\n",
-            kc_netl_peer_host(peer), (unsigned)kc_netl_peer_port(peer));
-    __real_kc_netl_peer_abort(peer);
-}
-
-/**
- * Trace publication enrollment without changing the admission policy.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_index_enroll(const redp2p_index_target *target,
-    kc_pact_t *trust, const redp2p_registration *registration,
-    const char *connection, const char *password, redp2p_index_grant *grant) {
-    int rc = __real_redp2p_index_enroll(target, trust, registration,
-        connection, password, grant);
-    if (rc && target && atomic_load(&management_trace))
-        fprintf(stderr, "Management enrollment: %s\n", target->authority);
-    return trace_status("index enrollment", rc);
-}
-
-/**
- * Trace the full private mapping activation.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_candidates_activate(const redp2p_index_target *target,
-    redp2p_index_grant *grant, redp2p_direct *direct,
-    redp2p_registration *registration, uint64_t deadline, unsigned *duration) {
-    int rc = __real_redp2p_candidates_activate(target, grant, direct,
-        registration, deadline, duration);
-    if (rc && target && atomic_load(&management_trace))
-        fprintf(stderr, "Management activation: %s\n", target->authority);
-    return trace_status("candidate activation", rc);
-}
-
-/**
- * Trace the authenticated STUN credential exchange.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_index_stun_authorize(const redp2p_index_target *target,
-    redp2p_index_grant *grant, redp2p_stun_credential *credential) {
-    return trace_status("STUN authorization",
-        __real_redp2p_index_stun_authorize(target, grant, credential));
-}
-
-/**
- * Trace construction of the private mapping client without exposing keys.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_direct_authorize(redp2p_direct *direct,
-    const char *host, uint16_t port, const char *username,
-    const uint8_t key[32], unsigned timeout) {
-    int rc = __real_redp2p_direct_authorize(direct, host, port,
-        username, key, timeout);
-    if (rc && atomic_load(&management_trace))
-        fprintf(stderr, "Management STUN destination: %s port %u\n",
-            host, (unsigned)port);
-    return trace_status("STUN client open", rc);
-}
-
-/**
- * Trace direct UDP transport failures while completing the mapping.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_direct_service_mapping(redp2p_direct *direct) {
-    return trace_status("STUN mapping service",
-        __real_redp2p_direct_service_mapping(direct));
-}
-
-/**
- * Trace the final index activation request.
- * @return Original REDP2P status.
- */
-int __wrap_redp2p_index_activate(const redp2p_index_target *target,
-    redp2p_index_grant *grant, const redp2p_registration *registration,
-    unsigned *duration) {
-    return trace_status("index activation",
-        __real_redp2p_index_activate(target, grant, registration, duration));
-}
-
 /**
  * Select fixture or unmodified system trust for the next handshake.
  * @return void.
@@ -7353,7 +7199,6 @@ static int local_management_case(void) {
             KC_REDP2P_NOT_FOUND || items || count ||
         kc_redp2p_index_delete(ae, "missing") != KC_REDP2P_NOT_FOUND)
         goto done;
-    atomic_store(&management_trace, 1);
     phase = "first VIP publisher";
     p.index = ah;
     p.id = "storage";
@@ -7487,7 +7332,6 @@ static int local_management_case(void) {
         !role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
     ok = 1;
 done:
-    atomic_store(&management_trace, 0);
     if (!ok) fprintf(stderr, "local management: %s (%s, %d, %d)\n",
         phase, kc_redp2p_strerror(status), xc, yc);
     stop_child(&x);
