@@ -24,6 +24,41 @@ allowing application traffic. Existing scheduling and capacity limits
 bound individual operations but require review as cumulative security
 controls across attempts, identities and destinations.
 
+### Baseline audit
+
+- `registration.c` validates wire layout, numeric unicast form, count
+  and duplicate endpoints. `candidate.c` collects actual socket and
+  interface addresses and adds STUN evidence. Candidate type is a claim.
+- `index.c` gates activation, heartbeat snapshots and candidate mailbox
+  records through `mapping_matches()`. Before hardening, that helper
+  checked the single reflexive endpoint but skipped all host entries.
+  Grants and mailbox operations are scoped to authenticated Pact control;
+  this authenticates their sender rather than each declared endpoint.
+- `connection.c` installs authorized session slots before completing
+  enrollment. `session.c` accepts fixed 36-byte provisional probes for
+  existing slots and records source observations. Its 32-slot table,
+  16-send service budget, 250 ms sweep interval and 30 s maximum pending
+  deadline do not impose shared cumulative destination/identity quotas.
+- `route.c` emits protected challenges and responses through
+  `redp2p_direct_send()`. It allows 16 outstanding checks, expiring after
+  one second or the enrollment deadline. Authenticated challenge input
+  can elicit a response before return reachability is established.
+  Exact source and token matching selects the route; `route_send()`
+  then permits application records without periodic consent renewal.
+- `transport.c` has separate STUN sends and peer datagram sends on a
+  shared socket, with a 16-datagram input queue and 1 MiB output queue.
+  Queue capacity is not a traffic rate or lifetime budget. `runtime.c`
+  uses session sends for peer transport; local service forwarding is
+  separate. Index UDP STUN admission already has credential, replay,
+  source and global bounds that must remain independent of peer probing.
+- Threat actors include authenticated peers with fabricated candidate
+  records, malicious or compromised peers with valid route credentials,
+  spoofed pre-verification sources and repeated attempts or identities.
+  Targets include unrelated Internet endpoints and devices on a peer's
+  local network. Neither an authenticated declaration nor an on-link
+  address proves ownership; cumulative bounds are required in addition
+  to admission and exact-source route checks.
+
 ### Scope and constraints
 
 - Keep index-provided authenticated STUN, mandatory STUN PoW, grant

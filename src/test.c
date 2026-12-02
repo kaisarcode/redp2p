@@ -5214,6 +5214,26 @@ static int index_stun_security_case(void) {
         redp2p_discover(&target, ra.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
         redp2p_index_activate(&target, &a, &ra, &duration) ||
         !publication_visible(&target, &ra)) goto done;
+    redp2p_registration arbitrary = ra;
+    uint8_t candidate_wire[REDP2P_INTENT_MAX];
+    size_t candidate_size;
+    redp2p_udp_endpoint third_party = {"198.51.100.99", ra.port};
+    if (redp2p_candidate_add(&arbitrary, &third_party, REDP2P_HOST) ||
+        redp2p_index_activate(&target, &a, &arbitrary, &duration) !=
+            KC_REDP2P_EAUTH ||
+        redp2p_registration_encode(&arbitrary, candidate_wire,
+            sizeof(candidate_wire), &candidate_size) ||
+        redp2p_index_command(&target, &a, REDP2P_OP_HEARTBEAT, "",
+            candidate_wire, candidate_size, &body, &length) != KC_REDP2P_EAUTH ||
+        !publication_visible(&target, &ra)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    arbitrary = ra;
+    redp2p_udp_endpoint wrong_port = {"10.254.253.252",
+        ra.port == 65535 ? 65534 : (uint16_t)(ra.port + 1)};
+    if (redp2p_candidate_add(&arbitrary, &wrong_port, REDP2P_HOST) ||
+        redp2p_index_activate(&target, &a, &arbitrary, &duration) !=
+            KC_REDP2P_EAUTH) goto done;
     redp2p_registration forged = ra;
     strcpy(forged.id, rb.id);
     forged.port = rb.port;

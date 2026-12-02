@@ -2,10 +2,10 @@
 
 ## Stage 1 - Security contract and candidate admission
 
-- [ ] Audit candidate collection, encoding, activation, heartbeat,
+- [x] Audit candidate collection, encoding, activation, heartbeat,
     signaling, enrollment, route checks and all UDP send paths. Record
     the trust boundaries, current limits and threat model.
-- [ ] Define and implement a common address classification and candidate
+- [x] Define and implement a common address classification and candidate
     admission policy. Require index-observed public mappings and close
     host-type bypasses across activation, heartbeat and signaling.
     Cover malformed, special-use, duplicate and forged candidates.
