@@ -7214,27 +7214,57 @@ static int local_management_case(void) {
     oa.vips = av;
     ob.vips = bv;
     oa.vip_count = ob.vip_count = 2;
-    if (!use_store("index") || fixture_index_open(&a, &oa) ||
-        fixture_index_open(&b, &ob) || kc_redp2p_index_port(a, &ap) ||
-        kc_redp2p_index_port(b, &bp) || ap == bp) goto done;
-    if (redp2p_endpoint_format("127.0.0.1", ap, ae) ||
-        redp2p_endpoint_format("127.0.0.1", bp, be)) goto done;
+    phase = "select index store";
+    if (!use_store("index")) goto done;
+    phase = "open first index";
+    status = fixture_index_open(&a, &oa);
+    if (status) goto done;
+    phase = "open second index";
+    status = fixture_index_open(&b, &ob);
+    if (status) goto done;
+    phase = "query distinct index ports";
+    status = kc_redp2p_index_port(a, &ap);
+    if (!status) status = kc_redp2p_index_port(b, &bp);
+    if (status) goto done;
+    if (ap == bp) {
+        fprintf(stderr, "Duplicate index port: %u\n", (unsigned)ap);
+        goto done;
+    }
+    phase = "format index endpoints";
+    status = redp2p_endpoint_format("127.0.0.1", ap, ae);
+    if (!status) status = redp2p_endpoint_format("127.0.0.1", bp, be);
+    if (status) goto done;
     snprintf(ah, sizeof(ah), "localhost:%u", (unsigned)ap);
     snprintf(bh, sizeof(bh), "localhost:%u", (unsigned)bp);
-    if (redp2p_role_address("storage", ah, aa) ||
-        redp2p_role_address("storage", bh, ba) ||
-        kc_redp2p_index_instances(&instances, &count) || count != 2 ||
+    phase = "format publication addresses";
+    status = redp2p_role_address("storage", ah, aa);
+    if (!status) status = redp2p_role_address("storage", bh, ba);
+    if (status) goto done;
+    phase = "enumerate independent indexes";
+    status = kc_redp2p_index_instances(&instances, &count);
+    if (status || count != 2 ||
         strcmp(instances[0].endpoint, instances[1].endpoint) >= 0 ||
         (strcmp(instances[0].endpoint, ae) &&
             strcmp(instances[1].endpoint, ae)) ||
         (strcmp(instances[0].endpoint, be) &&
-            strcmp(instances[1].endpoint, be)) ||
-        !identity_present(ae, "alpha", 0, 1, 2) ||
-        !identity_present(be, "zeta", 0, 1, 2) ||
-        kc_redp2p_index_contracts("127.0.0.1:1", &items, &count) !=
-            KC_REDP2P_NOT_FOUND || items || count ||
-        kc_redp2p_index_delete(ae, "missing") != KC_REDP2P_NOT_FOUND)
+            strcmp(instances[1].endpoint, be))) {
+        fprintf(stderr, "Index snapshot: expected %s and %s, got %zu\n",
+            ae, be, count);
+        for (size_t i = 0; instances && i < count; ++i)
+            fprintf(stderr, "Index endpoint: %s\n", instances[i].endpoint);
         goto done;
+    }
+    phase = "first index VIP snapshot";
+    if (!identity_present(ae, "alpha", 0, 1, 2)) goto done;
+    phase = "second index VIP snapshot";
+    if (!identity_present(be, "zeta", 0, 1, 2)) goto done;
+    phase = "absent index contracts";
+    status = kc_redp2p_index_contracts("127.0.0.1:1", &items, &count);
+    if (status != KC_REDP2P_NOT_FOUND || items || count) goto done;
+    phase = "absent index identity";
+    status = kc_redp2p_index_delete(ae, "missing");
+    if (status != KC_REDP2P_NOT_FOUND) goto done;
+    status = KC_REDP2P_OK;
     phase = "first VIP publisher";
     p.index = ah;
     p.id = "storage";
