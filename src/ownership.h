@@ -127,7 +127,6 @@ int redp2p_owner_lock(void **out);
  */
 void redp2p_owner_unlock(void *owner);
 
-
 /**
  * Lock one private coordination file; shared holders may coexist.
  * @return Public status.
