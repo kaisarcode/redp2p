@@ -56,6 +56,16 @@ ownership, and reconcile before serving requests. Ensure exclusive
 index ownership and do not use untagged transient credentials as durable
 ownership. Preserve the private STUN admission requirements.
 
+The agreed ordinary identity inactivity policy defaults to 180 days.
+It is configurable and explicitly disableable. Enrollment initializes
+the deadline; successful activated leases and authenticated renewals
+refresh durable last activity. Lease expiry does not itself revoke
+ownership. Startup and periodic maintenance reclaim expired ordinary
+IDs only after successful Pact revocation. VIP ownership and
+reservations remain indefinite. Expired contracts must fail resume
+without silent replacement. See the lifetime section in PLAN.md.
+This policy is planned, not yet implemented.
+
 ## Validation
 
 The libpact release is published and its tag is verified. The first

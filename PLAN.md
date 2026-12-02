@@ -150,11 +150,35 @@ and lifecycle behavior.
 
 Separate durable index ownership, local publisher identities, durable
 peer trust, live publication leases, pending rendezvous and live
-channels. Only explicit contract deletion revokes durable trust.
-Process close, index shutdown, network interruption, lease expiry,
-mapping expiry and channel close retire transient state only.
+channels. Durable trust is revoked by explicit deletion or by the
+index's ordinary identity inactivity policy. Process close, index
+shutdown, network interruption, lease expiry, mapping expiry and channel
+close retire transient state only.
 
-Ordinary IDs remain allocated while offline. A resumed publication
+Ordinary identities expire after 180 days without a successful activated
+lease or authenticated lease renewal, by default. Enrollment initializes
+the inactivity deadline. Make this duration configurable at the index;
+an explicit disabled policy retains ordinary identities indefinitely.
+VIP identities and reservations never expire through inactivity.
+Store the last qualifying activity as a durable UTC timestamp. Do not
+derive inactivity from process uptime or the transient lease deadline.
+Persist successful activity before acknowledging activation or renewal.
+An unauthenticated request, failed activation, resume challenge or
+failed renewal does not extend retention.
+
+Reconcile expired ordinary identities during startup and periodic
+maintenance, under the same registry mutation discipline as admission
+and explicit deletion. Revoke their Pact contracts durably before
+releasing their IDs. Do not release an ID when revocation fails.
+Retain valid active leases and reject expired ownership at resume,
+including when periodic cleanup has not run yet. Use a controllable
+clock in tests; handle backward clock movement without unsigned
+underflow or premature expiration. A publisher holding an expired
+contract receives an explicit failure and must request a new identity.
+Never silently enroll a replacement.
+
+Ordinary IDs remain allocated while offline until their inactivity
+deadline or explicit deletion. A resumed publication
 obtains new mapping evidence and STUN credentials and cannot be
 discovered until activated. Permit at most one active publication
 per identity. Existing transient grants and channel states must not
@@ -172,7 +196,8 @@ Deletion is scoped to the local role and exact contract:
 The other endpoint may retain a stale contract after unilateral
 deletion. It cannot authenticate against a revoked Pact relationship.
 A local publisher deletion does not free the index's persistent
-allocation; the index administrator can remove that orphan explicitly.
+allocation immediately; the inactivity policy or explicit index
+administration can reclaim that orphan.
 Direct channels already established at other endpoints are independent
 of the index; index revocation immediately prevents new signaling.
 
@@ -195,7 +220,9 @@ role mutations and owns its enrollment and revocation policy.
 
 Store role, canonical index authority where applicable, ID, relationship
 kind, VIP flag and lifecycle phase in an exact bounded versioned binary
-record. Derive local and remote UIDs and cryptographic state from the
+record. Index ownership metadata also retains the last qualifying lease
+activity timestamp. Preserve compatibility with the metadata codec's
+existing record version or explicitly migrate it. Derive local and remote UIDs and cryptographic state from the
 Pact public inspection API. Never duplicate keys or store passwords
 in relationship metadata. Preserve VIP policy separately as
 administrator-owned configuration.
@@ -251,7 +278,8 @@ initial index identity limit: 4096. Retain the existing 512 publication
 and 4096 pending defaults. Reserve appropriate capacity for VIP owners.
 New identity admission must not exhaust resume capacity or allow
 unbounded offline allocations; apply bounded admission and storage
-budgets. Never expire a durable identity solely because it is offline.
+budgets. Reclaim ordinary identities only through the configured
+inactivity policy or explicit deletion, independently of lease expiry.
 
 ## Public API projection
 

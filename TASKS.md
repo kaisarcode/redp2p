@@ -15,7 +15,12 @@
     admission, durable confirmed enrollment, replay-safe resume and
     separate capacity. Test rejection of arbitrary names, collisions,
     entropy failure, VIP credentials, lost responses, concurrent owners,
-    offline expiry and index restart.
+    offline expiry and index restart. Implement configurable ordinary
+    identity retention (180 days by default, explicit disable), durable
+    lease activity, startup and periodic expiration, safe reclamation
+    after revocation, and indefinite VIP retention. Test expiration
+    boundaries, renewal, restart, disabled policy, clock rollback,
+    failed revocation and rejection of expired ownership.
 - [ ] Implement persistent publisher contracts, explicit resume by
     address and immutable address queries for publisher and bridge
     handles. Test multiple identities, close, restart, lost lease,
