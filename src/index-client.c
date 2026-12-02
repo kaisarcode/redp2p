@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "index-client.h"
+#include "store.h"
 #include "libnetl.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -504,7 +505,7 @@ static int register_request(const redp2p_index_target *target,
     size_t size, count, proof_size = 0;
     void *proof = NULL;
     redp2p_field challenge = {0};
-    int rc = redp2p_registration_encode(reg, wire, sizeof(wire), &size);
+    int rc = redp2p_intent_encode(reg, wire, sizeof(wire), &size);
     if (rc) return rc;
     redp2p_field fields[] = {bytes(1, &op, 1), bytes(2, wire, size)};
     rc = redp2p_index_request(target, REDP2P_OP_CHALLENGE, 0, 1,
@@ -568,9 +569,11 @@ static int nonce(uint64_t *out) {
  */
 static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
     uint8_t op, redp2p_index_reply *reply) {
-    redp2p_field fields[2];
+    redp2p_field fields[3];
     size_t n;
-    if (redp2p_payload_decode(fields, 2, reply->body, reply->size, &n) || n != 2 ||
+    int publisher = op == REDP2P_OP_REGISTER;
+    if (redp2p_payload_decode(fields, 3, reply->body, reply->size, &n) ||
+        n != (publisher ? 3u : 2u) ||
         fields[0].id != 1 || fields[1].id != 2 ||
         fields[0].type != REDP2P_FIELD_BYTES ||
         fields[1].type != REDP2P_FIELD_BYTES ||
@@ -578,6 +581,17 @@ static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
         memchr(fields[0].value, 0, fields[0].size) ||
         !fields[1].size || fields[1].size > 1024 ||
         memchr(fields[1].value, 0, fields[1].size)) return KC_REDP2P_EPROTO;
+    int vip = publisher && grant->publication[0];
+    if (publisher) {
+        char id[KC_REDP2P_ID_MAX + 1];
+        if (fields[2].id != 3 || fields[2].type != REDP2P_FIELD_BYTES ||
+            redp2p_id_normalize(id, (const char *)fields[2].value,
+                fields[2].size) ||
+            (vip && strcmp(grant->publication, id)) ||
+            (!vip && strlen(id) != REDP2P_ASSIGNED_ID_SIZE))
+            return KC_REDP2P_EPROTO;
+        strcpy(grant->publication, id);
+    }
     char code[1025] = {0}, *confirmation = NULL;
     memcpy(grant->local, fields[0].value, KC_PACT_UID_SIZE);
     memcpy(code, fields[1].value, fields[1].size);
@@ -587,6 +601,20 @@ static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
         grant->connection, 1, 0, 3, op, 0};
     void *sealed = NULL;
     int rc = nonce(&bind.nonce);
+    if (!rc && publisher) {
+        redp2p_contract contract = {0};
+        contract.role = REDP2P_STORE_PUBLISHER;
+        contract.kind = REDP2P_CONTRACT_PUBLICATION;
+        contract.phase = REDP2P_CONTRACT_PREPARED;
+        contract.vip = vip;
+        strcpy(contract.uid, grant->remote);
+        strcpy(contract.id, grant->publication);
+        rc = redp2p_store_authority(target->authority, contract.authority);
+        if (!rc) rc = redp2p_store_prepare(grant->trust, &contract);
+        if (!rc) rc = redp2p_store_commit(grant->trust,
+            contract.role, contract.uid);
+        if (!rc) grant->persistent = 1;
+    }
     if (!rc) rc = redp2p_control_seal(grant->trust, &bind, "bind", 4, &sealed, &n);
     if (!rc) {
         redp2p_field f[] = {bytes(5, grant->local, KC_PACT_UID_SIZE),
@@ -602,6 +630,97 @@ static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
 }
 
 /**
+ * Locate the persistent local contract of an explicit publisher address.
+ * @return Public status.
+ */
+static int owner_contract(const redp2p_index_target *target, kc_pact_t *trust,
+    const char *id, redp2p_contract *out) {
+    char authority[REDP2P_STORE_AUTHORITY];
+    int rc = redp2p_store_authority(target->authority, authority);
+    if (rc) return rc;
+    redp2p_contract *items = NULL;
+    size_t count = 0;
+    rc = redp2p_store_list(trust, REDP2P_STORE_PUBLISHER, &items, &count);
+    if (rc) return rc;
+    rc = KC_REDP2P_NOT_FOUND;
+    for (size_t i = 0; i < count; ++i) {
+        redp2p_contract *c = &items[i];
+        if (c->kind != REDP2P_CONTRACT_PUBLICATION ||
+            strcmp(c->id, id) || strcmp(c->authority, authority)) continue;
+        if (rc != KC_REDP2P_NOT_FOUND || c->phase != REDP2P_CONTRACT_READY ||
+            c->pact_state != KC_PACT_CONFIRMED) {
+            rc = KC_REDP2P_ESTORE;
+            break;
+        }
+        *out = *c;
+        rc = KC_REDP2P_OK;
+    }
+    free(items);
+    return rc;
+}
+
+/**
+ * Authenticate persistent ownership in a new lease context.
+ * @return Public status.
+ */
+static int resume_owner(const redp2p_index_target *target,
+    redp2p_index_grant *grant, const redp2p_registration *reg,
+    const redp2p_contract *owner, redp2p_index_reply *reply) {
+    uint8_t wire[REDP2P_INTENT_MAX];
+    size_t size, count;
+    int rc = redp2p_intent_encode(reg, wire, sizeof(wire), &size);
+    if (rc) return rc;
+    redp2p_field fields[] = {bytes(9, wire, size),
+        bytes(10, owner->local, KC_PACT_UID_SIZE),
+        bytes(11, owner->uid, KC_PACT_UID_SIZE), {0}};
+    rc = redp2p_index_request(target, REDP2P_OP_REGISTER, 0, 4,
+        fields, 3, reply);
+    if (!rc) rc = reply_status(reply);
+    if (rc) return rc;
+    redp2p_field challenge;
+    if (redp2p_payload_decode(&challenge, 1, reply->body, reply->size,
+        &count) || count != 1 || challenge.id != 1 ||
+        challenge.type != REDP2P_FIELD_BYTES ||
+        challenge.size != sizeof(grant->session)) return KC_REDP2P_EPROTO;
+    memcpy(grant->session, challenge.value, sizeof(grant->session));
+    redp2p_control record = {owner->local, owner->uid, owner->id, "",
+        1, 0, 5, REDP2P_OP_REGISTER, 0};
+    void *sealed = NULL;
+    size_t length = 0;
+    rc = nonce(&record.nonce);
+    if (!rc) rc = redp2p_control_seal_session(grant->trust, &record,
+        grant->session, wire, size, &sealed, &length);
+    if (!rc) {
+        fields[3] = bytes(12, sealed, length);
+        rc = request_retry(target, REDP2P_OP_REGISTER, 0, 5,
+            fields, 4, 1, reply);
+    }
+    kc_pact_free(sealed);
+    if (!rc) rc = reply_status(reply);
+    if (rc) return rc;
+    redp2p_field response;
+    if (redp2p_payload_decode(&response, 1, reply->body, reply->size,
+        &count) || count != 1 || response.id != 1 ||
+        response.type != REDP2P_FIELD_BYTES) return KC_REDP2P_EPROTO;
+    record.sender = owner->uid;
+    record.recipient = owner->local;
+    record.status = REDP2P_WIRE_OK;
+    void *proof = NULL;
+    rc = redp2p_control_read_session(grant->trust, &record, grant->session,
+        response.value, response.size, &proof, &length);
+    if (!rc && (length != 6 || memcmp(proof, "resume", 6)))
+        rc = KC_REDP2P_EAUTH;
+    kc_pact_free(proof);
+    if (rc) return rc;
+    grant->remote = malloc(KC_PACT_UID_SIZE + 1);
+    if (!grant->remote) return KC_REDP2P_ENOMEM;
+    strcpy(grant->remote, owner->uid);
+    strcpy(grant->local, owner->local);
+    grant->resumed = grant->persistent = 1;
+    return KC_REDP2P_OK;
+}
+
+/**
  * Establish one index relationship without activating its remote grant.
  * @return Public status.
  */
@@ -609,13 +728,14 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
     const redp2p_registration *registration, const char *connection,
     const char *password, redp2p_index_grant *grant) {
     if (!target || !trust || !registration || !grant || grant->remote ||
-        !identifier(registration->id, 1) ||
-        (connection && *connection && !identifier(connection, 32)))
+        (registration->id[0] && !identifier(registration->id, 1)) ||
+        (connection && *connection &&
+        (!registration->id[0] || !identifier(connection, 32))))
         return KC_REDP2P_EINVAL;
     memset(grant, 0, sizeof(*grant));
     grant->trust = trust;
-    if (redp2p_id_normalize(grant->publication, registration->id,
-        strlen(registration->id))) return KC_REDP2P_EINVAL;
+    if (registration->id[0] && redp2p_id_normalize(grant->publication,
+        registration->id, strlen(registration->id))) return KC_REDP2P_EINVAL;
     if (connection) strcpy(grant->connection, connection);
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     if (!reply) return KC_REDP2P_ENOMEM;
@@ -623,11 +743,18 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
     redp2p_registration intent = *registration;
     intent.count = 0;
     memset(intent.candidates, 0, sizeof(intent.candidates));
-    int rc = consumer ? punch_request(target, grant->publication,
-        grant->connection, reply) : register_request(target, &intent,
-        password, reply);
-    if (!rc) rc = confirm(target, grant,
-        consumer ? REDP2P_OP_PUNCH_REQ : REDP2P_OP_REGISTER, reply);
+    redp2p_contract owner;
+    int rc = !consumer && grant->publication[0] ?
+        owner_contract(target, trust, grant->publication, &owner) :
+        KC_REDP2P_NOT_FOUND;
+    if (!rc) rc = resume_owner(target, grant, &intent, &owner, reply);
+    else if (rc == KC_REDP2P_NOT_FOUND) {
+        rc = consumer ? punch_request(target, grant->publication,
+            grant->connection, reply) : register_request(target, &intent,
+            password, reply);
+        if (!rc) rc = confirm(target, grant,
+            consumer ? REDP2P_OP_PUNCH_REQ : REDP2P_OP_REGISTER, reply);
+    }
     free(reply);
     if (rc) {
         int cleanup = redp2p_index_grant_close(grant);
@@ -650,7 +777,8 @@ static int command_reply(redp2p_index_grant *grant, redp2p_control *record,
     record->sender = grant->remote;
     record->recipient = grant->local;
     record->status = reply->status;
-    int rc = redp2p_control_read(grant->trust, record, field.value, field.size,
+    int rc = redp2p_control_read_session(grant->trust, record,
+        grant->resumed ? grant->session : NULL, field.value, field.size,
         body, length);
     return rc ? rc : reply_status(reply);
 }
@@ -676,7 +804,8 @@ int redp2p_index_command(const redp2p_index_target *target,
     void *sealed = NULL;
     size_t n;
     int rc = nonce(&record.nonce);
-    if (!rc) rc = redp2p_control_seal(grant->trust, &record, data, size, &sealed, &n);
+    if (!rc) rc = redp2p_control_seal_session(grant->trust, &record,
+        grant->resumed ? grant->session : NULL, data, size, &sealed, &n);
     if (rc) return rc;
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     if (!reply) {
@@ -896,9 +1025,13 @@ int redp2p_index_activate(const redp2p_index_target *target,
  */
 int redp2p_index_grant_close(redp2p_index_grant *grant) {
     if (!grant) return KC_REDP2P_EINVAL;
-    if (grant->remote && kc_pact_revoke(grant->trust, grant->remote))
-        return KC_REDP2P_EAUTH;
-    kc_pact_free(grant->remote);
+    if (grant->remote && !grant->persistent) {
+        int rc = kc_pact_revoke(grant->trust, grant->remote);
+        if (rc != KC_PACT_OK && rc != KC_PACT_NOT_FOUND)
+            return KC_REDP2P_ESTORE;
+    }
+    if (grant->resumed) free(grant->remote);
+    else kc_pact_free(grant->remote);
     memset(grant, 0, sizeof(*grant));
     return KC_REDP2P_OK;
 }

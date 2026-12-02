@@ -74,4 +74,18 @@ int redp2p_registration_encode(const redp2p_registration *registration,
 int redp2p_registration_decode(redp2p_registration *out,
     const uint8_t *wire, size_t size);
 
+/**
+ * Encode an inactive admission intent, allowing an unassigned identifier.
+ * @return Public status.
+ */
+int redp2p_intent_encode(const redp2p_registration *registration,
+    uint8_t *out, size_t capacity, size_t *size);
+
+/**
+ * Decode an inactive admission intent, allowing an unassigned identifier.
+ * @return Public status.
+ */
+int redp2p_intent_decode(redp2p_registration *out, const uint8_t *wire,
+    size_t size);
+
 #endif

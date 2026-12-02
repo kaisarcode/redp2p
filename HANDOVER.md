@@ -28,12 +28,12 @@ and recovery requires exclusive role ownership.
 
 ## Existing runtime
 
-The index currently stores active grants in memory and revokes Pact
-credentials when grants expire or are removed. The publisher currently
-requests a caller-selected publication ID and enrolls on open.
-Peer relationships are scoped to individual channels. The current CLI
-prints port=N for all three roles. The metadata module is available
-for subsequent runtime integration; existing public behavior is unchanged.
+The index allocates ordinary IDs and retains confirmed Pact owners
+independently of active grants. Named registration requires configured
+VIP credentials. Explicit addresses resume persistent ownership through
+a fresh challenge and session-bound control. Peer relationships remain
+scoped to individual channels. The CLI still prints port=N; public
+address and management projection remain separate tasks.
 
 ## Identifier policy
 
@@ -48,13 +48,10 @@ The user confirmed local validation of `78d0763d`.
 
 ## Next increment
 
-Implement the second task: separate index ownership from active leases
-and implement assigned ordinary identifiers, VIP policy, persistent
-enrollment and authenticated resume. Integrate prepared contract records
-before confirming enrollment, commit them before acknowledging successful
-ownership, and reconcile before serving requests. Ensure exclusive
-index ownership and do not use untagged transient credentials as durable
-ownership. Preserve the private STUN admission requirements.
+The second task now integrates assigned IDs, durable ownership, private
+STUN activation, activity renewal, exclusive index runtime ownership
+and session-bound resume. Persisting unused VIP reservation definitions
+independently of startup configuration remains outstanding.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
@@ -71,16 +68,18 @@ release after successful Pact revocation. The RDP2 metadata codec
 stores UTC activity and reads legacy RDP1 records using Pact timestamps
 for index owners. Tests use real Pact relationships and explicit clock
 values. This module requires an exclusive role owner and serialized
-operations. Its integration into index admission, authenticated lease
-renewal, restart cleanup and the resume protocol is still pending.
-Do not expose the retention option before wiring its behavior.
+operations. Index admission, authenticated lease renewal, restart expiration and
+resume are integrated. C options select identity capacity and retention
+independently of transient leases. CLI and JavaScript option projection
+remain separate tasks.
 
 ## Validation
 
 The libpact release is published and its tag is verified. The first
 REDP2P task and the identifier policy change have been locally
 validated by the user. The user confirmed KCS, builds and native/Wine validation of the
-ownership registry and retention tests at `06316975`. No REDP2P release
+ownership registry and retention tests at `06316975`. The integrated
+protocol and tests await local validation. No REDP2P release
 metadata or tags have changed.
 
 ```sh

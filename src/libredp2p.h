@@ -286,6 +286,9 @@ typedef struct {
     size_t vip_count;
     size_t reserved_seats;
     size_t max_publications;
+    size_t max_identities;
+    uint64_t identity_ttl_seconds;
+    int identity_ttl_disabled;
     size_t max_pending;
     size_t max_request_bytes;
     unsigned lease_ms;

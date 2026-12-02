@@ -45,6 +45,11 @@ static uint64_t now_ms(void) {
 static int validate(const redp2p_registration *registration) {
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t size;
+    if (!registration->id[0]) {
+        redp2p_registration intent = *registration;
+        intent.count = 0;
+        return redp2p_intent_encode(&intent, wire, sizeof(wire), &size);
+    }
     return redp2p_registration_encode(registration, wire, sizeof(wire), &size);
 }
 
@@ -91,6 +96,7 @@ static int activate(redp2p_publication *pub) {
     int rc = redp2p_candidates_collect(pub->direct, &pub->registration);
     if (!rc) rc = redp2p_index_enroll(pub->target, pub->trust,
         &pub->registration, "", pub->password, &pub->grant);
+    if (!rc) strcpy(pub->registration.id, pub->grant.publication);
     unsigned duration;
     if (!rc) rc = redp2p_candidates_activate(pub->target, &pub->grant,
         pub->direct, &pub->registration, deadline, &duration);
@@ -248,8 +254,8 @@ int redp2p_publication_open(redp2p_publication *pub,
     pub->direct = direct;
     pub->password = password;
     pub->registration = *registration;
-    if (redp2p_id_normalize(pub->registration.id, registration->id,
-        strlen(registration->id))) return KC_REDP2P_EINVAL;
+    if (registration->id[0] && redp2p_id_normalize(pub->registration.id,
+        registration->id, strlen(registration->id))) return KC_REDP2P_EINVAL;
     rc = activate(pub);
     if (rc) {
         int cleanup = redp2p_publication_close(pub);

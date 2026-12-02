@@ -1175,14 +1175,15 @@ static void stop_runtime(runtime *r) {
 static int configure(runtime *r, const char *index, const char *id,
     int mode, const char *password,
     size_t limit, unsigned timeout) {
-    if (!id || !*id || strlen(id) > KC_REDP2P_ID_MAX ||
+    if ((!r->publishing && (!id || !*id)) ||
+        (id && strlen(id) > KC_REDP2P_ID_MAX) ||
         (mode && mode != KC_REDP2P_TCP && mode != KC_REDP2P_UDP) ||
         (r->publishing && !mode) || limit > 64u * QUEUE_DEFAULT)
         return KC_REDP2P_EINVAL;
     r->limit = limit ? limit : QUEUE_DEFAULT;
     r->timeout = timeout ? timeout : CONNECT_DEFAULT;
     if (r->timeout > CONNECT_DEFAULT) r->timeout = CONNECT_DEFAULT;
-    if (redp2p_id_normalize(r->registration.id, id, strlen(id)))
+    if (id && *id && redp2p_id_normalize(r->registration.id, id, strlen(id)))
         return KC_REDP2P_EINVAL;
     r->registration.mode = (uint8_t)mode;
     r->registration.port = 1;
@@ -1232,6 +1233,7 @@ static int publisher_start(runtime *r) {
         REDP2P_SESSION_PUBLISHER, r->capacity);
     if (!rc) rc = redp2p_publication_open(&r->publication, &r->target,
         r->trust, r->direct, &r->registration, r->password);
+    if (!rc) r->registration = r->publication.registration;
     return rc;
 }
 

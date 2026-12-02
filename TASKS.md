@@ -26,8 +26,9 @@
     The private ownership registry and versioned activity metadata are
     implemented with real Pact storage tests and locally validated by
     the user at `06316975` (KCS, build, native and Wine). Index admission,
-    lease integration, exclusive process ownership and resume remain
-    pending; do not mark this task complete yet.
+    lease integration, exclusive runtime ownership and authenticated
+    resume are implemented. Native and Wine execution is pending.
+    Persistent unused VIP reservation configuration remains outstanding.
 - [ ] Implement persistent publisher contracts, explicit resume by
     address and immutable address queries for publisher and bridge
     handles. Test multiple identities, close, restart, lost lease,

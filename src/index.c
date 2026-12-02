@@ -20,6 +20,8 @@
 #include "libnetl.h"
 #include "libstun.h"
 #include "index-client.h"
+#include "ownership.h"
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -93,6 +95,10 @@ typedef struct grant {
     int delivered;
     int snapshot_posted;
     int vip;
+    int managed;
+    int confirmed;
+    int resumed;
+    uint8_t session[REDP2P_CONTROL_SESSION];
     redp2p_bucket rate;
     buffer mail[2];
 } grant;
@@ -104,6 +110,15 @@ typedef struct {
     buffer entity;
     uint64_t deadline;
 } challenge;
+
+typedef struct {
+    char remote[KC_PACT_UID_SIZE + 1];
+    char source[48];
+    uint8_t intent[REDP2P_INTENT_MAX];
+    size_t size;
+    uint8_t session[REDP2P_CONTROL_SESSION];
+    uint64_t deadline;
+} resume_challenge;
 
 typedef struct {
     char remote[KC_PACT_UID_SIZE + 1];
@@ -139,6 +154,10 @@ struct kc_redp2p_index {
     atomic_int ready;
     atomic_int failed;
     kc_pact_t *trust;
+    redp2p_owners *owners;
+    void *owner_lock;
+    uint64_t owner_sweep;
+    resume_challenge resumes[256];
     grant *grants;
     challenge challenges[256];
     redp2p_source_rate sources[4096];
@@ -184,6 +203,15 @@ static uint64_t now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (unsigned long)ts.tv_nsec / 1000000;
 #endif
+}
+
+/**
+ * Read the durable activity clock in UTC seconds.
+ * @return Timestamp or zero on failure.
+ */
+static uint64_t wall_time(void) {
+    time_t now = time(NULL);
+    return now > 0 ? (uint64_t)now : 0;
 }
 
 /**
@@ -356,8 +384,16 @@ static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
     g->deadline = 0;
     clear_challenge(idx, g);
     clear_credential(idx, g);
-    if (g->remote[0] && kc_pact_revoke(idx->trust, g->remote)) {
-        atomic_store(&idx->error_status, KC_REDP2P_EAUTH);
+    int rc = KC_REDP2P_OK;
+    if (g->remote[0] && g->managed && !g->confirmed)
+        rc = redp2p_owners_revoke(idx->owners, g->remote);
+    else if (g->remote[0] && !g->managed) {
+        int status = kc_pact_revoke(idx->trust, g->remote);
+        if (status != KC_PACT_OK && status != KC_PACT_NOT_FOUND)
+            rc = KC_REDP2P_ESTORE;
+    }
+    if (rc) {
+        atomic_store(&idx->error_status, rc);
         return 0;
     }
     for (size_t i = 0; i < 64; ++i)
@@ -420,6 +456,18 @@ static int eligible(const grant *g, uint64_t now) {
 }
 
 /**
+ * Check whether a retained owner has a valid active lease.
+ * @return Nonzero for an eligible publication.
+ */
+static int owner_live(const char *id, void *context) {
+    kc_redp2p_index_t *idx = context;
+    for (grant *g = idx->grants; g; g = g->next)
+        if (!g->connection[0] && !strcmp(g->registration.id, id) &&
+            eligible(g, now_ms())) return 1;
+    return 0;
+}
+
+/**
  * Retire expired grants and suspend invalid activation without extending TTL.
  * @return void.
  */
@@ -454,6 +502,32 @@ static void prune(kc_redp2p_index_t *idx, uint64_t now) {
     for (size_t i = 0; i < 64; ++i)
         if (idx->cache[i].expires && idx->cache[i].expires <= now)
             evict(idx, &idx->cache[i]);
+    for (size_t i = 0; i < 256; ++i)
+        if (idx->resumes[i].deadline <= now)
+            memset(&idx->resumes[i], 0, sizeof(idx->resumes[i]));
+    if (idx->owners && now >= idx->owner_sweep) {
+        uint64_t wall = wall_time();
+        idx->owner_sweep = now + 1000;
+        for (grant *g = idx->grants; g; g = g->next) {
+            redp2p_contract owner;
+            if (g->managed && g->confirmed && !eligible(g, now) &&
+                redp2p_owners_get(idx->owners, g->registration.id,
+                    wall, &owner) == KC_REDP2P_NOT_FOUND)
+                g->deadline = 0;
+        }
+        for (grant *g = idx->grants; g; g = g->next)
+            if (g->owner && !g->owner->deadline) {
+                g->owner = NULL;
+                g->deadline = 0;
+            }
+        grant **expired = &idx->grants;
+        while (*expired) {
+            if (!(*expired)->deadline && remove_grant(idx, expired)) continue;
+            expired = &(*expired)->next;
+        }
+        int rc = redp2p_owners_expire(idx->owners, wall, owner_live, idx);
+        if (rc) atomic_store(&idx->error_status, rc);
+    }
 }
 
 /**
@@ -480,7 +554,7 @@ static int issue(kc_redp2p_index_t *idx, const char *source,
     size_t issued = 0;
     if (n != 2 || !layout(f, n, 1) || f[0].size != 1 ||
         f[0].value[0] != REDP2P_OP_REGISTER ||
-        redp2p_registration_decode(&r, f[1].value, f[1].size) || r.count)
+        redp2p_intent_decode(&r, f[1].value, f[1].size))
         return KC_REDP2P_EPROTO;
     if (!idx->effort) return KC_REDP2P_OK;
     for (size_t i = 0; i < 256; ++i) {
@@ -570,11 +644,30 @@ static int invite(kc_redp2p_index_t *idx, grant *g, uint8_t *reply,
         return KC_REDP2P_EAUTH;
     }
     memcpy(g->remote, remote, sizeof(g->remote));
+    int publisher = !g->connection[0];
+    int rc = KC_REDP2P_OK;
+    if (publisher) {
+        redp2p_contract owner;
+        rc = redp2p_owners_prepare(idx->owners, remote,
+            g->registration.id, &owner);
+        if (rc) {
+            kc_pact_revoke(idx->trust, remote);
+            kc_pact_free(remote);
+            kc_pact_free(code);
+            free(g);
+            return rc;
+        }
+        strcpy(g->registration.id, owner.id);
+        g->vip = owner.vip;
+        g->managed = 1;
+    }
     redp2p_field fields[] = {
         {1, REDP2P_FIELD_BYTES, (uint8_t *)remote, strlen(remote)},
-        {2, REDP2P_FIELD_BYTES, (uint8_t *)code, strlen(code)}
+        {2, REDP2P_FIELD_BYTES, (uint8_t *)code, strlen(code)},
+        {3, REDP2P_FIELD_BYTES, (uint8_t *)g->registration.id,
+            strlen(g->registration.id)}
     };
-    int rc = redp2p_payload_encode(reply, cap, fields, 2, size);
+    rc = redp2p_payload_encode(reply, cap, fields, publisher ? 3 : 2, size);
     g->deadline = now_ms() + PENDING_MS;
     g->next = idx->grants;
     idx->grants = g;
@@ -597,7 +690,7 @@ static int register_intent(kc_redp2p_index_t *idx, const char *source,
     int vip = 0;
     size_t ordinary = 0;
     if (n != 4 || !layout(f, n, 1) ||
-        redp2p_registration_decode(&intent, f[0].value, f[0].size) || intent.count)
+        redp2p_intent_decode(&intent, f[0].value, f[0].size))
         return KC_REDP2P_EPROTO;
     for (size_t i = 0; i < idx->vip_count; ++i) {
         if (!strcmp(idx->vips[i].id, intent.id)) {
@@ -606,6 +699,7 @@ static int register_intent(kc_redp2p_index_t *idx, const char *source,
             break;
         }
     }
+    if (intent.id[0] && !vip) return KC_REDP2P_EAUTH;
     if (!password_matches(password, &f[1])) return KC_REDP2P_EAUTH;
     int rc = consume(idx, source, f, f + 2);
     if (rc) return rc;
@@ -667,7 +761,7 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
         if (matches(f, p->remote)) g = p;
         else if (matches(&f[1], p->local)) return KC_REDP2P_EAUTH;
     }
-    if (!g || !g->deadline ||
+    if (!g || !g->deadline || g->resumed ||
         (g->connection[0] != 0) != (request->operation == REDP2P_OP_PUNCH_REQ))
         return KC_REDP2P_EAUTH;
     if (g->local[0]) {
@@ -706,8 +800,12 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
             &proof, &length);
         if (!rc && (length != 4 || memcmp(proof, "bind", 4))) rc = KC_REDP2P_EAUTH;
         kc_pact_free(proof);
-        if (!rc) memcpy(g->local, local, sizeof(local));
-        else g->deadline = 0;
+        if (!rc && g->managed)
+            rc = redp2p_owners_commit(idx->owners, g->remote, wall_time());
+        if (!rc) {
+            memcpy(g->local, local, sizeof(local));
+            g->confirmed = g->managed;
+        } else g->deadline = 0;
     }
     if (rc) free(item.request.bytes);
     else {
@@ -719,6 +817,143 @@ static int confirm(kc_redp2p_index_t *idx, const redp2p_message *request,
         remember(idx, &item);
     }
     return rc;
+}
+
+/**
+ * Reopen persistent ownership using a fresh Pact-bound challenge.
+ * @return Public status.
+ */
+static int resume(kc_redp2p_index_t *idx, const char *source,
+    const redp2p_message *request, const redp2p_field *f, size_t n,
+    uint8_t *reply, size_t cap, size_t *size) {
+    redp2p_registration intent;
+    redp2p_contract owner;
+    if ((n != 3 && n != 4) || !layout(f, n, 9) ||
+        f[1].size != KC_PACT_UID_SIZE || f[2].size != KC_PACT_UID_SIZE ||
+        redp2p_intent_decode(&intent, f[0].value, f[0].size) || !intent.id[0])
+        return KC_REDP2P_EPROTO;
+    int rc = redp2p_owners_get(idx->owners, intent.id, wall_time(), &owner);
+    if (rc) return rc;
+    if (!matches(f + 1, owner.uid) || !matches(f + 2, owner.local))
+        return KC_REDP2P_EAUTH;
+    if (n == 4) {
+        for (size_t i = 0; i < 64; ++i) {
+            cached *c = &idx->cache[i];
+            if (c->request.bytes && c->operation == request->operation &&
+                c->correlation == request->sequence &&
+                !strcmp(c->remote, owner.uid) &&
+                c->request.size == request->payload_size &&
+                !memcmp(c->request.bytes, request->payload, c->request.size)) {
+                if (c->response.size > cap) return KC_REDP2P_EFULL;
+                memcpy(reply, c->response.bytes, c->response.size);
+                *size = c->response.size;
+                return KC_REDP2P_OK;
+            }
+        }
+    }
+    if (find_grant(idx, intent.id, "")) return KC_REDP2P_EEXIST;
+    if (idx->publications >= idx->max_publications) return KC_REDP2P_EFULL;
+    if (!owner.vip) {
+        size_t ordinary = 0;
+        for (grant *g = idx->grants; g; g = g->next)
+            if (!g->connection[0] && !g->vip) ++ordinary;
+        if (ordinary >= idx->max_publications - idx->reserved)
+            return KC_REDP2P_EFULL;
+    }
+    resume_challenge *slot = NULL, *available = NULL;
+    size_t issued = 0;
+    uint64_t now = now_ms();
+    for (size_t i = 0; i < 256; ++i) {
+        resume_challenge *c = &idx->resumes[i];
+        if (c->deadline <= now) available = c;
+        else {
+            if (!strcmp(c->source, source)) ++issued;
+            if (!strcmp(c->remote, owner.uid)) slot = c;
+        }
+    }
+    if (n == 3) {
+        if (slot && (strcmp(slot->source, source) ||
+            slot->size != f[0].size ||
+            memcmp(slot->intent, f[0].value, slot->size)))
+            return KC_REDP2P_EBUSY;
+        if (!slot) {
+            if (!available || issued >= 8) return KC_REDP2P_EFULL;
+            slot = available;
+            memset(slot, 0, sizeof(*slot));
+            rc = redp2p_stun_random(slot->session, sizeof(slot->session));
+            if (rc) return rc;
+            strcpy(slot->remote, owner.uid);
+            strcpy(slot->source, source);
+            memcpy(slot->intent, f[0].value, f[0].size);
+            slot->size = f[0].size;
+            slot->deadline = now + PENDING_MS;
+        }
+        redp2p_field field = {1, REDP2P_FIELD_BYTES,
+            slot->session, sizeof(slot->session)};
+        return redp2p_payload_encode(reply, cap, &field, 1, size);
+    }
+    if (!slot || strcmp(slot->source, source) || slot->size != f[0].size ||
+        memcmp(slot->intent, f[0].value, slot->size))
+        return KC_REDP2P_EAUTH;
+    redp2p_control record = {owner.uid, owner.local, owner.id, "",
+        0, 0, request->sequence, REDP2P_OP_REGISTER, 0};
+    void *proof = NULL;
+    size_t length = 0;
+    rc = redp2p_control_read_session(idx->trust, &record, slot->session,
+        f[3].value, f[3].size, &proof, &length);
+    if (!rc && (record.sequence != 1 || length != slot->size ||
+        memcmp(proof, slot->intent, length))) rc = KC_REDP2P_EAUTH;
+    kc_pact_free(proof);
+    if (rc) return rc;
+    record.sender = owner.local;
+    record.recipient = owner.uid;
+    record.status = REDP2P_WIRE_OK;
+    void *sealed = NULL;
+    rc = redp2p_control_seal_session(idx->trust, &record, slot->session,
+        "resume", 6, &sealed, &length);
+    if (!rc) {
+        redp2p_field field = {1, REDP2P_FIELD_BYTES, sealed, length};
+        rc = redp2p_payload_encode(reply, cap, &field, 1, size);
+    }
+    kc_pact_free(sealed);
+    if (rc) return rc;
+    if (request->payload_size + *size > CACHE_LIMIT)
+        return KC_REDP2P_ETOOBIG;
+    cached item = {0};
+    grant *g = calloc(1, sizeof(*g));
+    item.request.bytes = malloc(request->payload_size);
+    item.response.bytes = malloc(*size);
+    if (!g || !item.request.bytes || !item.response.bytes) {
+        free(g);
+        free(item.request.bytes);
+        free(item.response.bytes);
+        return KC_REDP2P_ENOMEM;
+    }
+    g->registration = intent;
+    g->managed = g->confirmed = g->resumed = 1;
+    g->vip = owner.vip;
+    g->deadline = now + PENDING_MS;
+    strcpy(g->remote, owner.uid);
+    strcpy(g->local, owner.local);
+    memcpy(g->session, slot->session, sizeof(g->session));
+    memset(slot, 0, sizeof(*slot));
+    for (size_t i = 0; i < 64; ++i)
+        if (!strcmp(idx->cache[i].remote, owner.uid))
+            evict(idx, &idx->cache[i]);
+    g->next = idx->grants;
+    idx->grants = g;
+    ++idx->publications;
+    strcpy(item.remote, g->remote);
+    item.operation = request->operation;
+    item.correlation = request->sequence;
+    item.status = REDP2P_WIRE_OK;
+    item.expires = g->deadline;
+    memcpy(item.request.bytes, request->payload, request->payload_size);
+    item.request.size = request->payload_size;
+    memcpy(item.response.bytes, reply, *size);
+    item.response.size = *size;
+    remember(idx, &item);
+    return KC_REDP2P_OK;
 }
 
 typedef struct {
@@ -1149,7 +1384,8 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
         0, 0, req->sequence, req->operation, 0};
     void *body;
     size_t length;
-    int rc = redp2p_control_read(idx->trust, &record, f[3].value, f[3].size,
+    int rc = redp2p_control_read_session(idx->trust, &record,
+        g->resumed ? g->session : NULL, f[3].value, f[3].size,
         &body, &length);
     if (rc) return rc;
     int fresh = record.sequence > g->sequence;
@@ -1164,12 +1400,15 @@ static int control(kc_redp2p_index_t *idx, const redp2p_message *req,
     int status = fresh ? prepare(idx, &m, &record, body, length, result,
         &result_size) : KC_REDP2P_EAUTH;
     kc_pact_free(body);
+    if (!status && g->managed && (m.activate || m.renew))
+        status = redp2p_owners_touch(idx->owners, g->remote, wall_time());
     if (status) result_size = 0;
     redp2p_protocol_status_from_public(status, &record.status);
     record.sender = g->local;
     record.recipient = g->remote;
     buffer sealed = {0};
-    rc = redp2p_control_seal(idx->trust, &record, result, result_size,
+    rc = redp2p_control_seal_session(idx->trust, &record,
+        g->resumed ? g->session : NULL, result, result_size,
         &sealed.bytes, &sealed.size);
     erase(result, sizeof(result));
     if (!rc) {
@@ -1306,6 +1545,9 @@ static int dispatch(void *context, const char *source, int protected_path,
     else if (!protected_path) rc = KC_REDP2P_EAUTH;
     else if (req->operation == REDP2P_OP_REGISTER || req->operation == REDP2P_OP_PUNCH_REQ) {
         if (n && fields[0].id == 5) rc = confirm(idx, req, fields, n);
+        else if (req->operation == REDP2P_OP_REGISTER && n &&
+            fields[0].id == 9)
+            rc = resume(idx, source, req, fields, n, reply, cap, size);
         else if (req->operation == REDP2P_OP_REGISTER)
             rc = register_intent(idx, source, fields, n, reply, cap, size);
         else rc = punch(idx, source, fields, n, reply, cap, size);
@@ -1616,7 +1858,9 @@ static void destroy(kc_redp2p_index_t *idx) {
     }
     for (size_t i = 0; i < 64; ++i) evict(idx, &idx->cache[i]);
     for (size_t i = 0; i < 256; ++i) kc_pow_free(idx->challenges[i].entity.bytes);
+    redp2p_owners_close(idx->owners);
     kc_pact_close(idx->trust);
+    redp2p_owner_unlock(idx->owner_lock);
     erase(idx->password, sizeof(idx->password));
     if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(reservation));
     free(idx->vips);
@@ -1665,7 +1909,9 @@ static WORKER_RESULT maintain(void *context) {
 static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o) {
     idx->max_publications = o->max_publications ? o->max_publications : 512;
     idx->max_pending = o->max_pending ? o->max_pending : 4096;
-    idx->reserved = o->reserved_seats ? o->reserved_seats : o->vip_count;
+    idx->reserved = o->reserved_seats ? o->reserved_seats :
+        o->vip_count < idx->max_publications ? o->vip_count :
+        idx->max_publications;
     idx->effort = o->pow_effort;
     idx->stun_effort = o->stun_pow_effort ? o->stun_pow_effort : 64;
     idx->stun_credential_ms = o->stun_credential_ms ?
@@ -1678,7 +1924,7 @@ static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o)
     idx->error = o->error;
     idx->userdata = o->userdata;
     if (idx->max_pending > 65536 || idx->max_publications > 65536 ||
-        idx->reserved > idx->max_publications || o->vip_count > idx->max_publications ||
+        idx->reserved > idx->max_publications ||
         (o->vip_count && !o->vips) ||
         (o->password && strlen(o->password) > PASSWORD_LIMIT)) return KC_REDP2P_EINVAL;
     if (o->password) strcpy(idx->password, o->password);
@@ -1730,6 +1976,12 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     transport.userdata = idx;
     if (!rc && kc_pact_init_scoped(&idx->trust, "redp2p-index"))
         rc = KC_REDP2P_ESTORE;
+    if (!rc) rc = redp2p_owner_lock(&idx->owner_lock);
+    if (!rc) rc = redp2p_owners_open(&idx->owners, idx->trust,
+        options->vips, options->vip_count, options->max_identities,
+        options->identity_ttl_disabled ? 0 : options->identity_ttl_seconds ?
+        options->identity_ttl_seconds : REDP2P_OWNER_RETENTION);
+    if (!rc) rc = redp2p_owners_expire(idx->owners, wall_time(), NULL, NULL);
     if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
         dispatch, idx);
     if (!rc) rc = stun_open(idx, options);

@@ -7,7 +7,20 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "ownership.h"
+#include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -160,11 +173,16 @@ int redp2p_owners_commit(redp2p_owners *o, const char *uid, uint64_t now) {
     redp2p_contract *c = by_uid(o, uid);
     if (!c || c->phase == REDP2P_CONTRACT_REVOKING)
         return KC_REDP2P_EAUTH;
+    kc_pact_entry_t entry;
+    if (kc_pact_get(o->trust, uid, &entry) ||
+        entry.state != KC_PACT_CONFIRMED) return KC_REDP2P_EAUTH;
     int rc = redp2p_store_owner_commit(o->trust, uid, now);
-    redp2p_contract committed;
-    if (!rc) rc = redp2p_store_get(o->trust, REDP2P_STORE_INDEX, uid,
-        &committed);
-    if (!rc) *c = committed;
+    if (!rc) {
+        c->phase = REDP2P_CONTRACT_READY;
+        c->pact_state = entry.state;
+        strcpy(c->local, entry.local_uid);
+        if (!c->last_activity) c->last_activity = now;
+    }
     return rc;
 }
 
@@ -252,4 +270,114 @@ void redp2p_owners_close(redp2p_owners *o) {
     free(o->items);
     free(o->vips);
     free(o);
+}
+
+typedef struct {
+#ifdef _WIN32
+    HANDLE file;
+#else
+    int file;
+#endif
+} owner_lock;
+
+/**
+ * Resolve the role directory using the pinned Pact scope policy.
+ * @return Public status.
+ */
+static int owner_path(char *out, size_t size) {
+    const char *base = getenv("KC_PACT_DIR");
+    int n;
+    if (base && *base) n = snprintf(out, size, "%s", base);
+#ifdef _WIN32
+    else {
+        base = getenv("LOCALAPPDATA");
+        if (!base || !*base) base = getenv("APPDATA");
+        if (!base || !*base) return KC_REDP2P_ESTORE;
+        n = snprintf(out, size, "%s\\redp2p-index\\pact", base);
+    }
+#else
+    else {
+        base = getenv("XDG_DATA_HOME");
+        if (base && *base)
+            n = snprintf(out, size, "%s/redp2p-index/pact", base);
+        else {
+            base = getenv("HOME");
+            if (!base || !*base) return KC_REDP2P_ESTORE;
+#ifdef __APPLE__
+            n = snprintf(out, size,
+                "%s/Library/Application Support/redp2p-index/pact", base);
+#else
+            n = snprintf(out, size, "%s/.local/share/redp2p-index/pact", base);
+#endif
+        }
+    }
+#endif
+    return n > 0 && (size_t)n < size ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
+}
+
+/**
+ * Hold a role-owned file lock for the complete index runtime.
+ * @return Public status.
+ */
+int redp2p_owner_lock(void **out) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    char path[4096];
+    int rc = owner_path(path, sizeof(path));
+    if (rc) return rc;
+    owner_lock *owner = calloc(1, sizeof(*owner));
+    if (!owner) return KC_REDP2P_ENOMEM;
+#ifdef _WIN32
+    size_t n = strlen(path);
+    const char suffix[] = "\\.index-owner.lock";
+    if (n + sizeof(suffix) > sizeof(path)) rc = KC_REDP2P_ESTORE;
+    if (!rc) {
+        memcpy(path + n, suffix, sizeof(suffix));
+        owner->file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
+            0, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (owner->file == INVALID_HANDLE_VALUE)
+            rc = GetLastError() == ERROR_SHARING_VIOLATION ?
+                KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
+        else {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(owner->file, &info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT |
+                    FILE_ATTRIBUTE_DIRECTORY)) || info.nNumberOfLinks != 1) {
+                CloseHandle(owner->file);
+                rc = KC_REDP2P_ESTORE;
+            }
+        }
+    }
+#else
+    int dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    owner->file = dir < 0 ? -1 : openat(dir, ".index-owner.lock",
+        O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (dir >= 0) close(dir);
+    struct stat st;
+    if (owner->file < 0 || fstat(owner->file, &st) ||
+        !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || (st.st_mode & 077)) rc = KC_REDP2P_ESTORE;
+    else if (flock(owner->file, LOCK_EX | LOCK_NB))
+        rc = errno == EWOULDBLOCK || errno == EAGAIN ?
+            KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
+    if (rc && owner->file >= 0) close(owner->file);
+#endif
+    if (rc) free(owner);
+    else *out = owner;
+    return rc;
+}
+
+/**
+ * Release an exclusive owner without deleting its lock inode.
+ * @return void.
+ */
+void redp2p_owner_unlock(void *opaque) {
+    owner_lock *owner = opaque;
+    if (!owner) return;
+#ifdef _WIN32
+    CloseHandle(owner->file);
+#else
+    close(owner->file);
+#endif
+    free(owner);
 }

@@ -81,7 +81,7 @@ int redp2p_protocol_operation_valid(uint8_t operation) {
  * @return Nonzero for a defined response status.
  */
 int redp2p_protocol_status_valid(uint8_t status) {
-    return status >= REDP2P_WIRE_OK && status <= REDP2P_WIRE_ETOOBIG;
+    return status >= REDP2P_WIRE_OK && status <= REDP2P_WIRE_ESTORE;
 }
 
 /**
@@ -104,7 +104,8 @@ int redp2p_protocol_status_from_public(int status, uint8_t *out) {
         KC_REDP2P_EEXIST,
         KC_REDP2P_ECANCELED,
         KC_REDP2P_EVERIFY,
-        KC_REDP2P_ETOOBIG
+        KC_REDP2P_ETOOBIG,
+        KC_REDP2P_ESTORE
     };
     if (!out) return KC_REDP2P_EINVAL;
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
@@ -135,7 +136,8 @@ int redp2p_protocol_status_to_public(uint8_t status, int *out) {
         KC_REDP2P_EEXIST,
         KC_REDP2P_ECANCELED,
         KC_REDP2P_EVERIFY,
-        KC_REDP2P_ETOOBIG
+        KC_REDP2P_ETOOBIG,
+        KC_REDP2P_ESTORE
     };
     if (!out) return KC_REDP2P_EINVAL;
     if (!redp2p_protocol_status_valid(status)) return KC_REDP2P_EPROTO;
@@ -154,7 +156,7 @@ int redp2p_protocol_encode(uint8_t *out, size_t capacity,
     *size = 0;
     if (!out || !message || message->version != REDP2P_PROTOCOL_VERSION ||
         !redp2p_protocol_operation_valid(message->operation) ||
-        message->status > REDP2P_WIRE_ETOOBIG ||
+        message->status > REDP2P_WIRE_ESTORE ||
         !valid_flags(message->operation, message->flags, message->status) ||
         (message->payload_size && !message->payload)) return KC_REDP2P_EINVAL;
     if (message->payload_size > REDP2P_PAYLOAD_MAX) return KC_REDP2P_ETOOBIG;
@@ -186,7 +188,7 @@ int redp2p_protocol_decode(redp2p_message *out, const uint8_t *wire,
     if (size < REDP2P_HEADER_SIZE) return KC_REDP2P_EPROTO;
     if (wire[0] != REDP2P_PROTOCOL_VERSION ||
         !redp2p_protocol_operation_valid(wire[1]) ||
-        wire[3] > REDP2P_WIRE_ETOOBIG ||
+        wire[3] > REDP2P_WIRE_ESTORE ||
         !valid_flags(wire[1], wire[2], wire[3])) return KC_REDP2P_EPROTO;
     declared = read_u32(wire + 8);
     if (declared > REDP2P_PAYLOAD_MAX) return KC_REDP2P_EPROTO;

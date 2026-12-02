@@ -35,6 +35,9 @@ typedef struct {
     char publication[KC_REDP2P_ID_MAX + 1];
     char connection[KC_REDP2P_ID_MAX + 1];
     uint32_t sequence;
+    uint8_t session[REDP2P_CONTROL_SESSION];
+    int resumed;
+    int persistent;
     uint64_t stun_generation;
     uint64_t stun_expires_at;
     uint64_t stun_renew_at;

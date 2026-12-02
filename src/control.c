@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define DOMAIN "REDP2P-CTRL-v1"
-#define PREFIX_MAX (sizeof(DOMAIN) + 2 * KC_PACT_UID_SIZE + 160)
+#define PREFIX_MAX (sizeof(DOMAIN) + 2 * KC_PACT_UID_SIZE + 200)
 
 /**
  * Encode a fixed-width unsigned integer in network order.
@@ -40,7 +40,8 @@ static uint64_t read_number(const uint8_t *p) {
  * Encode context supplied by the grant, request, and envelope.
  * @return Number of bytes or zero on invalid input.
  */
-static size_t prefix(uint8_t *p, const redp2p_control *r) {
+static size_t prefix(uint8_t *p, const redp2p_control *r,
+    const uint8_t *session) {
     if (!r || !r->publication || !r->connection || !r->sender || !r->recipient ||
         strlen(r->sender) != KC_PACT_UID_SIZE ||
         strlen(r->recipient) != KC_PACT_UID_SIZE ||
@@ -52,6 +53,7 @@ static size_t prefix(uint8_t *p, const redp2p_control *r) {
         conn > KC_REDP2P_ID_MAX) return 0;
     size_t pos = sizeof(DOMAIN) - 1;
     memcpy(p, DOMAIN, pos);
+    if (session) p[pos - 1] = '2';
     p[pos++] = r->operation;
     p[pos++] = r->status ? 2 : 1;
     p[pos++] = r->status;
@@ -66,17 +68,23 @@ static size_t prefix(uint8_t *p, const redp2p_control *r) {
     pos += pub;
     p[pos++] = (uint8_t)conn;
     memcpy(p + pos, r->connection, conn);
-    return pos + conn;
+    pos += conn;
+    if (session) {
+        memcpy(p + pos, session, REDP2P_CONTROL_SESSION);
+        pos += REDP2P_CONTROL_SESSION;
+    }
+    return pos;
 }
 
 /**
  * Seal the canonical context and payload for the remote destination.
  * @return Public status.
  */
-int redp2p_control_seal(kc_pact_t *trust, const redp2p_control *record,
+int redp2p_control_seal_session(kc_pact_t *trust,
+    const redp2p_control *record, const uint8_t *session,
     const void *body, size_t length, void **wire, size_t *size) {
     uint8_t head[PREFIX_MAX];
-    size_t n = prefix(head, record);
+    size_t n = prefix(head, record, session);
     if (!wire || !size) return KC_REDP2P_EINVAL;
     *wire = NULL;
     *size = 0;
@@ -107,10 +115,11 @@ int redp2p_control_seal(kc_pact_t *trust, const redp2p_control *record,
  * Unseal with the local UID, checking the caller's expected context.
  * @return Public status.
  */
-int redp2p_control_read(kc_pact_t *trust, redp2p_control *expected,
-    const void *wire, size_t size, void **body, size_t *length) {
+int redp2p_control_read_session(kc_pact_t *trust, redp2p_control *expected,
+    const uint8_t *session, const void *wire, size_t size,
+    void **body, size_t *length) {
     uint8_t head[PREFIX_MAX], encoded[4];
-    size_t n = prefix(head, expected), total;
+    size_t n = prefix(head, expected, session), total;
     void *plain = NULL;
     if (!body || !length) return KC_REDP2P_EINVAL;
     *body = NULL;
@@ -137,4 +146,24 @@ int redp2p_control_read(kc_pact_t *trust, redp2p_control *expected,
     }
     kc_pact_free(plain);
     return KC_REDP2P_EAUTH;
+}
+
+/**
+ * Seal a record for an initial one-use relationship.
+ * @return Public status.
+ */
+int redp2p_control_seal(kc_pact_t *trust, const redp2p_control *record,
+    const void *body, size_t length, void **wire, size_t *size) {
+    return redp2p_control_seal_session(trust, record, NULL,
+        body, length, wire, size);
+}
+
+/**
+ * Read a record for an initial one-use relationship.
+ * @return Public status.
+ */
+int redp2p_control_read(kc_pact_t *trust, redp2p_control *record,
+    const void *wire, size_t size, void **body, size_t *length) {
+    return redp2p_control_read_session(trust, record, NULL,
+        wire, size, body, length);
 }

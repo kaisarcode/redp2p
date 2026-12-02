@@ -183,3 +183,44 @@ int redp2p_registration_decode(redp2p_registration *out,
     *out = r;
     return KC_REDP2P_OK;
 }
+
+/**
+ * Encode an empty ID only for a new publisher admission.
+ * @return Public status.
+ */
+int redp2p_intent_encode(const redp2p_registration *r, uint8_t *out,
+    size_t capacity, size_t *size) {
+    if (!size) return KC_REDP2P_EINVAL;
+    *size = 0;
+    if (!r || !out || r->count) return KC_REDP2P_EINVAL;
+    if (r->id[0]) return redp2p_registration_encode(r, out, capacity, size);
+    if (!r->port || (r->mode != KC_REDP2P_TCP && r->mode != KC_REDP2P_UDP))
+        return KC_REDP2P_EINVAL;
+    if (capacity < 6) return KC_REDP2P_EFULL;
+    out[0] = 1;
+    out[1] = r->mode;
+    out[2] = (uint8_t)(r->port >> 8);
+    out[3] = (uint8_t)r->port;
+    out[4] = out[5] = 0;
+    *size = 6;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Decode exactly one inactive intent.
+ * @return Public status.
+ */
+int redp2p_intent_decode(redp2p_registration *out, const uint8_t *wire,
+    size_t size) {
+    if (!out || !wire) return KC_REDP2P_EINVAL;
+    if (size == 6 && !wire[4] && !wire[5] && wire[0] == 1 &&
+        (wire[1] == KC_REDP2P_TCP || wire[1] == KC_REDP2P_UDP) &&
+        (wire[2] || wire[3])) {
+        *out = (redp2p_registration){0};
+        out->mode = wire[1];
+        out->port = (uint16_t)((wire[2] << 8) | wire[3]);
+        return KC_REDP2P_OK;
+    }
+    int rc = redp2p_registration_decode(out, wire, size);
+    return rc ? rc : out->count ? KC_REDP2P_EPROTO : KC_REDP2P_OK;
+}

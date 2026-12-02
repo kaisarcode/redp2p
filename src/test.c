@@ -765,6 +765,35 @@ static int setup(void) {
 }
 
 /**
+ * Revoke the intentionally persistent fixture contracts between cases.
+ * @return Nonzero on success.
+ */
+static int fixture_release_contracts(void) {
+    const char *sides[] = {"index", "client", "publisher", "consumer",
+        "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b",
+        "redp2p-index/pact", "redp2p-publisher/pact", "redp2p-consumer/pact"};
+    int ok = 1;
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
+        kc_pact_t *trust = NULL;
+        if (!use_store(sides[i]) || kc_pact_init(&trust)) {
+            ok = 0;
+            continue;
+        }
+        for (int role = REDP2P_STORE_INDEX; role <= REDP2P_STORE_CONSUMER;
+            ++role) {
+            redp2p_contract *items = NULL;
+            size_t count = 0;
+            if (redp2p_store_list(trust, role, &items, &count)) ok = 0;
+            for (size_t j = 0; j < count; ++j)
+                if (redp2p_store_revoke(trust, role, items[j].uid)) ok = 0;
+            free(items);
+        }
+        kc_pact_close(trust);
+    }
+    return use_store("index") && ok;
+}
+
+/**
  * Remove only known empty test stores; leftover records fail cleanup.
  * @return Nonzero for clean state.
  */
@@ -781,6 +810,9 @@ static int cleanup(void) {
             snprintf(path, sizeof(path), "%s/%s/%s", test_root, sides[i], dirs[j]);
             remove_dir(path);
         }
+        snprintf(path, sizeof(path), "%s/%s/.index-owner.lock", test_root,
+            sides[i]);
+        remove(path);
         snprintf(path, sizeof(path), "%s/%s/.lock", test_root, sides[i]);
         remove(path);
         snprintf(path, sizeof(path), "%s/%s", test_root, sides[i]);
@@ -1199,7 +1231,8 @@ static int protocol_validation_case(void) {
         KC_REDP2P_ENOMEM, KC_REDP2P_EAUTH, KC_REDP2P_EFULL,
         KC_REDP2P_ETIMEOUT, KC_REDP2P_ENET, KC_REDP2P_EPROTO,
         KC_REDP2P_EBUSY, KC_REDP2P_ECLOSED, KC_REDP2P_EEXIST,
-        KC_REDP2P_ECANCELED, KC_REDP2P_EVERIFY, KC_REDP2P_ETOOBIG
+        KC_REDP2P_ECANCELED, KC_REDP2P_EVERIFY, KC_REDP2P_ETOOBIG,
+        KC_REDP2P_ESTORE
     };
     uint8_t wire_status = 0;
     int public_status = 0;
@@ -1214,7 +1247,8 @@ static int protocol_validation_case(void) {
     if (!redp2p_protocol_status_valid(REDP2P_WIRE_OK) ||
         !redp2p_protocol_status_valid(REDP2P_WIRE_ETOOBIG) ||
         redp2p_protocol_status_valid(REDP2P_WIRE_NONE) ||
-        redp2p_protocol_status_valid(16)) return 0;
+        !redp2p_protocol_status_valid(16) ||
+        redp2p_protocol_status_valid(17)) return 0;
     for (size_t i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i) {
         if (redp2p_protocol_status_from_public(statuses[i], &wire_status) ||
             wire_status != i + 1u ||
@@ -1377,6 +1411,69 @@ static int payload_limit_case(void) {
  * TLS still uses the explicit loopback endpoint and test identity.
  * @return Public status.
  */
+static int fixture_named_index(kc_redp2p_index_t **idx,
+    const kc_redp2p_index_options_t *options) {
+    static const char *names[] = {
+        "inactive",
+        "first",
+        "second",
+        "retry",
+        "client",
+        "site",
+        "limit",
+        "expire",
+        "lifecycle",
+        "pubrotation",
+        "recovery",
+        "rendezvous",
+        "route",
+        "controller",
+        "enroll",
+        "stuna",
+        "stunb",
+        "stunentropy",
+        "stunlimit",
+        "stunretry",
+        "pending",
+        "privatemapping",
+        "session",
+        "mapping",
+        "public",
+        "heldpoll",
+        "load",
+        "bridge",
+        "script",
+        "scripttcp",
+        "scriptudp",
+        "bridgejs",
+        "process",
+        "r0",
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r5",
+        "r6",
+        "r7"
+    };
+    kc_redp2p_vip_t vips[sizeof(names) / sizeof(names[0])];
+    kc_redp2p_index_options_t opt = *options;
+    if (!opt.vip_count) {
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            vips[i].id = names[i];
+            vips[i].pass = opt.password ? opt.password : "fixture";
+        }
+        opt.vips = vips;
+        opt.vip_count = sizeof(names) / sizeof(names[0]);
+        if (!opt.reserved_seats) opt.reserved_seats = 1;
+    }
+    return kc_redp2p_index_open(idx, &opt);
+}
+
+/**
+ * Open an index with a real private STUN endpoint.
+ * @return Public status.
+ */
 static int fixture_index_open(kc_redp2p_index_t **idx,
     const kc_redp2p_index_options_t *options) {
     redp2p_direct *direct = NULL;
@@ -1392,7 +1489,7 @@ static int fixture_index_open(kc_redp2p_index_t **idx,
     opt.stun_bind_host = endpoint.host;
     opt.stun_public_host = endpoint.host;
     if (!opt.stun_pow_effort) opt.stun_pow_effort = 2;
-    return kc_redp2p_index_open(idx, &opt);
+    return fixture_named_index(idx, &opt);
 }
 
 /**
@@ -1451,7 +1548,7 @@ static int fixture_publication_open(redp2p_publication *pub,
     redp2p_direct *direct = NULL;
     int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
     if (!rc) rc = redp2p_publication_open(pub, target, trust, direct, reg,
-        password);
+        password ? password : "fixture");
     if (!rc) *reg = pub->registration;
     else if (!pub->direct) redp2p_direct_close(direct);
     return rc;
@@ -1499,6 +1596,7 @@ typedef struct {
     char client_uid[KC_PACT_UID_SIZE + 1];
     char *index_uid;
     const char *publication;
+    char assigned[KC_REDP2P_ID_MAX + 1];
     const char *connection;
     redp2p_direct *direct;
     redp2p_registration snapshot;
@@ -1523,16 +1621,17 @@ static int enroll_begin(endpoint ep, participant *p, const char *password,
     redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}};
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t length, n;
-    redp2p_field args[4], parsed[2];
+    redp2p_field args[4], parsed[3];
     exchange x;
     void *proof = NULL;
     *confirmation = NULL;
     int rc = -100;
     strcpy(reg.id, p->publication);
     if (fixture_socket(&p->direct, &reg) ||
-        redp2p_registration_encode(&reg, wire, sizeof(wire), &length))
+        redp2p_intent_encode(&reg, wire, sizeof(wire), &length))
         return -100;
     if (!*p->connection) {
+        if (!*password && reg.id[0]) password = "fixture";
         uint8_t entity[512];
         size_t proof_size = 0, entity_size = 0;
         if (pow) {
@@ -1567,8 +1666,16 @@ static int enroll_begin(endpoint ep, participant *p, const char *password,
         rc = request(ep, op, 0, 2, args, 2, &x);
     }
     if (rc) return rc;
-    if (redp2p_payload_decode(parsed, 2, x.body, x.length, &n) || n != 2 ||
+    if (redp2p_payload_decode(parsed, 3, x.body, x.length, &n) ||
+        n != (*p->connection ? 2u : 3u) ||
         parsed[0].size != KC_PACT_UID_SIZE || parsed[1].size > 1024) return -100;
+    if (!*p->connection) {
+        if (parsed[2].id != 3 ||
+            redp2p_id_normalize(p->assigned, (const char *)parsed[2].value,
+                parsed[2].size)) return -100;
+        p->publication = p->assigned;
+        strcpy(reg.id, p->assigned);
+    }
     memcpy(p->client_uid, parsed[0].value, KC_PACT_UID_SIZE);
     char code[1025] = {0};
     memcpy(code, parsed[1].value, parsed[1].size);
@@ -1765,7 +1872,7 @@ static int inactive_grant_case(void) {
         {2, REDP2P_FIELD_BYTES, intent, length}
     };
     if (redp2p_payload_encode(body, sizeof(body), fields, 2, &size) ||
-        !use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        !use_store("index") || fixture_named_index(&idx, &opt) ||
         kc_redp2p_index_port(idx, &ep.port) ||
         enroll(ep, &pub, "", 0) ||
         kc_redp2p_index_list(idx, &entries, &count) || count || entries ||
@@ -1784,8 +1891,7 @@ static int inactive_grant_case(void) {
         command(ep, &pub, "", REDP2P_OP_DEREGISTER, 5, NULL, 0, 1, &x) ||
         request(ep, REDP2P_OP_LOOKUP, 0, 10, &id, 1, &x) !=
             KC_REDP2P_NOT_FOUND) goto done;
-    leave(&pub);
-    ok = !enroll(ep, &pub, "", 0);
+    ok = 1;
 done:
     kc_redp2p_free(entries);
     kc_redp2p_index_close(idx);
@@ -1809,7 +1915,7 @@ static int confirmation_case(void) {
     int ok = 0;
     opt.tls = &identity;
     ep.tls_host = "localhost";
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_named_index(&idx, &opt) ||
         kc_redp2p_index_port(idx, &ep.port) ||
         enroll_begin(ep, &a, "", 0, &first) ||
         enroll_begin(ep, &b, "", 0, &second) ||
@@ -1842,7 +1948,7 @@ static int transport_case(void) {
     int ok = 0;
     opt.public_url = "https://public.example";
     opt.max_request_bytes = 1024;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_named_index(&idx, &opt) ||
         kc_redp2p_index_port(idx, &ep.port) || !ep.port ||
         request(ep, REDP2P_OP_LIST, 0, 1, NULL, 0, &x) || x.length) goto done;
     ep.forwarded = "192.0.2.1";
@@ -1861,7 +1967,7 @@ static int transport_case(void) {
     idx = NULL;
     opt.tls = &identity;
     ep.tls_host = "localhost";
-    if (kc_redp2p_index_open(&idx, &opt) || kc_redp2p_index_port(idx, &ep.port) ||
+    if (fixture_named_index(&idx, &opt) || kc_redp2p_index_port(idx, &ep.port) ||
         request(ep, REDP2P_OP_LIST, 0, 1, NULL, 0, &x)) goto done;
     ep.tls_host = "wrong.example";
     if (request(ep, REDP2P_OP_LIST, 0, 2, NULL, 0, &x) != KC_REDP2P_EVERIFY)
@@ -1872,7 +1978,7 @@ static int transport_case(void) {
     bad.certificate = "invalid";
     bad.certificate_size = 7;
     opt.tls = &bad;
-    ok = kc_redp2p_index_open(&idx, &opt) == KC_REDP2P_EVERIFY && !idx;
+    ok = fixture_named_index(&idx, &opt) == KC_REDP2P_EVERIFY && !idx;
 done:
     kc_redp2p_index_close(idx);
     return ok;
@@ -2036,7 +2142,7 @@ static int response_loss_case(void) {
         goto done;
     if (fixture_socket(&dp, &reg)) goto done;
     loss_arm(&fixture, REDP2P_OP_REGISTER, 0, 1, 3);
-    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &pub) ||
+    if (redp2p_index_enroll(&target, trust, &reg, "", "fixture", &pub) ||
         !loss_check(&fixture, 2) || fixture_map(&target, &pub, &dp, &reg))
         goto done;
     uint32_t heartbeat_sequence = pub.sequence + 1;
@@ -2095,14 +2201,16 @@ static int response_loss_case(void) {
         !loss_check(&fixture, 2)) goto done;
     kc_pact_free(body);
     body = NULL;
+    redp2p_registration fresh = reg;
+    fresh.id[0] = 0;
     loss_arm(&fixture, REDP2P_OP_REGISTER, 0, 1, 2);
-    status = redp2p_index_enroll(&target, trust, &reg, "", NULL, &abandoned);
+    status = redp2p_index_enroll(&target, trust, &fresh, "", NULL, &abandoned);
     if (!transport_failed(status) || abandoned.remote ||
         !loss_check(&fixture, 1)) goto done;
     redp2p_registration found;
     if (redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND ||
-        redp2p_index_enroll(&target, trust, &reg, "", NULL, &abandoned)
-            != KC_REDP2P_EEXIST || abandoned.remote) goto done;
+        redp2p_index_enroll(&target, trust, &reg, "", "fixture", &abandoned) ||
+        !abandoned.resumed) goto done;
     ok = 1;
 done:
     kc_pact_free(body);
@@ -2128,9 +2236,9 @@ static int admission_case(void) {
     kc_redp2p_index_t *idx = NULL;
     redp2p_listener *terminator = NULL;
     endpoint backend = {0}, front = {0};
-    participant ordinary = {.publication = "blue", .connection = ""};
+    participant ordinary = {.publication = "", .connection = ""};
     participant reserved = {.publication = "gold", .connection = ""};
-    participant other = {.publication = "other", .connection = ""};
+    participant other = {.publication = "", .connection = ""};
     exchange x;
     kc_redp2p_index_entry_t *ids = NULL;
     size_t count;
@@ -2162,9 +2270,10 @@ static int admission_case(void) {
         participant_activate(front, &reserved) ||
         command(front, &reserved, "", REDP2P_OP_HEARTBEAT, 1, NULL, 0, 0, &x) ||
         enroll(front, &other, "global", 1) != KC_REDP2P_EFULL ||
-        enroll(front, &ordinary, "global", 1) != KC_REDP2P_EEXIST ||
+        enroll(front, &ordinary, "global", 1) != KC_REDP2P_EAUTH ||
         kc_redp2p_index_list(idx, &ids, &count) || count != 2) goto done;
-    redp2p_field id = bytes(1, "BLUE", 4), field;
+    redp2p_field id = bytes(1, ordinary.publication,
+        strlen(ordinary.publication)), field;
     redp2p_registration reg;
     size_t n;
     if (request(backend, REDP2P_OP_LOOKUP, 0, 9, &id, 1, &x) ||
@@ -2185,6 +2294,92 @@ done:
     leave(&ordinary);
     leave(&reserved);
     leave(&other);
+    return ok;
+}
+
+/**
+ * Verify assigned ownership, restart resume and stale-session rejection.
+ * @return Nonzero on success.
+ */
+static int persistent_index_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL, *duplicate = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_index_grant first = {0}, resumed = {0}, rejected = {0};
+    redp2p_registration reg = {"", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_direct *direct = NULL;
+    char address[64], uid[KC_PACT_UID_SIZE + 1];
+    uint16_t port;
+    void *body = NULL, *stale = NULL;
+    size_t length = 0, stale_size = 0;
+    unsigned duration;
+    int ok = 0;
+    opt.tls = &identity;
+    opt.stun_pow_effort = 2;
+    opt.max_identities = 2;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_open(&duplicate, &opt) != KC_REDP2P_EBUSY ||
+        duplicate || kc_redp2p_index_port(idx, &port) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        fixture_socket(&direct, &reg)) goto done;
+    snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000)) goto done;
+    strcpy(reg.id, "chosen");
+    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &rejected) !=
+        KC_REDP2P_EAUTH) goto done;
+    reg.id[0] = 0;
+    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &first) ||
+        strlen(first.publication) != REDP2P_ASSIGNED_ID_SIZE) goto done;
+    strcpy(reg.id, first.publication);
+    strcpy(uid, first.remote);
+    if (redp2p_candidates_activate(&target, &first, direct, &reg,
+        fixture_now() + 15000, &duration)) goto done;
+    redp2p_control record = {first.local, first.remote, reg.id, "",
+        UINT32_MAX - 1u, 123, 99, REDP2P_OP_HEARTBEAT, 0};
+    if (redp2p_control_seal(trust, &record, NULL, 0, &stale, &stale_size) ||
+        redp2p_index_command(&target, &first, REDP2P_OP_DEREGISTER, "",
+            NULL, 0, &body, &length) ||
+        redp2p_index_grant_close(&first)) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    opt.listen_port = port;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        redp2p_index_enroll(&target, trust, &reg, "", NULL, &resumed) ||
+        !resumed.resumed || strcmp(resumed.remote, uid) ||
+        redp2p_candidates_activate(&target, &resumed, direct, &reg,
+            fixture_now() + 15000, &duration)) goto done;
+    redp2p_field fields[] = {bytes(1, resumed.local, KC_PACT_UID_SIZE),
+        bytes(2, resumed.remote, KC_PACT_UID_SIZE), bytes(3, "", 0),
+        bytes(4, stale, stale_size)};
+    redp2p_index_reply *reply = malloc(sizeof(*reply));
+    if (!reply) goto done;
+    int rc = redp2p_index_request(&target, REDP2P_OP_HEARTBEAT,
+        REDP2P_FLAG_CONTROL, 99, fields, 4, reply);
+    int replay_rejected = !rc && reply->status == REDP2P_WIRE_EAUTH;
+    free(reply);
+    if (!replay_rejected ||
+        redp2p_index_command(&target, &resumed, REDP2P_OP_HEARTBEAT, "",
+            NULL, 0, &body, &length) || length != 4) goto done;
+    kc_pact_free(body);
+    body = NULL;
+    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &rejected) !=
+        KC_REDP2P_EEXIST ||
+        redp2p_index_command(&target, &resumed, REDP2P_OP_DEREGISTER, "",
+            NULL, 0, &body, &length)) goto done;
+    ok = 1;
+done:
+    kc_pact_free(body);
+    kc_pact_free(stale);
+    redp2p_index_grant_close(&first);
+    redp2p_index_grant_close(&resumed);
+    redp2p_index_grant_close(&rejected);
+    redp2p_direct_close(direct);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(duplicate);
+    kc_redp2p_index_close(idx);
     return ok;
 }
 
@@ -3027,7 +3222,8 @@ static int publication_recovery_case(void) {
     if (!use_store("index") || fixture_index_open(&idx, &opt)) goto done;
     pub.renew_at = 0;
     if (redp2p_publication_service(&pub, &batch) ||
-        !pub.grant.remote || !strcmp(pub.grant.remote, original) ||
+        !pub.grant.remote || strcmp(pub.grant.remote, original) ||
+        !pub.grant.resumed ||
         !publication_visible(&target, &reg)) goto done;
     kc_redp2p_index_close(idx);
     idx = NULL;
@@ -4494,7 +4690,7 @@ static int index_stun_lifecycle_case(void) {
     uint16_t port;
     char authority[64];
     int ok = 0, silent = 0;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+    if (!use_store("index") || fixture_named_index(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port) || !port ||
         redp2p_direct_open(&bound, "127.0.0.1", port, NULL, 0) !=
             KC_REDP2P_ENET || bound) goto done;
@@ -4518,11 +4714,11 @@ static int index_stun_lifecycle_case(void) {
     if (redp2p_direct_open(&bound, "127.0.0.1", port, NULL, 0) ||
         redp2p_direct_local(bound, &local)) goto done;
     opt.stun_bind_port = local.port;
-    if (kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_ENET || idx)
+    if (fixture_named_index(&idx, &opt) != KC_REDP2P_ENET || idx)
         goto done;
     redp2p_direct_close(bound);
     bound = NULL;
-    if (kc_redp2p_index_open(&idx, &opt) ||
+    if (fixture_named_index(&idx, &opt) ||
         redp2p_direct_open(&bound, "127.0.0.1", local.port, NULL, 0) !=
             KC_REDP2P_ENET || bound) goto done;
     kc_redp2p_index_close(idx);
@@ -4677,7 +4873,7 @@ static int index_stun_security_case(void) {
     opt.tls = &identity;
     opt.stun_pow_effort = 1;
     if (!use_store("index") ||
-        kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_EINVAL || idx)
+        fixture_named_index(&idx, &opt) != KC_REDP2P_EINVAL || idx)
         goto done;
     opt.stun_pow_effort = 2;
     if (fixture_index_open(&idx, &opt) ||
@@ -4689,8 +4885,8 @@ static int index_stun_security_case(void) {
     if (sa == BAD_SOCKET || sb == BAD_SOCKET ||
         redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
-        redp2p_index_enroll(&target, trust, &ra, "", NULL, &a) ||
-        redp2p_index_enroll(&target, trust, &rb, "", NULL, &b) ||
+        redp2p_index_enroll(&target, trust, &ra, "", "fixture", &a) ||
+        redp2p_index_enroll(&target, trust, &rb, "", "fixture", &b) ||
         redp2p_index_stun_authorize(&target, &a, &first) ||
         redp2p_index_stun_authorize(&target, &b, &second) ||
         a.stun_generation != 1 || b.stun_generation != 1 ||
@@ -4803,7 +4999,7 @@ static int index_stun_entropy_case(void) {
         (unsigned)port);
     if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
-        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
+        redp2p_index_enroll(&target, trust, &reg, "", "fixture", &grant) ||
         !stun_entropy_rejected(&target, &grant, 16, 1) ||
         !stun_entropy_rejected(&target, &grant, 32, 1) ||
         redp2p_discover(&target, reg.id, 0, &found) != KC_REDP2P_NOT_FOUND)
@@ -4872,7 +5068,7 @@ static int index_stun_capacity_case(void) {
         (unsigned)port);
     if (redp2p_index_target_init(&target, address, 5000) ||
         !use_store("client") || kc_pact_init(&trust) ||
-        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant) ||
+        redp2p_index_enroll(&target, trust, &reg, "", "fixture", &grant) ||
         redp2p_index_stun_authorize(&target, &grant, &credential) ||
         !stun_test_connect(fd, &credential) ||
         !stun_test_packet(&credential, credential.key, 1, first,
@@ -5060,7 +5256,7 @@ static int index_stun_loss_case(void) {
     snprintf(address, sizeof(address), "%s:%u", "localhost",
         (unsigned)port);
     if (redp2p_index_target_init(&target, address, LOSS_TIMEOUT_MS) ||
-        redp2p_index_enroll(&target, trust, &reg, "", NULL, &grant))
+        redp2p_index_enroll(&target, trust, &reg, "", "fixture", &grant))
         goto done;
     loss_arm(&fixture, REDP2P_OP_STUN_AUTHORIZE, REDP2P_FLAG_CONTROL, 1, 0);
     if (redp2p_index_stun_authorize(&target, &grant, &first) ||
@@ -6105,6 +6301,7 @@ static int public_channels_check(int mode, int scoped) {
         public_index(&idx, address)) goto done;
     p.index = c.index = address;
     p.id = "PuBLiC";
+    p.password = "fixture";
     c.id = "public";
     p.protocol = c.protocol = mode;
     p.max_clients = 2;
@@ -6410,6 +6607,7 @@ static int public_hold_check(int mode) {
     snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
     p.index = c.index = address;
     p.id = c.id = "heldpoll";
+    p.password = "fixture";
     p.protocol = c.protocol = mode;
     p.max_clients = 2;
     p.connect = public_connect;
@@ -6663,6 +6861,7 @@ static int public_load_case(void) {
     if (public_index(&idx, address)) goto done;
     p.index = c.index = address;
     p.id = c.id = "load";
+    p.password = "fixture";
     p.protocol = c.protocol = KC_REDP2P_TCP;
     p.max_clients = 2;
     p.max_queued_bytes = c.max_queued_bytes = 16;
@@ -6872,6 +7071,7 @@ static int public_bridge_check(int mode, int proxied) {
         goto done;
     p.index = c.index = address;
     p.id = c.id = "bridge";
+    p.password = "fixture";
     p.protocol = c.protocol = mode;
     p.error = c.error = bridge_echo_error;
     p.userdata = c.userdata = &echo;
@@ -7353,12 +7553,13 @@ static int process_case(int mode, int proxied) {
     char *native[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2",
-        (char *)"--cert", cert, (char *)"--key", key, NULL};
+        (char *)"--cert", cert, (char *)"--key", key,
+        (char *)"--vip", (char *)"process:fixture", NULL};
     char *external[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
         (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
         (char *)"--stun-pow", (char *)"2", (char *)"--url",
         (char *)"https://localhost", (char *)"--proxy",
-        (char *)"127.0.0.1", NULL};
+        (char *)"127.0.0.1", (char *)"--vip", (char *)"process:fixture", NULL};
     phase = "index readiness";
     if (!process_ready(proxied ? external : native, &idx, &backend.port))
         goto done;
@@ -7385,7 +7586,7 @@ static int process_case(int mode, int proxied) {
         (unsigned)port);
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
     char *publisher[] = {(char *)fixture_cli(), (char *)"pub", address,
-        (char *)flag, service_port, NULL};
+        (char *)flag, service_port, (char *)"--pass", (char *)"fixture", NULL};
     char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
         (char *)flag, (char *)"0", NULL};
     if (!use_store("cli-publisher") ||
@@ -7476,6 +7677,11 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
         index.stun_bind_host = index.stun_public_host = mapping.host;
         index.stun_pow_effort = 2;
         index.tls = &identity;
+        static const kc_redp2p_vip_t vips[] = {
+            {"script", "fixture"}, {"scripttcp", "fixture"},
+            {"scriptudp", "fixture"}, {"bridgejs", "fixture"}};
+        index.vips = vips;
+        index.vip_count = sizeof(vips) / sizeof(vips[0]);
         options.index = &index;
     } else {
         if (!use_store(publishing ? "publisher" : "consumer"))
@@ -7484,6 +7690,7 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
             index_port);
         pub.index = con.index = address;
         pub.id = con.id = id;
+        pub.password = "fixture";
         pub.protocol = con.protocol = protocol;
         pub.max_queued_bytes = con.max_queued_bytes = limit;
         if (role == KC_REDP2P_JS_BRIDGE) {
@@ -7790,7 +7997,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--javascript-host")) {
         if (!setup()) return 1;
         int rc = script_host();
-        return !cleanup() || rc;
+        return !fixture_release_contracts() || !cleanup() || rc;
     }
     if (argc > 2) return 2;
     const struct {
@@ -7826,7 +8033,9 @@ int main(int argc, char **argv) {
 #endif
         {"index: cross-grant confirmation isolation", confirmation_case},
         {"index: bounds, malformed control and source rate", limits_case},
-        {"index: lease expiry and credential revocation", expiry_case},
+        {"index: lease expiry retains persistent ownership", expiry_case},
+        {"index: assigned ownership, restart resume and stale control",
+            persistent_index_case},
         {"index: atomic concurrent registration", concurrent_case},
         {"CLI: independent idx process and argument validation", cli_case},
         {"CLI: bridge arguments and verified HTTPS dispatch", cli_bridge_case},
@@ -7890,6 +8099,7 @@ int main(int argc, char **argv) {
     if (!setup()) return 1;
     for (size_t i = first; i < end; ++i) {
         int ok = cases[i].run();
+        if (cases[i].run != cleanup && !fixture_release_contracts()) ok = 0;
         printf("[%zu/%zu] [%s] %s\n", i + 1, count, ok ? "PASS" : "FAIL",
             cases[i].name);
         if (!ok) ++failed;

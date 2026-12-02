@@ -13,6 +13,8 @@
 #include "protocol.h"
 #include "libpact.h"
 
+#define REDP2P_CONTROL_SESSION 32u
+
 typedef struct {
     const char *sender;
     const char *recipient;
@@ -39,5 +41,21 @@ int redp2p_control_seal(kc_pact_t *trust, const redp2p_control *record,
  */
 int redp2p_control_read(kc_pact_t *trust, redp2p_control *expected,
     const void *wire, size_t size, void **body, size_t *length);
+
+/**
+ * Seal a record bound to one authenticated lease session.
+ * @return Public status.
+ */
+int redp2p_control_seal_session(kc_pact_t *trust,
+    const redp2p_control *record, const uint8_t *session,
+    const void *body, size_t length, void **wire, size_t *size);
+
+/**
+ * Read a record bound to the expected authenticated lease session.
+ * @return Public status.
+ */
+int redp2p_control_read_session(kc_pact_t *trust, redp2p_control *record,
+    const uint8_t *session, const void *wire, size_t size,
+    void **body, size_t *length);
 
 #endif

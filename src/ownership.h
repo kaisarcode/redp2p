@@ -80,4 +80,16 @@ int redp2p_owners_expire(redp2p_owners *owners, uint64_t now,
  */
 void redp2p_owners_close(redp2p_owners *owners);
 
+/**
+ * Acquire exclusive runtime ownership of the initialized index store.
+ * @return Public status; output is NULL on failure.
+ */
+int redp2p_owner_lock(void **out);
+
+/**
+ * Release the runtime ownership lock.
+ * @return void.
+ */
+void redp2p_owner_unlock(void *owner);
+
 #endif
