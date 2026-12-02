@@ -93,7 +93,13 @@ validated by the user. The user confirmed KCS, builds and native/Wine validation
 ownership registry and retention tests at `06316975`. The user
 confirmed the integrated index protocol and recovery suite at
 `ab74bda7`. The user accepted `3eb8acb6` and proceeded to the third
-task. Publisher persistence and address tests await local execution.
+task. At `11176f33`, the user confirmed KCS and all 21 cross-target builds.
+The native suite passed 77 of 79 cases, failing publisher addresses and
+default-role UDP channels. Wine did not run. The uppercase localhost
+authority bypassed the TLS fixture root selection; the index target now
+normalizes ASCII hostname case before TLS. Opening failures in the two
+tests report their specific stage and status. The UDP failure remains
+unresolved pending the targeted rerun.
 No REDP2P release metadata or tags have changed.
 
 ```sh

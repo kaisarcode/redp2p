@@ -2641,6 +2641,9 @@ static int client_target_case(void) {
     if (redp2p_index_target_init(&target, "https://example.com:8443", 0) ||
         target.port != 8443 || strcmp(target.host, "example.com") ||
         strcmp(target.authority, "example.com:8443")) return 0;
+    if (redp2p_index_target_init(&target, "LOCALHOST:8443", 0) ||
+        target.port != 8443 || strcmp(target.host, "localhost") ||
+        strcmp(target.authority, "localhost:8443")) return 0;
     return !redp2p_index_target_init(&target, "[::1]:443", 0) &&
         !strcmp(target.host, "::1") && target.port == 443;
 }
@@ -6421,8 +6424,8 @@ static int publisher_contract_case(void) {
     char uid_vip[KC_PACT_UID_SIZE + 1] = {0};
     uint16_t port;
     size_t count = 0;
-    int ok = 0;
-    const char *phase = "initial identities";
+    int ok = 0, status = KC_REDP2P_OK;
+    const char *phase = "index open";
     opt.tls = &identity;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
@@ -6430,7 +6433,9 @@ static int publisher_contract_case(void) {
     snprintf(mixed, sizeof(mixed), "LOCALHOST:%u", (unsigned)port);
     p.index = mixed;
     p.protocol = KC_REDP2P_UDP;
-    if (!use_store("publisher") || kc_redp2p_publisher_open(&a, &p) ||
+    phase = "first assigned publisher";
+    if (!use_store("publisher") ||
+        (status = kc_redp2p_publisher_open(&a, &p)) ||
         kc_redp2p_publisher_address(a, &address) || !address ||
         strlen(address) >= sizeof(saved_a)) goto done;
     strcpy(saved_a, address);
@@ -6440,7 +6445,8 @@ static int publisher_contract_case(void) {
     memcpy(id_a, saved_a, REDP2P_ASSIGNED_ID_SIZE);
     id_a[REDP2P_ASSIGNED_ID_SIZE] = 0;
     p.id = "";
-    if (kc_redp2p_publisher_open(&b, &p) ||
+    phase = "second assigned publisher";
+    if ((status = kc_redp2p_publisher_open(&b, &p)) ||
         kc_redp2p_publisher_address(b, &address) || !address ||
         strlen(address) >= sizeof(saved_b) || !strcmp(address, saved_a))
         goto done;
@@ -6452,7 +6458,8 @@ static int publisher_contract_case(void) {
     id_b[REDP2P_ASSIGNED_ID_SIZE] = 0;
     p.id = "recovery";
     p.password = "fixture";
-    if (kc_redp2p_publisher_open(&vip, &p) ||
+    phase = "VIP publisher";
+    if ((status = kc_redp2p_publisher_open(&vip, &p)) ||
         kc_redp2p_publisher_address(vip, &address) ||
         strncmp(address, "recovery@", 9) ||
         redp2p_index_target_init(&target, authority, 5000) ||
@@ -6565,7 +6572,8 @@ static int publisher_contract_case(void) {
         strcmp(address, saved_b)) goto done;
     ok = 1;
 done:
-    if (!ok) fprintf(stderr, "publisher contracts: %s\n", phase);
+    if (!ok) fprintf(stderr, "publisher contracts: %s (%s)\n", phase,
+        kc_redp2p_strerror(status));
     free(local);
     free(remote);
     kc_pact_close(trust);
@@ -6615,12 +6623,29 @@ static int public_channels_check(int mode, int scoped) {
     c.disconnect = public_consumer_disconnect;
     c.error = public_con_error;
     c.userdata = &a;
-    phase = "publisher and first consumer open";
-    if ((!scoped && !use_store("publisher")) ||
-        kc_redp2p_publisher_open(&pub, &p) ||
-        kc_redp2p_publisher_open(&replacement, &p) != KC_REDP2P_EEXIST ||
-        replacement || (!scoped && !use_store("consumer")) ||
-        kc_redp2p_consumer_open(&one, &c)) goto done;
+    phase = "publisher open";
+    if (!scoped && !use_store("publisher")) goto done;
+    int status = kc_redp2p_publisher_open(&pub, &p);
+    if (status) {
+        fprintf(stderr, "publisher open: %s (%d)\n",
+            kc_redp2p_strerror(status), status);
+        goto done;
+    }
+    phase = "duplicate publisher rejection";
+    status = kc_redp2p_publisher_open(&replacement, &p);
+    if (status != KC_REDP2P_EEXIST || replacement) {
+        fprintf(stderr, "duplicate publisher: %s (%d)\n",
+            kc_redp2p_strerror(status), status);
+        goto done;
+    }
+    phase = "first consumer open";
+    if (!scoped && !use_store("consumer")) goto done;
+    status = kc_redp2p_consumer_open(&one, &c);
+    if (status) {
+        fprintf(stderr, "first consumer open: %s (%d)\n",
+            kc_redp2p_strerror(status), status);
+        goto done;
+    }
     phase = "concurrent transfer and send bounds";
     c.userdata = &b;
     if (kc_redp2p_consumer_open(&two, &c) ||

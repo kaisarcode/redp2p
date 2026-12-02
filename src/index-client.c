@@ -127,6 +127,10 @@ int redp2p_index_target_init(redp2p_index_target *out, const char *address,
     if (port && !port_number(port, &out->port)) return KC_REDP2P_EINVAL;
     memcpy(out->host, host, n);
     strcpy(out->authority, address);
+    for (char *p = out->host; *p; ++p)
+        if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+    for (char *p = out->authority; *p; ++p)
+        if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
     out->timeout = timeout ? timeout : 15000;
     return KC_REDP2P_OK;
 }

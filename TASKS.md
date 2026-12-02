@@ -37,8 +37,11 @@
     mapping changes, stale credentials and remote revocation.
     Publisher ownership persists on close, ambiguous confirmation remains
     recoverable, automatic recovery is resume-only, and publisher and
-    bridge handles expose immutable canonical addresses. New tests await
-    native and Wine execution.
+    bridge handles expose immutable canonical addresses. At `11176f33`,
+    KCS and all target builds passed; native tests 67 and 68 failed.
+    Hostname normalization fixes the uppercase fixture trust mismatch.
+    The default-role UDP failure needs the precise opening status.
+    Native and Wine acceptance remain pending.
 - [ ] Persist consumer and publisher peer relationships independently of
     rendezvous and channels. Implement authenticated peer resume with
     fresh channel context. Test TCP and UDP, restart on either endpoint,
