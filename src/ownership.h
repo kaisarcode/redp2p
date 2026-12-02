@@ -128,6 +128,12 @@ int redp2p_owner_lock(void **out);
 void redp2p_owner_unlock(void *owner);
 
 /**
+ * Secure a designated existing local administration directory.
+ * @return Public status.
+ */
+int redp2p_local_secure(const char *directory);
+
+/**
  * Lock one private coordination file; shared holders may coexist.
  * @return Public status.
  */

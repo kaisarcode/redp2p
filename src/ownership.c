@@ -17,6 +17,7 @@
 #include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <aclapi.h>
 #else
 #include <fcntl.h>
 #include <dirent.h>
@@ -286,12 +287,169 @@ typedef struct {
 #endif
 } owner_lock;
 
+#ifdef _WIN32
+/**
+ * Test whether a SID is the local user or a privileged system principal.
+ * @return Nonzero when the principal can administer this private store.
+ */
+static int trusted_sid(PSID sid, PSID user) {
+    BYTE system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
+    DWORD system_size = sizeof(system), admins_size = sizeof(admins);
+    return sid && (EqualSid(sid, user) ||
+        (CreateWellKnownSid(WinLocalSystemSid, NULL, system, &system_size) &&
+            EqualSid(sid, system)) ||
+        (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins,
+            &admins_size) && EqualSid(sid, admins)));
+}
+
+/**
+ * Verify the owner and access grants of a private local state object.
+ * @return Nonzero for a user-owned object with private access.
+ */
+static int private_acl(HANDLE file, PSID user) {
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    PSID owner = NULL;
+    PACL acl = NULL;
+    DWORD status = GetSecurityInfo(file, SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &owner, NULL, &acl, NULL, &descriptor);
+    int ok = status == ERROR_SUCCESS && trusted_sid(owner, user) &&
+        acl != NULL;
+    for (DWORD i = 0; ok && i < acl->AceCount; ++i) {
+        void *raw = NULL;
+        if (!GetAce(acl, i, &raw)) {
+            ok = 0;
+            break;
+        }
+        ACE_HEADER *header = raw;
+        if (header->AceFlags & INHERIT_ONLY_ACE) continue;
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+            ok = 0;
+            break;
+        }
+        ACCESS_ALLOWED_ACE *ace = raw;
+        if (ace->Mask && !trusted_sid(&ace->SidStart, user)) ok = 0;
+    }
+    if (descriptor) LocalFree(descriptor);
+    return ok;
+}
+
+/**
+ * Apply an inheritable account-private DACL to an owned store directory.
+ * @return Nonzero when the private policy has been applied.
+ */
+static int harden_acl(HANDLE file, PSID user) {
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    PSID owner = NULL;
+    DWORD status = GetSecurityInfo(file, SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &descriptor);
+    int allowed = status == ERROR_SUCCESS && trusted_sid(owner, user);
+    if (descriptor) LocalFree(descriptor);
+    if (!allowed) return 0;
+    BYTE system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
+    DWORD system_size = sizeof(system), admins_size = sizeof(admins);
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, system, &system_size) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins,
+            &admins_size)) return 0;
+    DWORD capacity = sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) -
+        sizeof(DWORD)) + GetLengthSid(user) + system_size + admins_size;
+    PACL acl = malloc(capacity);
+    if (!acl) return 0;
+    DWORD flags = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
+    int ok = InitializeAcl(acl, capacity, ACL_REVISION) &&
+        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
+            user) &&
+        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
+            system) &&
+        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
+            admins) &&
+        SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+            PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) ==
+            ERROR_SUCCESS;
+    free(acl);
+    return ok;
+}
+
+/**
+ * Verify account-private state and optionally harden an owned directory.
+ * @return Nonzero for an authorized private state object.
+ */
+static int windows_private(HANDLE file, int harden) {
+    HANDLE token = NULL;
+    DWORD length = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
+    GetTokenInformation(token, TokenUser, NULL, 0, &length);
+    TOKEN_USER *info = length ? malloc(length) : NULL;
+    int ok = info && GetTokenInformation(token, TokenUser, info, length,
+        &length);
+    if (ok && !private_acl(file, info->User.Sid)) {
+        ok = harden && harden_acl(file, info->User.Sid) &&
+            private_acl(file, info->User.Sid);
+    }
+    free(info);
+    CloseHandle(token);
+    return ok;
+}
+
+/**
+ * Open an existing directory and verify its local account security.
+ * @return Public status; no handle remains open.
+ */
+static int windows_directory(const char *directory, int harden) {
+    HANDLE file = CreateFileA(directory, READ_CONTROL | FILE_READ_ATTRIBUTES |
+        (harden ? WRITE_DAC : 0), FILE_SHARE_READ | FILE_SHARE_WRITE |
+        FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
+            KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    int ok = GetFileInformationByHandle(file, &info) &&
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        windows_private(file, harden);
+    CloseHandle(file);
+    return ok ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
+}
+#endif
+
+/**
+ * Secure an existing designated local administrative store directory.
+ * @return Public status.
+ */
+int redp2p_local_secure(const char *directory) {
+    if (!directory || !*directory) return KC_REDP2P_EINVAL;
+#ifdef _WIN32
+    return windows_directory(directory, 1);
+#else
+    int fd = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ?
+        KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+    struct stat st;
+    int rc = fstat(fd, &st) || st.st_uid != geteuid() ||
+        (st.st_mode & 0022) ? KC_REDP2P_ESTORE : KC_REDP2P_OK;
+    if (!rc && (st.st_mode & 077) && fchmod(fd, 0700))
+        rc = KC_REDP2P_ESTORE;
+    close(fd);
+    return rc;
+#endif
+}
+
 /**
  * Resolve the role directory using the pinned Pact scope policy.
  * @return Public status.
  */
 int redp2p_store_directory(const char *scope, char *out, size_t size) {
     if (!scope || !out || !size) return KC_REDP2P_EINVAL;
+#ifndef _WIN32
+    if (getuid() != geteuid() || getgid() != getegid()) return KC_REDP2P_EAUTH;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    if (issetugid()) return KC_REDP2P_EAUTH;
+#endif
+#endif
     const char *base = getenv("KC_PACT_DIR");
     int n;
     if (base && *base) n = snprintf(out, size, "%s", base);
@@ -336,6 +494,7 @@ int redp2p_local_lock(const char *directory, const char *name,
     owner_lock *owner = calloc(1, sizeof(*owner));
     if (!owner) return KC_REDP2P_ENOMEM;
 #ifdef _WIN32
+    rc = windows_directory(directory, 0);
     strcpy(owner->directory, directory);
     char path[4096];
     int n = snprintf(path, sizeof(path), "%s\\%s", directory, name);
@@ -351,7 +510,8 @@ int redp2p_local_lock(const char *directory, const char *name,
             BY_HANDLE_FILE_INFORMATION info;
             if (!GetFileInformationByHandle(owner->file, &info) ||
                 (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT |
-                    FILE_ATTRIBUTE_DIRECTORY)) || info.nNumberOfLinks != 1) {
+                    FILE_ATTRIBUTE_DIRECTORY)) || info.nNumberOfLinks != 1 ||
+                !windows_private(owner->file, 0)) {
                 CloseHandle(owner->file);
                 rc = KC_REDP2P_ESTORE;
             } else {
@@ -402,6 +562,7 @@ int redp2p_owner_lock(void **out) {
     char directory[4096];
     int rc = redp2p_store_directory("redp2p-index", directory,
         sizeof(directory));
+    if (!rc) rc = redp2p_local_secure(directory);
     return rc ? rc : redp2p_local_lock(directory, ".index-owner.lock", 0, out);
 }
 
@@ -410,7 +571,9 @@ int redp2p_owner_lock(void **out) {
  * @return Public status.
  */
 int redp2p_peer_lock(const char *directory, void **out) {
-    return redp2p_local_lock(directory, ".peer-enrollment.lock", 0, out);
+    int rc = redp2p_local_secure(directory);
+    return rc ? rc : redp2p_local_lock(directory, ".peer-enrollment.lock", 0,
+        out);
 }
 
 /**
@@ -476,7 +639,7 @@ static int private_read(owner_lock *owner, const char *name,
     if (GetFileInformationByHandle(file, &info) &&
         !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT |
             FILE_ATTRIBUTE_DIRECTORY)) && info.nNumberOfLinks == 1 &&
-        !info.nFileSizeHigh && info.nFileSizeLow < capacity &&
+        windows_private(file, 0) && !info.nFileSizeHigh && info.nFileSizeLow < capacity &&
         ReadFile(file, data, (DWORD)capacity, &read_size, NULL) &&
         read_size == info.nFileSizeLow && read_size) {
         *length = read_size;
@@ -525,7 +688,8 @@ static int private_write(owner_lock *owner, const char *name,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) return KC_REDP2P_ESTORE;
     DWORD written = 0;
-    int ok = WriteFile(file, data, (DWORD)length, &written, NULL) &&
+    int ok = windows_private(file, 0) &&
+        WriteFile(file, data, (DWORD)length, &written, NULL) &&
         written == length && FlushFileBuffers(file);
     if (!CloseHandle(file)) ok = 0;
     if (ok && MoveFileExA(temp, path,
@@ -668,14 +832,8 @@ static int local_directory(const char *directory, owner_lock *owner) {
 #ifdef _WIN32
     if (strlen(directory) >= sizeof(owner->directory))
         return KC_REDP2P_EINVAL;
-    DWORD attrs = GetFileAttributesA(directory);
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        DWORD error = GetLastError();
-        return error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND ?
-            KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
-    }
-    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
-        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return KC_REDP2P_ESTORE;
+    int rc = windows_directory(directory, 0);
+    if (rc) return rc;
     strcpy(owner->directory, directory);
 #else
     owner->directory = open(directory, O_RDONLY | O_DIRECTORY |
@@ -787,8 +945,12 @@ int redp2p_local_names(const char *directory, const char *prefix,
     if (!directory || !prefix || !out || !count) return KC_REDP2P_EINVAL;
     *out = NULL;
     *count = 0;
-    int rc = KC_REDP2P_OK;
+    owner_lock directory_ref = {0};
+    int rc = local_directory(directory, &directory_ref);
+    if (rc == KC_REDP2P_NOT_FOUND) return KC_REDP2P_OK;
+    if (rc) return rc;
 #ifdef _WIN32
+    local_directory_close(&directory_ref);
     char pattern[4096];
     int n = snprintf(pattern, sizeof(pattern), "%s\\*", directory);
     if (n <= 0 || (size_t)n >= sizeof(pattern)) return KC_REDP2P_EINVAL;
@@ -805,8 +967,11 @@ int redp2p_local_names(const char *directory, const char *prefix,
     if (!rc && GetLastError() != ERROR_NO_MORE_FILES) rc = KC_REDP2P_ESTORE;
     FindClose(search);
 #else
-    DIR *search = opendir(directory);
-    if (!search) return errno == ENOENT ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
+    DIR *search = fdopendir(directory_ref.directory);
+    if (!search) {
+        local_directory_close(&directory_ref);
+        return KC_REDP2P_ESTORE;
+    }
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(search);

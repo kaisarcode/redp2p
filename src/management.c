@@ -184,6 +184,10 @@ int redp2p_instance_open(redp2p_instance *instance, kc_pact_t **trust,
         instance->directory);
     if (!rc && kc_pact_init_path(trust, instance->directory))
         rc = KC_REDP2P_ESTORE;
+    char root[REDP2P_LOCAL_PATH];
+    if (!rc) rc = redp2p_store_directory("redp2p-index", root, sizeof(root));
+    if (!rc) rc = redp2p_local_secure(root);
+    if (!rc) rc = redp2p_local_secure(instance->directory);
     if (!rc) rc = redp2p_local_lock(instance->directory, INSTANCE_LOCK,
         0, &instance->owner);
     if (rc) return rc;

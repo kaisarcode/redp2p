@@ -1228,7 +1228,8 @@ static int configure(runtime *r, const char *index, const char *id,
     if (rc) return rc;
     if (kc_pact_init_path(&r->trust, r->directory))
         return KC_REDP2P_ESTORE;
-    if (!r->publishing) {
+    rc = redp2p_local_secure(r->directory);
+    if (!rc && !r->publishing) {
         char address[KC_REDP2P_ADDRESS_MAX + 1];
         rc = redp2p_role_address(r->registration.id, r->target.authority,
             address);

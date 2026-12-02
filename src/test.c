@@ -784,6 +784,9 @@ static int fixture_remove_names(const char *directory, const char *prefix) {
  * @return Nonzero on success.
  */
 static int fixture_release_indexes(const char *root) {
+    int status = redp2p_local_secure(root);
+    if (status == KC_REDP2P_NOT_FOUND) return 1;
+    if (status) return 0;
     char (*names)[256] = NULL;
     size_t count = 0;
     int ok = !redp2p_local_names(root, REDP2P_INSTANCE_PREFIX, &names,
@@ -849,7 +852,8 @@ static int fixture_release_contracts(void) {
             free(items);
         }
         kc_pact_close(trust);
-        if (!fixture_remove_names(root, ".role-") ||
+        if (redp2p_local_secure(root) ||
+            !fixture_remove_names(root, ".role-") ||
             redp2p_local_remove(root, ".publisher-admin.lock")) ok = 0;
         char path[600];
         snprintf(path, sizeof(path), "%s/%s/.index-vips", test_root, sides[i]);
@@ -7087,7 +7091,7 @@ static int role_addresses(int role, const char *a, const char *b) {
         b = swap;
     }
     if (ok && a) ok = !strcmp(items[0].address, a);
-    if (ok && b) ok = !strcmp(items[1].address, b);
+    if (ok && b) ok = !strcmp(items[a ? 1 : 0].address, b);
     kc_redp2p_free(items);
     return ok;
 }
@@ -7290,7 +7294,7 @@ static int local_management_case(void) {
     ob.listen_port = bp;
     ob.vips = NULL;
     ob.vip_count = 0;
-    if (fixture_index_open(&b, &ob) ||
+    if (kc_redp2p_index_open(&b, &ob) ||
         !identity_present(be, "zeta", 0, 1, 2) ||
         !identity_present(ae, "alpha", 0, 1, 2)) goto done;
     phase = "offline role deletion";
