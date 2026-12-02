@@ -45,11 +45,17 @@ public observations must match the verified endpoint, while authenticated
 observations may use another port on that verified IP. The sender checks
 eligibility again at each pre-verification transmission. A failed local
 route lookup denies the private destination rather than relaxing policy.
-LAN selection requires no configuration. Apple mobile SDKs without the
-macOS routing socket header use the fail-closed route policy: private
-endpoints on another device are not probed until an equivalent supported
-on-link route mechanism is available. This does not affect verified
-public endpoints or eligible addresses assigned to the local device.
+LAN selection requires no REDP2P configuration. Linux and Android use
+kernel route queries, Windows uses the IP Helper route API, and macOS
+uses routing sockets. Apple mobile SDKs use the public
+SystemConfiguration direct-route flag together with a UDP source
+selection check on the matching interface. The temporary socket sends
+no UDP payload. Both the selected source and its direct route must
+agree with the current interface snapshot; an ambiguous source or an
+unavailable route is rejected. The application remains subject to the
+operating system's local network permission policy. As with other
+platforms, these checks describe the current route and do not guarantee
+that the network will remain unchanged after the check.
 
 ## Private STUN authorization and activation
 

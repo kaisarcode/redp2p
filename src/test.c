@@ -6113,6 +6113,14 @@ static int destination_policy_case(void) {
     v6[3] = 4;
     if (redp2p_candidate_prefix(&c, v6, 64) ||
         redp2p_candidate_prefix(&c, v6, 129)) return 0;
+    /* A broad or overlapping interface prefix is not a host identity. */
+    const uint8_t vpn[16] = {10, 8, 0, 1};
+    const uint8_t wifi[16] = {10, 8, 1, 1};
+    c = (redp2p_candidate){REDP2P_HOST, 4, 1234, {10, 8, 1, 42}};
+    if (redp2p_candidate_prefix(&c, vpn, 16) != 1 ||
+        redp2p_candidate_prefix(&c, vpn, 24) ||
+        redp2p_candidate_prefix(&c, wifi, 24) != 1 ||
+        redp2p_candidate_prefix(&c, wifi, 32)) return 0;
     redp2p_direct *direct = NULL;
     redp2p_registration local = {"policy", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_udp_endpoint endpoint;

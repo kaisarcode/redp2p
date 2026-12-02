@@ -39,6 +39,10 @@
 #if TARGET_OS_OSX && __has_include(<net/route.h>)
 #include <net/route.h>
 #define REDP2P_DARWIN_ROUTE 1
+#else
+#include <fcntl.h>
+#include <SystemConfiguration/SCNetworkReachability.h>
+#define REDP2P_DARWIN_REACHABILITY 1
 #endif
 #endif
 #ifdef __ANDROID__
@@ -305,6 +309,129 @@ static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
                 h->rtm_index == index && (h->rtm_flags & RTF_UP) &&
                 !(h->rtm_flags & (RTF_GATEWAY | RTF_REJECT | RTF_BLACKHOLE));
             break;
+        }
+    }
+    close(fd);
+    return allowed;
+}
+#elif defined(REDP2P_DARWIN_REACHABILITY)
+/**
+ * Fill a numeric socket address without resolving names.
+ * @return Socket address length.
+ */
+static socklen_t apple_address(struct sockaddr_storage *storage,
+    int family, const uint8_t *bytes, uint16_t port) {
+    memset(storage, 0, sizeof(*storage));
+    if (family == AF_INET) {
+        struct sockaddr_in *a = (struct sockaddr_in *)storage;
+        a->sin_len = sizeof(*a);
+        a->sin_family = AF_INET;
+        a->sin_port = htons(port);
+        memcpy(&a->sin_addr, bytes, 4);
+        return sizeof(*a);
+    }
+    struct sockaddr_in6 *a = (struct sockaddr_in6 *)storage;
+    a->sin6_len = sizeof(*a);
+    a->sin6_family = AF_INET6;
+    a->sin6_port = htons(port);
+    memcpy(&a->sin6_addr, bytes, 16);
+    return sizeof(*a);
+}
+
+/**
+ * Confirm direct routing with the public SystemConfiguration address API.
+ * Use numeric addresses only; no name resolution or peer payload is sent.
+ * The SDK deprecates the general reachability preflight API but exposes
+ * its direct-route flag; the newer public path API has no equivalent flag.
+ * @return Nonzero for a reachable route without a gateway.
+ */
+static int apple_direct(const struct sockaddr *source,
+    const struct sockaddr *destination) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    SCNetworkReachabilityRef query = source ?
+        SCNetworkReachabilityCreateWithAddressPair(NULL, source, destination) :
+        SCNetworkReachabilityCreateWithAddress(NULL, destination);
+    if (!query) return 0;
+    SCNetworkReachabilityFlags flags = 0;
+    Boolean ok = SCNetworkReachabilityGetFlags(query, &flags);
+    CFRelease(query);
+#pragma clang diagnostic pop
+    const SCNetworkReachabilityFlags required =
+        kSCNetworkReachabilityFlagsReachable | kSCNetworkReachabilityFlagsIsDirect;
+    const SCNetworkReachabilityFlags forbidden =
+        kSCNetworkReachabilityFlagsConnectionRequired |
+        kSCNetworkReachabilityFlagsInterventionRequired;
+    return ok && (flags & required) == required && !(flags & forbidden);
+}
+
+/**
+ * Require the kernel-selected source address to identify the same active
+ * interface that matched the destination prefix. Reject ambiguous sources.
+ * @return Nonzero for the selected interface.
+ */
+static int apple_source_interface(const struct sockaddr_storage *source,
+    unsigned index) {
+    struct ifaddrs *addresses = NULL;
+    if (getifaddrs(&addresses)) return 0;
+    int family = source->ss_family;
+    const void *selected = family == AF_INET ?
+        (const void *)&((const struct sockaddr_in *)source)->sin_addr :
+        (const void *)&((const struct sockaddr_in6 *)source)->sin6_addr;
+    size_t width = family == AF_INET ? 4 : 16;
+    unsigned found = 0;
+    int ambiguous = 0;
+    for (struct ifaddrs *a = addresses; a; a = a->ifa_next) {
+        if (!(a->ifa_flags & IFF_UP) || !a->ifa_addr ||
+            a->ifa_addr->sa_family != family) continue;
+        const void *bytes = family == AF_INET ?
+            (const void *)&((const struct sockaddr_in *)a->ifa_addr)->sin_addr :
+            (const void *)&((const struct sockaddr_in6 *)a->ifa_addr)->sin6_addr;
+        if (memcmp(bytes, selected, width)) continue;
+        unsigned current = if_nametoindex(a->ifa_name);
+        if (!current || (found && current != found)) {
+            ambiguous = 1;
+            break;
+        }
+        found = current;
+    }
+    freeifaddrs(addresses);
+    return !ambiguous && found == index;
+}
+
+/**
+ * Resolve the current UDP source without sending data and require a
+ * direct route through the interface whose prefix admitted the candidate.
+ * @return Nonzero for an eligible on-link route on Apple mobile SDKs.
+ */
+static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
+    int wildcard, unsigned index) {
+    if (!index) return 0;
+    int family = candidate->family == 4 ? AF_INET : AF_INET6;
+    struct sockaddr_storage destination, source;
+    socklen_t length = apple_address(&destination, family,
+        candidate->address, candidate->port);
+    socklen_t source_length = apple_address(&source, family, bound, 0);
+    const struct sockaddr *remote = (const struct sockaddr *)&destination;
+    if (!apple_direct(wildcard ? NULL :
+        (const struct sockaddr *)&source, remote)) return 0;
+    int fd = socket(family, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    int allowed = 0;
+    if (!fcntl(fd, F_SETFL, O_NONBLOCK) &&
+        (wildcard || !bind(fd, (const struct sockaddr *)&source,
+            source_length)) &&
+        !connect(fd, remote, length)) {
+        source_length = sizeof(source);
+        if (!getsockname(fd, (struct sockaddr *)&source, &source_length) &&
+            source.ss_family == family &&
+            source_length == length &&
+            apple_source_interface(&source, index)) {
+            if (family == AF_INET)
+                ((struct sockaddr_in *)&source)->sin_port = 0;
+            else
+                ((struct sockaddr_in6 *)&source)->sin6_port = 0;
+            allowed = apple_direct((const struct sockaddr *)&source, remote);
         }
     }
     close(fd);

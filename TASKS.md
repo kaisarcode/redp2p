@@ -9,14 +9,11 @@
     admission policy. Require index-observed public mappings and close
     host-type bypasses across activation, heartbeat and signaling.
     Cover malformed, special-use, duplicate and forged candidates.
-- [ ] Implement receiver-side destination eligibility using actual local
+- [x] Implement receiver-side destination eligibility using actual local
     interface prefixes and on-link routing context. Preserve automatic
     LAN connectivity and handle multiple interfaces, overlapping LANs,
     VPNs, directed broadcasts and interface changes. Test allowed and
     denied destinations for supported address families.
-    Remaining: provide an equivalent supported on-link route check for
-    iOS and its simulators; the missing macOS route header is handled
-    fail-closed pending that implementation.
 - [x] Apply the destination policy to advertised and observed endpoints
     at every pre-verification UDP transmission boundary. Verify that
     observation and candidate updates cannot bypass the policy.

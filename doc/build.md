@@ -83,7 +83,8 @@ cc -std=c11 -Isrc app.c bin/linux/x86_64/libredp2p.a -pthread -ldl -lm -o app
 Other targets need their own system libraries. Some 32-bit Linux
 targets also link `-latomic`. MinGW uses Winsock, crypt32, bcrypt,
 advapi32, iphlpapi and the math library. Apple builds link Security
-and CoreFoundation frameworks and the math library. Android uses
+and CoreFoundation frameworks, SystemConfiguration for route checks on
+Apple mobile SDKs, and the math library. Android uses
 its system loader and math library. The target-specific link flags
 are maintained in [Makefile](../Makefile).
 

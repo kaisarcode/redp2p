@@ -63,7 +63,8 @@ IOS_TARGETS := ios/aarch64 iossim/aarch64 iossim/x86_64
 ANDROID_TARGETS := android/aarch64 android/armv7
 SUPPORTED_TARGETS := $(LINUX_TARGETS) $(WINDOWS_TARGETS) \
     $(MACOS_TARGETS) $(IOS_TARGETS) $(ANDROID_TARGETS)
-DARWIN_SYSTEM_LIBS := -Wl,-framework,Security -Wl,-framework,CoreFoundation -lm
+DARWIN_SYSTEM_LIBS := -Wl,-framework,Security -Wl,-framework,CoreFoundation \
+    -Wl,-framework,SystemConfiguration -lm
 DIST_ENTRY = $(strip $(if $(filter windows/%,$(1)),redp2p.exe,\
     $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p)))
 
