@@ -743,6 +743,12 @@ KC_REDP2P_API int kc_redp2p_bridge_port(
 );
 
 /**
+ * Inspect the owned bridge lifetime without changing persistent state.
+ * @return OK while active, ECLOSED after shutdown, or the terminal error.
+ */
+KC_REDP2P_API int kc_redp2p_bridge_status(kc_redp2p_bridge_t *bridge);
+
+/**
  * Close all endpoint associations and the owned publication or listener.
  * A publishing bridge retains its persistent contract for explicit resume.
  * @param bridge Bridge handle, or NULL.

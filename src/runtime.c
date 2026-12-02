@@ -1613,6 +1613,20 @@ int kc_redp2p_bridge_port(kc_redp2p_bridge_t *bridge, uint16_t *port) {
 }
 
 /**
+ * Inspect the lifetime of an owned bridge without changing its state.
+ * @return OK while active, ECLOSED after shutdown, or the terminal error.
+ */
+int kc_redp2p_bridge_status(kc_redp2p_bridge_t *bridge) {
+    if (!bridge) return KC_REDP2P_EINVAL;
+    runtime *r = bridge->owner;
+    lock(r);
+    int rc = r->failure ? r->failure : r->stop ?
+        KC_REDP2P_ECLOSED : KC_REDP2P_OK;
+    unlock(r);
+    return rc;
+}
+
+/**
  * Stop a bridge and all its endpoint associations.
  * @return void.
  */
