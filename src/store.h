@@ -1,6 +1,6 @@
 /**
- * store.h - Role-scoped metadata transactions.
- * Summary: Own bounded snapshots and serialize durable mutations.
+ * store.h - Persistent REDP2P contract metadata.
+ * Summary: Compose durable ownership and peer records over Pact.
  *
  * Author: KaisarCode
  * Website: https://kaisarcode.com
@@ -10,68 +10,82 @@
 #ifndef REDP2P_STORE_H
 #define REDP2P_STORE_H
 
-#include "libredp2p.h"
+#include "index-client.h"
 
 #define REDP2P_STORE_INDEX 1
 #define REDP2P_STORE_PUBLISHER 2
 #define REDP2P_STORE_CONSUMER 3
 #define REDP2P_STORE_KEYS 65536u
-#define REDP2P_STORE_KEY_MAX 512u
-#define REDP2P_STORE_VALUE_MAX 1024u
-#define REDP2P_STORE_BYTES (16u * 1024u * 1024u)
+#define REDP2P_STORE_AUTHORITY 264
 
-typedef struct redp2p_store redp2p_store;
+#define REDP2P_CONTRACT_OWNER 1
+#define REDP2P_CONTRACT_PUBLICATION 2
+#define REDP2P_CONTRACT_PEER 3
+
+#define REDP2P_CONTRACT_PREPARED 1
+#define REDP2P_CONTRACT_READY 2
+#define REDP2P_CONTRACT_REVOKING 3
+
+typedef struct {
+    char uid[KC_PACT_UID_SIZE + 1];
+    char local[KC_PACT_UID_SIZE + 1];
+    char id[KC_REDP2P_ID_MAX + 1];
+    char authority[REDP2P_STORE_AUTHORITY];
+    uint8_t role;
+    uint8_t kind;
+    uint8_t phase;
+    uint8_t vip;
+    uint32_t pact_state;
+} redp2p_contract;
 
 /**
- * Open and lock a role transaction; restore its durable snapshot.
- * @return Public status; EBUSY for a conflicting transaction.
- */
-int redp2p_store_open(redp2p_store **out, int role);
-
-/**
- * Retrieve a value borrowed until mutation or close.
+ * Normalize an index authority for persistent address comparison.
  * @return Public status.
  */
-int redp2p_store_get(const redp2p_store *store, const char *key,
-    const void **value, size_t *size);
+int redp2p_store_authority(const char *address,
+    char out[REDP2P_STORE_AUTHORITY]);
 
 /**
- * Read the current number of metadata entries.
- * @return Entry count or zero for an invalid transaction.
+ * Persist a prepared contract for an existing pending or joined Pact.
+ * Caller serializes role mutations and owns the selected trust context.
+ * @return Public status; existing metadata is never overwritten.
  */
-size_t redp2p_store_count(const redp2p_store *store);
+int redp2p_store_prepare(kc_pact_t *trust, const redp2p_contract *contract);
 
 /**
- * Read a sorted entry borrowed until mutation or close.
+ * Inspect a role-owned contract, including incomplete relationships.
+ * @return Public status; absent and unmanaged UIDs return NOT_FOUND.
+ */
+int redp2p_store_get(kc_pact_t *trust, int role, const char *uid,
+    redp2p_contract *out);
+
+/**
+ * Obtain an owned, UID-sorted snapshot of all managed role contracts.
+ * Free with free(). Untagged transient relationships are excluded.
+ * @return Public status; outputs reset on failure.
+ */
+int redp2p_store_list(kc_pact_t *trust, int role,
+    redp2p_contract **out, size_t *count);
+
+/**
+ * Commit prepared ownership after authenticated enrollment is complete.
+ * A confirmed Pact is required. Repeating a committed transition is safe.
  * @return Public status.
  */
-int redp2p_store_at(const redp2p_store *store, size_t index,
-    const char **key, const void **value, size_t *size);
+int redp2p_store_commit(kc_pact_t *trust, int role, const char *uid);
 
 /**
- * Stage one bounded metadata insertion or replacement.
- * @return Public status. Changes remain local until commit.
+ * Mark a contract revoking and remove its local Pact relationship.
+ * A partial or interrupted deletion remains recoverable.
+ * @return Public status; verified absence is a successful retry.
  */
-int redp2p_store_set(redp2p_store *store, const char *key,
-    const void *value, size_t size);
+int redp2p_store_revoke(kc_pact_t *trust, int role, const char *uid);
 
 /**
- * Stage deletion of one metadata entry.
+ * Retire prepared and revoking records under exclusive role ownership.
+ * Confirmed ready records remain intact; damaged ready records fail closed.
  * @return Public status.
  */
-int redp2p_store_delete(redp2p_store *store, const char *key);
-
-/**
- * Durably replace the snapshot while retaining exclusive ownership.
- * After a storage failure close and reopen the transaction.
- * @return Public status.
- */
-int redp2p_store_commit(redp2p_store *store);
-
-/**
- * Release the transaction and discard uncommitted changes.
- * @return void.
- */
-void redp2p_store_close(redp2p_store *store);
+int redp2p_store_recover(kc_pact_t *trust, int role);
 
 #endif

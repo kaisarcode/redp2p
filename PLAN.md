@@ -184,24 +184,28 @@ owner exists, rather than persisting a stale online flag.
 
 ## Persistence and composition
 
-Use the existing role-scoped Pact stores for cryptographic material.
-Maintain REDP2P address-to-relationship metadata beside each role's
-store, using the same secure scope and effective override rules.
-Do not read Pact's private file formats or expose dependency types in
-the public API.
+Use libpact v1.3.0 role-scoped stores for cryptographic material and
+application-defined metadata. The metadata belongs to its Pact
+relationship; no parallel contract store or private Pact file access
+is required. Pact implements secure persistence, locking, enumeration
+and recovery of incomplete records. REDP2P serializes higher-level
+role mutations and owns its enrollment and revocation policy.
 
-Use the pinned libkv public API for bounded metadata representation
-and snapshots. It provides in-memory collections and serialization,
-not filesystem transactions. REDP2P owns secure portable persistence,
-exclusive ownership, cross-process coordination and crash recovery.
-Reuse existing dependencies unchanged. If an independent missing
-capability requires a dependency change, obtain separate approval.
+Store role, canonical index authority where applicable, ID, relationship
+kind, VIP flag and lifecycle phase in an exact bounded versioned binary
+record. Derive local and remote UIDs and cryptographic state from the
+Pact public inspection API. Never duplicate keys or store passwords
+in relationship metadata. Preserve VIP policy separately as
+administrator-owned configuration.
 
-Persist role, canonical index authority where applicable, ID, Pact
-UIDs, and relationship type and state. Never store raw admission
-passwords in contract listings or duplicate Pact key material.
-Preserve VIP policy securely as administrator-owned configuration.
-Validate format version, sizes, ownership and every record on restore.
+The private contract module validates every managed record, exposes
+sorted snapshots and tracks prepared, ready and revoking phases.
+Only authenticated completion commits a prepared confirmed relationship.
+Recovery under exclusive role ownership retires prepared and revoking
+records and fails closed on damaged ready contracts. Untagged transient
+relationships are not removed by the metadata recovery module; runtime
+enrollment and startup own their cleanup. A runtime must reconcile
+before admitting new work, and serialize all related metadata mutations.
 
 Commit metadata and Pact changes with recoverable intermediate states.
 An interrupted enrollment must not become a confirmed owner or leak
@@ -212,11 +216,11 @@ credentials without removing valid unrelated contracts. Fail closed
 on corrupt, unsafe or inaccessible storage. Do not silently create
 a new identity when a previously known contract cannot be restored.
 
-Apply platform-correct private permissions, no symlink traversal,
-bounded allocations, atomic replacement and durable writes. Concurrent
-writers and process crashes must not lose unrelated contracts. Use
-separate role scopes and reject conflicting live index owners using
-the same index store.
+Pact owns private permissions, safe record access, atomic replacement
+and durable writes under the store lock. REDP2P bounds restored metadata
+and serializes compound transitions through the owning role. Use separate
+role scopes and reject conflicting live index owners using the same
+index store.
 
 ## Signaling and security
 

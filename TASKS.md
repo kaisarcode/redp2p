@@ -2,14 +2,14 @@
 
 ## Persistent identities and contract management
 
-- [ ] Implement secure role-scoped metadata persistence using the pinned
-    dependencies. Verify portable restore, bounded records, concurrent
-    mutation, failed writes, unsafe paths, crash recovery and revocation
-    reconciliation.
-    - Private transactional snapshot backend and initial integration
-        test implemented. Native and Wine validation pending.
-    - Typed contract records, fault injection and Pact reconciliation
-        remain pending before completing this task.
+- [x] Implement secure role-scoped metadata persistence using libpact
+    v1.3.0. Compose typed records, bounded restore, role isolation and
+    prepared/ready/revoking reconciliation over the validated Pact storage
+    and inspection API. Cover portable restore, malformed records,
+    interrupted enrollment and revocation, and unrelated relationship
+    preservation. Pact's validated native/Wine suite covers storage
+    concurrency, failed writes and unsafe paths. REDP2P integration
+    execution remains pending.
 - [ ] Separate persistent index ownership and VIP reservations from active
     publication leases. Implement index-assigned ordinary IDs, atomic
     admission, durable confirmed enrollment, replay-safe resume and

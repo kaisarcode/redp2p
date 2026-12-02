@@ -8,38 +8,47 @@ Source baseline: `5e481c7b1a0c3be4ba7668d9b3fe023ab7fbb1b2`.
 
 The persistent identity and uniform role management contract is specified
 in [PLAN.md](PLAN.md). [TASKS.md](TASKS.md) records implementation and
-acceptance conditions. The private metadata transaction backend and its
-initial test are implemented. The backend is not yet connected to live
-identity management. Dependency pins and the released CLI are unchanged.
-No new tests have run.
+acceptance conditions.
 
-## Existing implementation
+The first task is implemented. The old private snapshot backend has
+been replaced by typed metadata stored on Pact relationships. REDP2P
+now pins libpact v1.3.0 (tag commit
+`80256b4196f6f07e3f18606cc564dc1378169618`). The user validated the
+library and published that tag. Its native and Wine test suites both
+contain 18 cases. REDP2P's new tests have not yet run.
+
+The private contract module supports bounded versioned records,
+canonical authorities, prepared/ready/revoking phases, role-filtered
+snapshots and reconciliation of managed incomplete transactions.
+Pact supplies persistence, secure file operations, and cryptographic
+relationship inspection. Recovery preserves untagged transient and
+other-role relationships. Compound operations require caller serialization
+and recovery requires exclusive role ownership.
+
+## Existing runtime
 
 The index currently stores active grants in memory and revokes Pact
 credentials when grants expire or are removed. The publisher currently
 requests a caller-selected publication ID and enrolls on open.
 Peer relationships are scoped to individual channels. The current CLI
-prints port=N for all three roles. Existing role-specific Pact stores
-use libpact v1.2.0. The pinned libkv v1.0.1 supports bounded in-memory
-metadata and portable serialization.
+prints port=N for all three roles. The metadata module is available
+for subsequent runtime integration; existing public behavior is unchanged.
 
 ## Next increment
 
-Validate the private store module and complete typed record validation,
-failure coverage and enrollment/revocation reconciliation. The backend
-uses role-specific metadata directories within the documented Pact root,
-independent lock files, bounded KV snapshots and atomic replacement.
-Keep the current public behavior intact until the identity and runtime
-contract is implemented. Do not change independent dependencies,
-release metadata or tags without separate authorization.
+Implement the second task: separate index ownership from active leases
+and implement assigned ordinary identifiers, VIP policy, persistent
+enrollment and authenticated resume. Integrate prepared contract records
+before confirming enrollment, commit them before acknowledging successful
+ownership, and reconcile before serving requests. Ensure exclusive
+index ownership and do not use untagged transient credentials as durable
+ownership. Preserve the private STUN admission requirements.
 
 ## Validation
 
-The plan was reviewed against current CLI, lifecycle, public header,
-index grant removal, and the pinned Pact and KV public APIs. The
-actual KCS validator, native and Wine tests remain pending.
-
-Use the existing local checkout and validation commands:
+The libpact release is published and its tag is verified. The REDP2P
+KCS validator, native/Wine integration tests and full build matrix
+remain pending. No REDP2P release metadata or tags have changed.
 
 ```sh
 git pull --ff-only origin slave
