@@ -1003,11 +1003,23 @@ static int role_delete(int role, const char *input) {
         rc = role_mutation_lock(directory, role, &mutation);
     if (!rc) rc = wait_lock(directory, guard.gate, 0, &gate);
     if (!rc && !mutation) rc = role_mutation_lock(directory, role, &mutation);
+    int had_live = 0;
     if (!rc) {
         rc = address_exists(trust, role, guard.address);
-        if (rc == KC_REDP2P_NOT_FOUND &&
-            role_request_status(&guard, guard.request) == KC_REDP2P_NOT_FOUND)
-            redp2p_local_remove(directory, guard.request);
+        if (rc == KC_REDP2P_NOT_FOUND) {
+            void *idle = NULL;
+            int status = redp2p_local_lock(directory, guard.live, 0, &idle);
+            redp2p_owner_unlock(idle);
+            if (status == KC_REDP2P_EBUSY) {
+                had_live = 1;
+                rc = KC_REDP2P_OK;
+            } else if (status) rc = status;
+            else if (role_request_status(&guard, guard.request) ==
+                KC_REDP2P_NOT_FOUND) {
+                rc = redp2p_local_remove(directory, guard.request);
+                if (!rc) rc = KC_REDP2P_NOT_FOUND;
+            }
+        }
     }
     if (!rc) {
         int status = role_request_status(&guard, guard.request);
@@ -1022,7 +1034,10 @@ static int role_delete(int role, const char *input) {
     }
     if (!rc) rc = wait_lock(directory, guard.live, 0, &exclusive);
     if (!rc && !mutation) rc = role_mutation_lock(directory, role, &mutation);
-    if (!rc) rc = revoke_address(trust, role, guard.address);
+    if (!rc) {
+        rc = revoke_address(trust, role, guard.address);
+        if (had_live && rc == KC_REDP2P_NOT_FOUND) rc = KC_REDP2P_OK;
+    }
     if (!rc) rc = redp2p_local_remove(directory, guard.close_request);
     if (!rc) rc = redp2p_local_remove(directory, guard.request);
     redp2p_owner_unlock(exclusive);

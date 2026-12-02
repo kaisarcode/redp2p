@@ -331,20 +331,6 @@ static int start_child(char *const args[], child_process *child) {
 }
 
 /**
- * Check whether a child process is still running without reaping a live one.
- * @return Nonzero while running.
- */
-static int child_running(child_process child) {
-#ifdef _WIN32
-    DWORD code = 0;
-    return child && GetExitCodeProcess(child, &code) && code == STILL_ACTIVE;
-#else
-    int status = 0;
-    return child > 0 && waitpid(child, &status, WNOHANG) == 0;
-#endif
-}
-
-/**
  * Wait for a child and read its exit status.
  * @return Nonzero for a reaped process.
  */
@@ -8977,8 +8963,8 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
         snprintf(address, sizeof(address), "%s:%u", "localhost",
             index_port);
         pub.index = con.index = address;
-        pub.id = con.id = id;
-        pub.password = "fixture";
+        pub.id = con.id = !strcmp(id, "-") ? NULL : id;
+        pub.password = pub.id ? "fixture" : NULL;
         pub.protocol = con.protocol = protocol;
         pub.max_queued_bytes = con.max_queued_bytes = limit;
         if (role == KC_REDP2P_JS_BRIDGE) {

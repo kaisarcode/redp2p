@@ -27,11 +27,13 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #endif
 
 static volatile sig_atomic_t stopped;
 static atomic_int listener_error;
-static int input_error;
 static int startup_child;
 static int startup_sent;
 static int startup_status = KC_REDP2P_ENET;
@@ -84,68 +86,14 @@ static void setup_stop(void) {
 }
 
 /**
- * Check whether standard input supports pipe-based process supervision.
- * @return Nonzero for an input pipe.
- */
-static int input_pipe(void) {
-#ifdef _WIN32
-    return GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE;
-#else
-    struct stat info;
-    return !fstat(STDIN_FILENO, &info) && S_ISFIFO(info.st_mode);
-#endif
-}
-
-/**
- * Read the internal process supervision setting.
- * @return Nonzero when pipe supervision is explicitly enabled.
- */
-static int input_supervised(void) {
-    const char *value = getenv("KC_REDP2P_SUPERVISED");
-    return value && !strcmp(value, "1");
-}
-
-/**
- * Detect closure of the supervisor's input pipe without blocking.
- * @return Nonzero on EOF or an input failure.
- */
-static int input_closed(void) {
-    char data[256];
-#ifdef _WIN32
-    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD available = 0, count = 0;
-    if (PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
-        if (!available) return 0;
-        DWORD size = available < sizeof(data) ? available : sizeof(data);
-        if (ReadFile(input, data, size, &count, NULL)) return !count;
-    }
-    DWORD error = GetLastError();
-    if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF ||
-        error == ERROR_NO_DATA) return 1;
-#else
-    struct pollfd probe = {STDIN_FILENO, POLLIN, 0};
-    int ready = poll(&probe, 1, 0);
-    if (!ready || (ready < 0 && errno == EINTR)) return 0;
-    if (ready > 0 && (probe.revents & (POLLIN | POLLHUP))) {
-        ssize_t n = read(STDIN_FILENO, data, sizeof(data));
-        if (n >= 0) return n == 0;
-        if (errno == EINTR || errno == EAGAIN) return 0;
-    }
-#endif
-    fputs("redp2p: input pipe failed\n", stderr);
-    input_error = 1;
-    return 1;
-}
-
-/**
  * Check whether the process received an orderly shutdown request.
  * @return Nonzero after a shutdown request.
  */
-static int stop_requested(int exit_on_eof) {
+static int stop_requested(void) {
 #ifdef _WIN32
     if (atomic_load(&console_stopped)) return 1;
 #endif
-    return stopped || (exit_on_eof && input_closed());
+    return stopped;
 }
 
 /**
@@ -163,6 +111,38 @@ static uint64_t startup_now(void) {
 }
 
 /**
+ * Wait for the invoking command to acknowledge successful readiness.
+ * @return Nonzero only for a complete startup acknowledgement.
+ */
+static int startup_ack(void) {
+    uint64_t deadline = startup_now() + 10000u;
+#ifdef _WIN32
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    while (startup_now() < deadline) {
+        DWORD available = 0, count = 0;
+        char ack;
+        if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) return 0;
+        if (available)
+            return ReadFile(input, &ack, 1, &count, NULL) && count == 1 &&
+                ack == 'Y';
+        Sleep(10);
+    }
+#else
+    while (startup_now() < deadline) {
+        struct pollfd probe = {STDIN_FILENO, POLLIN, 0};
+        int rc = poll(&probe, 1, 100);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) return 0;
+        if (rc) {
+            char ack;
+            return read(STDIN_FILENO, &ack, 1) == 1 && ack == 'Y';
+        }
+    }
+#endif
+    return 0;
+}
+
+/**
  * Publish readiness and disconnect the startup channel from the owner.
  * @return Nonzero when the invoking command received a complete line.
  */
@@ -171,10 +151,13 @@ static int ready(const char *line) {
     if (puts(line) == EOF || fflush(stdout)) return 0;
     startup_sent = 1;
     if (startup_child) {
+        if (!startup_ack()) return 0;
 #ifdef _WIN32
-        if (!freopen("NUL", "w", stdout)) return 0;
+        if (!freopen("NUL", "w", stdout) || !freopen("NUL", "r", stdin))
+            return 0;
 #else
-        if (!freopen("/dev/null", "w", stdout)) return 0;
+        if (!freopen("/dev/null", "w", stdout) ||
+            !freopen("/dev/null", "r", stdin)) return 0;
 #endif
     }
     return 1;
@@ -231,14 +214,16 @@ static int detach_owner(void) {
     uint64_t deadline = startup_now() + STARTUP_LIMIT;
 #ifdef _WIN32
     SECURITY_ATTRIBUTES attrs = {sizeof(attrs), NULL, TRUE};
-    HANDLE reader = NULL, writer = NULL;
+    HANDLE reader = NULL, writer = NULL, ack_read = NULL, ack_write = NULL;
     HANDLE sink = INVALID_HANDLE_VALUE;
     STARTUPINFOA info = {0};
     PROCESS_INFORMATION child = {0};
     char *command = NULL;
     int rc = 1;
     if (!CreatePipe(&reader, &writer, &attrs, 0) ||
-        !SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0)) goto done;
+        !CreatePipe(&ack_read, &ack_write, &attrs, 0) ||
+        !SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(ack_write, HANDLE_FLAG_INHERIT, 0)) goto done;
     sink = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &attrs, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, NULL);
@@ -249,7 +234,7 @@ static int detach_owner(void) {
     strcpy(command, original);
     info.cb = sizeof(info);
     info.dwFlags = STARTF_USESTDHANDLES;
-    info.hStdInput = sink;
+    info.hStdInput = ack_read;
     info.hStdOutput = writer;
     info.hStdError = sink;
     if (!SetEnvironmentVariableA("KC_REDP2P_BOOTSTRAP", "1")) goto done;
@@ -260,6 +245,8 @@ static int detach_owner(void) {
     if (!launched) goto done;
     CloseHandle(writer);
     writer = NULL;
+    CloseHandle(ack_read);
+    ack_read = NULL;
     while (n < sizeof(line) - 1 && startup_now() < deadline) {
         DWORD available = 0, count = 0;
         if (!PeekNamedPipe(reader, NULL, 0, NULL, &available, NULL)) break;
@@ -275,7 +262,12 @@ static int detach_owner(void) {
         if (line[n++] == '\n') break;
     }
     rc = startup_result(line);
-    if (rc) {
+    if (!rc) {
+        DWORD written = 0;
+        if (!WriteFile(ack_write, "Y", 1, &written, NULL) || written != 1)
+            rc = 1;
+    }
+    if (rc && WaitForSingleObject(child.hProcess, 1000) == WAIT_TIMEOUT) {
         TerminateProcess(child.hProcess, 1);
         WaitForSingleObject(child.hProcess, INFINITE);
     }
@@ -284,20 +276,36 @@ done:
     if (child.hProcess) CloseHandle(child.hProcess);
     if (reader) CloseHandle(reader);
     if (writer) CloseHandle(writer);
+    if (ack_read) CloseHandle(ack_read);
+    if (ack_write) CloseHandle(ack_write);
     if (sink != INVALID_HANDLE_VALUE) CloseHandle(sink);
     free(command);
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    (void)line;
+    (void)deadline;
+    int rc = 1;
+    fputs("redp2p: detached CLI owners are unavailable on this platform\n",
+        stderr);
 #else
-    int channel[2];
+    int channel[2], acknowledgement[2];
     if (pipe(channel)) return 1;
+    if (pipe(acknowledgement)) {
+        close(channel[0]);
+        close(channel[1]);
+        return 1;
+    }
     fflush(NULL);
+    signal(SIGPIPE, SIG_IGN);
     pid_t child = fork();
     if (!child) {
         close(channel[0]);
+        close(acknowledgement[1]);
         if (setsid() < 0) _exit(1);
         int sink = open("/dev/null", O_RDWR);
-        if (sink < 0 || dup2(sink, STDIN_FILENO) < 0 ||
+        if (sink < 0 || dup2(acknowledgement[0], STDIN_FILENO) < 0 ||
             dup2(sink, STDERR_FILENO) < 0 ||
             dup2(channel[1], STDOUT_FILENO) < 0) _exit(1);
+        if (acknowledgement[0] > STDERR_FILENO) close(acknowledgement[0]);
         if (sink > STDERR_FILENO) close(sink);
         if (channel[1] > STDERR_FILENO) close(channel[1]);
         signal(SIGHUP, SIG_IGN);
@@ -306,7 +314,9 @@ done:
         return -1;
     }
     close(channel[1]);
+    close(acknowledgement[0]);
     if (child < 0) {
+        close(acknowledgement[1]);
         close(channel[0]);
         return 1;
     }
@@ -321,9 +331,22 @@ done:
     }
     close(channel[0]);
     int rc = startup_result(line);
+    if (!rc && write(acknowledgement[1], "Y", 1) != 1) rc = 1;
+    close(acknowledgement[1]);
     if (rc) {
-        kill(child, SIGKILL);
-        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+        if (strncmp(line, "ERR ", 4)) kill(child, SIGTERM);
+        uint64_t end = startup_now() + 1000;
+        pid_t waited = 0;
+        while (startup_now() < end) {
+            waited = waitpid(child, NULL, WNOHANG);
+            if (waited == child || (waited < 0 && errno != EINTR)) break;
+            struct timespec delay = {0, 10000000};
+            nanosleep(&delay, NULL);
+        }
+        if (waited != child) {
+            kill(child, SIGKILL);
+            while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+        }
     }
 #endif
     if (rc && !n) fputs("redp2p: startup handshake failed\n", stderr);
@@ -461,7 +484,7 @@ static int run_index(int argc, char **argv) {
     const char *cert = NULL, *key = NULL;
     kc_redp2p_vip_t *vips = calloc((size_t)argc, sizeof(*vips));
     const char **proxies = calloc((size_t)argc, sizeof(*proxies));
-    int result = 2, exit_on_eof = input_supervised();
+    int result = 2;
     uint16_t port = 0;
     if (!vips || !proxies) {
         result = 1;
@@ -479,8 +502,10 @@ static int run_index(int argc, char **argv) {
     for (int i = first; i < argc; ++i) {
         const char *name = argv[i];
         if (!strcmp(name, "--help") || !strcmp(name, "-h")) {
-            idx_help();
-            result = 0;
+            if (argc == 3) {
+                idx_help();
+                result = 0;
+            }
             goto done;
         }
         if (++i >= argc) goto done;
@@ -523,14 +548,11 @@ static int run_index(int argc, char **argv) {
     }
     if (!!cert != !!key) goto done;
     result = 1;
-    if (exit_on_eof && !input_pipe()) {
-        fputs("redp2p: supervised input must be a pipe\n", stderr);
-        goto done;
-    }
     if (cert) {
         tls.certificate = identity_file(cert, &tls.certificate_size);
         tls.private_key = identity_file(key, &tls.private_key_size);
         if (!tls.certificate || !tls.private_key) {
+            startup_status = KC_REDP2P_ESTORE;
             fputs("redp2p idx: cannot read TLS identity\n", stderr);
             goto done;
         }
@@ -545,7 +567,7 @@ static int run_index(int argc, char **argv) {
         goto done;
     }
     if (!ready_port(port)) goto done;
-    while (!stop_requested(exit_on_eof) && !atomic_load(&listener_error) &&
+    while (!stop_requested() && !atomic_load(&listener_error) &&
         !kc_redp2p_index_port(idx, &port)) {
 #ifdef _WIN32
         Sleep(100);
@@ -556,7 +578,7 @@ static int run_index(int argc, char **argv) {
     }
     rc = atomic_load(&listener_error);
     if (rc) fprintf(stderr, "redp2p idx: %s\n", kc_redp2p_strerror(rc));
-    result = rc != 0 || input_error;
+    result = rc != 0;
 done:
     if (result == 2) fputs("redp2p idx: invalid options; see idx --help\n", stderr);
     kc_redp2p_index_close(idx);
@@ -669,7 +691,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     const char *role = publishing ? "pub" : "con";
     const char *id = NULL, *index = NULL, *pass = NULL;
     unsigned timeout = 0;
-    int mode = 0, result = 2, exit_on_eof = input_supervised();
+    int mode = 0, result = 2;
     if (argc == 3 && (!strcmp(argv[2], "--help") ||
         !strcmp(argv[2], "-h"))) {
         bridge_help(publishing);
@@ -695,10 +717,6 @@ static int run_bridge(int argc, char **argv, int publishing) {
     }
     if (!mode || (publishing && !options.port)) goto done;
     result = 1;
-    if (exit_on_eof && !input_pipe()) {
-        fputs("redp2p: supervised input must be a pipe\n", stderr);
-        goto done;
-    }
     if (publishing) {
         pub.index = index;
         pub.id = id;
@@ -729,7 +747,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
         goto done;
     }
     if (!(publishing ? ready(address) : ready_port(port))) goto done;
-    while (!stop_requested(exit_on_eof) &&
+    while (!stop_requested() &&
         !kc_redp2p_bridge_status(bridge)) {
 #ifdef _WIN32
         Sleep(100);
@@ -738,7 +756,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
         nanosleep(&delay, NULL);
 #endif
     }
-    result = atomic_load(&listener_error) != 0 || input_error;
+    result = atomic_load(&listener_error) != 0;
 done:
     if (result == 2)
         fprintf(stderr, "redp2p %s: invalid options; see %s --help\n",
@@ -836,7 +854,7 @@ int main(int argc, char **argv) {
     startup_child = bootstrap && !strcmp(bootstrap, "1");
     if (startup_child) SetEnvironmentVariableA("KC_REDP2P_BOOTSTRAP", NULL);
 #endif
-    if (!help && !input_supervised() && !startup_child) {
+    if (!help && !startup_child) {
         result = detach_owner();
         if (result >= 0) return result;
     }

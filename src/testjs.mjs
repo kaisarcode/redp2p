@@ -87,7 +87,7 @@ class Host {
             const indexPort = peer.index ? Number(peer.index.split(":").pop()) : 0;
             const port = args.role === 1 ? config.listen_port : config.port;
             return this.line(["open", args.role, Number(publishing),
-                indexPort, peer.id || "Fixture", peer.protocol || 0,
+                indexPort, peer.id || "-", peer.protocol || 0,
                 port || 0, peer.max_queued_bytes || 0].join(" "));
         }
         if (method === "version") return this.line("version");
@@ -370,6 +370,38 @@ async function bridges(redp2p) {
 }
 
 /**
+ * Verify ordinary assigned identities and exact JavaScript address reuse.
+ * @return Promise completed after persistent management checks.
+ */
+async function ordinary(redp2p) {
+    const roles = [];
+    try {
+        const index = await redp2p.index();
+        roles.push(index);
+        const authority = "localhost:" + index.port;
+        const endpoint = "127.0.0.1:" + index.port;
+        const first = await redp2p.publish({index: authority, protocol: "udp"});
+        roles.push(first);
+        assert.match(first.address, /^[a-z0-9]{8}@localhost:\d+$/);
+        const [id, host] = first.address.split("@");
+        await first.close();
+        const resumed = await redp2p.publish({index: host, id, protocol: "udp"});
+        roles.push(resumed);
+        assert.equal(resumed.address, first.address);
+        assert((await redp2p.index.list(endpoint)).some(item =>
+            item.id === id && item.online && !item.vip));
+        await redp2p.publisher.delete(first.address);
+        await resumed.close();
+        assert(!(await redp2p.publisher.list()).includes(first.address));
+        await redp2p.index.delete(endpoint, id);
+        await redp2p.index.delete(endpoint);
+        await index.close();
+    } finally {
+        await release(roles);
+    }
+}
+
+/**
  * Run deterministic checks and real integration with the selected binary.
  * @return Promise completed after native process cleanup.
  */
@@ -383,6 +415,7 @@ async function main() {
         await direct(redp2p, "tcp");
         await direct(redp2p, "udp");
         await bridges(redp2p);
+        await ordinary(redp2p);
         console.log("JavaScript contract and native integration passed");
     } finally {
         try { await host.close(); }
