@@ -2899,11 +2899,9 @@ static int cli_case(void) {
         (char *)"--stun-public", (char *)"127.0.0.1:3478",
         (char *)"--stun-pow", (char *)"2",
         (char *)"--stun-lease", (char *)"30000", NULL};
-    child_process child = CHILD_NONE;
     endpoint ep = {0};
     exchange x;
-    test_socket probe;
-    int ok = 0, ready = 0;
+    int ok = 0, started = 0;
     if (!run_cli(help, 0) || !run_cli(short_help, 0) ||
         !run_cli(version, 0) || !run_cli(short_version, 0) ||
         !run_cli(subhelp, 0) || !run_cli(short_subhelp, 0) ||
@@ -2924,22 +2922,27 @@ static int cli_case(void) {
     }
     snprintf(portarg, sizeof(portarg), "%s:%u", "127.0.0.1",
         (unsigned)ep.port);
-    if (!start_child(server, &child)) goto done;
-    for (unsigned i = 0; i < 50; ++i) {
-        probe = dial(ep.port);
-        if (probe != BAD_SOCKET) {
-            close_socket(probe);
-            ready = 1;
-            break;
-        }
-        if (!child_running(child)) goto done;
-        pause_ms(100);
-    }
-    if (!ready || request(ep, REDP2P_OP_LIST, 0, 7, NULL, 0, &x) || x.length)
+    if (!run_cli(server, 0)) goto done;
+    started = 1;
+    char *list[] = {(char *)cli(), (char *)"idx", (char *)"-l", NULL};
+    char *contracts[] = {(char *)cli(), (char *)"idx", portarg,
+        (char *)"--list", NULL};
+    char *mixed[] = {(char *)cli(), (char *)"idx", portarg,
+        (char *)"--pow", (char *)"0", (char *)"-c", NULL};
+    if (!run_cli(list, 0) || !run_cli(contracts, 0) ||
+        !run_cli(mixed, 2) || !run_cli(server, 1) ||
+        request(ep, REDP2P_OP_LIST, 0, 7, NULL, 0, &x) || x.length)
         goto done;
     ok = 1;
 done:
-    stop_child(&child);
+    if (started) {
+        char *close_args[] = {(char *)cli(), (char *)"idx", portarg,
+            (char *)"-c", NULL};
+        char *delete_args[] = {(char *)cli(), (char *)"idx", portarg,
+            (char *)"--delete", NULL};
+        if (!run_cli(close_args, 0) || !run_cli(delete_args, 0) ||
+            !run_cli(close_args, 1)) ok = 0;
+    }
     return ok;
 }
 
@@ -8405,8 +8408,8 @@ typedef struct {
  * @return Nonzero after a valid bound port is reported.
  */
 static int process_ready(char *const args[], supervised_process *child,
-    uint16_t *port) {
-    char line[32] = {0};
+    uint16_t *port, char *address) {
+    char line[KC_REDP2P_ADDRESS_MAX + 2] = {0};
     size_t n = 0;
     uint64_t deadline = connection_now() + 30000;
 #ifdef _WIN32
@@ -8511,6 +8514,13 @@ launch_done:
     }
     close(fd[0]);
 #endif
+    if (address) {
+        if (!n || line[n - 1] != '\n' || n > KC_REDP2P_ADDRESS_MAX + 1 ||
+            !strchr(line, '@')) return 0;
+        line[n - 1] = 0;
+        strcpy(address, line);
+        return 1;
+    }
     unsigned value = 0;
     char end = 0;
     if (sscanf(line, "port=%u%c", &value, &end) != 2 ||
@@ -8572,6 +8582,31 @@ static int process_finish(supervised_process *child, const char *role) {
     child->handle = CHILD_NONE;
     return 0;
 #endif
+}
+
+/**
+ * Invoke a detached CLI start and require the invoking process to exit.
+ * @return Nonzero for one readiness line followed by successful exit.
+ */
+static int detached_ready(char *const args[], uint16_t *port, char *address) {
+    supervised_process child = SUPERVISED_NONE;
+    int ok = process_ready(args, &child, port, address);
+    if (!process_finish(&child, args[1])) ok = 0;
+    return ok;
+}
+
+/**
+ * Dispatch a management command through the actual CLI.
+ * @return Nonzero for the expected exit status.
+ */
+static int cli_manage(const char *role, const char *target, const char *id,
+    const char *flag, int status) {
+    char *args[6] = {(char *)cli(), (char *)role};
+    size_t n = 2;
+    if (target) args[n++] = (char *)target;
+    if (id) args[n++] = (char *)id;
+    args[n] = (char *)flag;
+    return run_cli(args, status);
 }
 
 /**
@@ -8734,8 +8769,6 @@ done:
  * @return Nonzero for independent data paths and orderly resource cleanup.
  */
 static int process_case(int mode, int proxied) {
-    supervised_process idx = SUPERVISED_NONE, pub = SUPERVISED_NONE;
-    supervised_process one = SUPERVISED_NONE, two = SUPERVISED_NONE;
     redp2p_listener *terminator = NULL;
     kc_netl_t *service = NULL;
     kc_netl_options_t local = {0};
@@ -8744,13 +8777,17 @@ static int process_case(int mode, int proxied) {
     bridge_echo_result echo = {0};
     endpoint backend = {0};
     exchange x;
-    uint16_t port = 0, first = 0, second = 0, published = 0;
+    uint16_t port = 0, first = 0, second = 0;
     char cert[600] = {0}, key[600] = {0};
-    char stun[300], address[64], service_port[16];
+    char stun[300], address[64], service_port[16], local_index[64] = {0};
+    char published[KC_REDP2P_ADDRESS_MAX + 1] = {0};
+    char ordinary[KC_REDP2P_ADDRESS_MAX + 1] = {0};
+    char resumed[KC_REDP2P_ADDRESS_MAX + 1] = {0};
+    int publisher_live = 0, one_live = 0, two_live = 0;
     const char *phase = "identity and private STUN";
     const char *flag = mode == KC_REDP2P_TCP ? "--tcp" : "--udp";
     int ok = 0;
-    if (!supervise_children(1) ||
+    if (!supervise_children(0) ||
         !process_identity(cert, "cli-cert.pem", test_cert) ||
         !process_identity(key, "cli-key.pem", test_key) ||
         !process_stun(stun) || !use_store("cli-index")) goto done;
@@ -8765,7 +8802,8 @@ static int process_case(int mode, int proxied) {
         (char *)"https://localhost", (char *)"--proxy",
         (char *)"127.0.0.1", (char *)"--vip", (char *)"process:fixture", NULL};
     phase = "index readiness";
-    if (!process_ready(proxied ? external : native, &idx, &backend.port))
+    if (!detached_ready(proxied ? external : native, &backend.port, NULL) ||
+        redp2p_endpoint_format("127.0.0.1", backend.port, local_index))
         goto done;
     port = backend.port;
     if (proxied) {
@@ -8794,14 +8832,19 @@ static int process_case(int mode, int proxied) {
     char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
         (char *)flag, (char *)"0", NULL};
     if (!use_store("cli-publisher") ||
-        !process_ready(publisher, &pub, &published) || published != bound.port)
+        !detached_ready(publisher, NULL, published)) goto done;
+    publisher_live = 1;
+    if (strcmp(published, address) || !cli_manage("pub", NULL, NULL, "-l", 0))
         goto done;
+    consumer[2] = published;
     phase = "independent consumers";
     if (!use_store("cli-consumer-a") ||
-        !process_ready(consumer, &one, &first) ||
-        !use_store("cli-consumer-b") ||
-        !process_ready(consumer, &two, &second) || first == second)
-        goto done;
+        !detached_ready(consumer, &first, NULL)) goto done;
+    one_live = 1;
+    if (!use_store("cli-consumer-b") ||
+        !detached_ready(consumer, &second, NULL)) goto done;
+    two_live = 1;
+    if (first == second) goto done;
     phase = "independent endpoint traffic";
     if (!(mode == KC_REDP2P_TCP ? process_tcp(first, second) :
         process_udp(first, second))) goto done;
@@ -8809,25 +8852,66 @@ static int process_case(int mode, int proxied) {
         !echo.ports[0] || !echo.ports[1] || echo.ports[0] == echo.ports[1])
         goto done;
     phase = "consumer shutdown and publication retention";
-    int first_closed = process_finish(&one, "con-a");
-    int second_closed = process_finish(&two, "con-b");
-    if (!first_closed || !second_closed) goto done;
+    if (!use_store("cli-consumer-a") ||
+        !cli_manage("con", NULL, NULL, "--list", 0) ||
+        !cli_manage("con", published, NULL, "-c", 0)) goto done;
+    one_live = 0;
+    if (!cli_manage("con", published, NULL, "--delete", 0) ||
+        !use_store("cli-consumer-b") ||
+        !cli_manage("con", published, NULL, "--close", 0)) goto done;
+    two_live = 0;
+    if (!cli_manage("con", published, NULL, "-d", 0)) goto done;
     phase = "publication retention";
     if (request(backend, REDP2P_OP_LIST, 0, 2, NULL, 0, &x) || !x.length)
         goto done;
     phase = "publisher shutdown";
-    if (!process_finish(&pub, "pub")) goto done;
+    if (!use_store("cli-publisher") ||
+        !cli_manage("pub", published, NULL, "--close", 0)) goto done;
+    publisher_live = 0;
     phase = "publisher deregistration";
     if (request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
         goto done;
+    char *resume[] = {(char *)fixture_cli(), (char *)"pub", published,
+        (char *)flag, service_port, NULL};
+    if (!detached_ready(resume, NULL, resumed)) goto done;
+    publisher_live = 1;
+    if (strcmp(resumed, published) ||
+        !cli_manage("pub", published, NULL, "-d", 0)) goto done;
+    publisher_live = 0;
+    phase = "ordinary assigned publisher address";
+    char *fresh[] = {(char *)fixture_cli(), (char *)"pub",
+        strchr(address, '@') + 1, (char *)flag, service_port, NULL};
+    if (!detached_ready(fresh, NULL, ordinary)) goto done;
+    if (!strcmp(ordinary, published) ||
+        !cli_manage("pub", ordinary, NULL, "-c", 0)) goto done;
+    resume[2] = ordinary;
+    if (!detached_ready(resume, NULL, resumed) ||
+        strcmp(resumed, ordinary) ||
+        !cli_manage("pub", ordinary, NULL, "--delete", 0)) goto done;
+    phase = "index local management";
+    if (!use_store("cli-index") ||
+        !cli_manage("idx", NULL, NULL, "--list", 0) ||
+        !cli_manage("idx", local_index, NULL, "-l", 0) ||
+        !cli_manage("idx", local_index, "process", "-d", 0) ||
+        !cli_manage("idx", local_index, NULL, "--close", 0) ||
+        !cli_manage("idx", local_index, NULL, "-d", 0)) goto done;
+    local_index[0] = 0;
     ok = 1;
 done:
-    if (!process_finish(&one, "con-a")) ok = 0;
-    if (!process_finish(&two, "con-b")) ok = 0;
-    if (!process_finish(&pub, "pub")) ok = 0;
+    if (one_live && (!use_store("cli-consumer-a") ||
+        !cli_manage("con", published, NULL, "-c", 0))) ok = 0;
+    if (two_live && (!use_store("cli-consumer-b") ||
+        !cli_manage("con", published, NULL, "-c", 0))) ok = 0;
+    if (publisher_live && (!use_store("cli-publisher") ||
+        !cli_manage("pub", published, NULL, "-c", 0))) ok = 0;
+    if (*ordinary) {
+        use_store("cli-publisher");
+        kc_redp2p_publisher_close_local(ordinary);
+    }
     kc_netl_close(service);
     redp2p_listener_close(terminator);
-    if (!process_finish(&idx, "idx")) ok = 0;
+    if (*local_index && (!use_store("cli-index") ||
+        !cli_manage("idx", local_index, NULL, "--delete", 0))) ok = 0;
     if (!supervise_children(0)) ok = 0;
     if (*cert) remove(cert);
     if (*key) remove(key);
