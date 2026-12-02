@@ -19,6 +19,7 @@
 #include "candidate.h"
 #include "rate.h"
 #include "entropy.h"
+#include "store.h"
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
@@ -474,6 +475,64 @@ static int store_error_case(void) {
 }
 
 /**
+ * Verify durable snapshots, role isolation and exclusive transactions.
+ * @return Nonzero on success.
+ */
+static int metadata_store_case(void) {
+    redp2p_store *a = NULL, *b = NULL;
+    const void *value;
+    const char *key;
+    size_t size;
+    const uint8_t payload[] = {0, 1, 255, 4};
+    uint8_t large[REDP2P_STORE_VALUE_MAX + 1] = {0};
+    int ok = 0;
+    if (!use_store("metadata") ||
+        redp2p_store_open(&a, REDP2P_STORE_INDEX) ||
+        redp2p_store_count(a) ||
+        redp2p_store_open(&b, REDP2P_STORE_INDEX) != KC_REDP2P_EBUSY || b ||
+        redp2p_store_set(a, "z", payload, sizeof(payload)) ||
+        redp2p_store_set(a, "a", NULL, 0) ||
+        redp2p_store_set(a, "invalid key", NULL, 0) != KC_REDP2P_EINVAL ||
+        redp2p_store_set(a, "large", large, sizeof(large)) !=
+            KC_REDP2P_ETOOBIG ||
+        redp2p_store_commit(a) ||
+        redp2p_store_set(a, "uncommitted", NULL, 0)) goto done;
+    if (redp2p_store_open(&b, REDP2P_STORE_PUBLISHER) ||
+        redp2p_store_count(b) ||
+        redp2p_store_set(b, "z", "pub", 3) ||
+        redp2p_store_commit(b)) goto done;
+    redp2p_store_close(b);
+    b = NULL;
+    redp2p_store_close(a);
+    a = NULL;
+    if (redp2p_store_open(&a, REDP2P_STORE_INDEX) ||
+        redp2p_store_count(a) != 2 ||
+        redp2p_store_at(a, 0, &key, &value, &size) ||
+        strcmp(key, "a") || size ||
+        redp2p_store_get(a, "z", &value, &size) ||
+        size != sizeof(payload) || memcmp(value, payload, size) ||
+        redp2p_store_get(a, "uncommitted", &value, &size) !=
+            KC_REDP2P_NOT_FOUND ||
+        redp2p_store_delete(a, "a") ||
+        redp2p_store_delete(a, "a") != KC_REDP2P_NOT_FOUND ||
+        redp2p_store_commit(a)) goto done;
+    redp2p_store_close(a);
+    a = NULL;
+    if (redp2p_store_open(&a, REDP2P_STORE_INDEX) ||
+        redp2p_store_count(a) != 1 ||
+        redp2p_store_get(a, "z", &value, &size) ||
+        size != sizeof(payload) || memcmp(value, payload, size) ||
+        redp2p_store_open(&b, REDP2P_STORE_PUBLISHER) ||
+        redp2p_store_get(b, "z", &value, &size) ||
+        size != 3 || memcmp(value, "pub", 3)) goto done;
+    ok = 1;
+done:
+    redp2p_store_close(a);
+    redp2p_store_close(b);
+    return use_store("index") && ok;
+}
+
+/**
  * Select input supervision for subsequently launched CLI processes.
  * @return Nonzero on success.
  */
@@ -514,10 +573,22 @@ static int setup(void) {
  */
 static int cleanup(void) {
     const char *sides[] = {"index", "client", "publisher", "consumer",
-        "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b",
+        "metadata", "cli-index", "cli-publisher", "cli-consumer-a", "cli-consumer-b",
         "redp2p-index/pact", "redp2p-publisher/pact", "redp2p-consumer/pact"};
     const char *dirs[] = {"pending", "peers", "local"};
     char path[600];
+    const char *metadata[] = {"redp2p-index-contracts",
+        "redp2p-publisher-contracts", "redp2p-consumer-contracts"};
+    for (size_t i = 0; i < sizeof(metadata) / sizeof(metadata[0]); ++i) {
+        const char *names[] = {"contracts.kv", "contracts.lock", "contracts.tmp"};
+        for (size_t j = 0; j < sizeof(names) / sizeof(names[0]); ++j) {
+            snprintf(path, sizeof(path), "%s/metadata/%s/%s", test_root,
+                metadata[i], names[j]);
+            remove(path);
+        }
+        snprintf(path, sizeof(path), "%s/metadata/%s", test_root, metadata[i]);
+        remove_dir(path);
+    }
     for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
         for (size_t j = 0; j < 3; ++j) {
             snprintf(path, sizeof(path), "%s/%s/%s", test_root, sides[i], dirs[j]);
@@ -7508,6 +7579,7 @@ int main(int argc, char **argv) {
         {"candidates: destination and provenance checks", destination_case},
         {"status: backpressure and oversized sends are distinct", status_case},
         {"storage: local initialization failures are distinct", store_error_case},
+        {"storage: durable role transactions and isolation", metadata_store_case},
         {"protocol: exact request and response envelope", protocol_envelope_case},
         {"protocol: private STUN envelopes and control flag", stun_protocol_case},
         {"protocol: operation and status validation", protocol_validation_case},

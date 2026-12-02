@@ -6,6 +6,10 @@
     dependencies. Verify portable restore, bounded records, concurrent
     mutation, failed writes, unsafe paths, crash recovery and revocation
     reconciliation.
+    - Private transactional snapshot backend and initial integration
+        test implemented. Native and Wine validation pending.
+    - Typed contract records, fault injection and Pact reconciliation
+        remain pending before completing this task.
 - [ ] Separate persistent index ownership and VIP reservations from active
     publication leases. Implement index-assigned ordinary IDs, atomic
     admission, durable confirmed enrollment, replay-safe resume and

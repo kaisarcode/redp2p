@@ -8,9 +8,10 @@ Source baseline: `5e481c7b1a0c3be4ba7668d9b3fe023ab7fbb1b2`.
 
 The persistent identity and uniform role management contract is specified
 in [PLAN.md](PLAN.md). [TASKS.md](TASKS.md) records implementation and
-acceptance conditions. This checkpoint contains planning documentation
-only. The source, build manifest, dependencies and released CLI
-reference are unchanged. No new tests have run.
+acceptance conditions. The private metadata transaction backend and its
+initial test are implemented. The backend is not yet connected to live
+identity management. Dependency pins and the released CLI are unchanged.
+No new tests have run.
 
 ## Existing implementation
 
@@ -24,10 +25,11 @@ metadata and portable serialization.
 
 ## Next increment
 
-Implement secure role-scoped durable metadata storage as specified by
-the first task. Review the existing store resolution and platform
-behavior before choosing filesystem mechanics. Keep the current
-public behavior intact until the corresponding identity and runtime
+Validate the private store module and complete typed record validation,
+failure coverage and enrollment/revocation reconciliation. The backend
+uses role-specific metadata directories within the documented Pact root,
+independent lock files, bounded KV snapshots and atomic replacement.
+Keep the current public behavior intact until the identity and runtime
 contract is implemented. Do not change independent dependencies,
 release metadata or tags without separate authorization.
 
@@ -35,7 +37,7 @@ release metadata or tags without separate authorization.
 
 The plan was reviewed against current CLI, lifecycle, public header,
 index grant removal, and the pinned Pact and KV public APIs. The
-actual KCS validator and all implementation tests remain pending.
+actual KCS validator, native and Wine tests remain pending.
 
 Use the existing local checkout and validation commands:
 
