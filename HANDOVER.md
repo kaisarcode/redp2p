@@ -92,9 +92,17 @@ deletion intent, waits for all matching runtime locks to drain and
 revokes exact local contracts. POSIX permissions and Windows account
 DACLs protect the local coordination records. Tests cover concurrent
 indexes, cross-process deletion, offline snapshots, restart isolation,
-stale discovery and local record authorization. The next task is the
-CLI and JavaScript projection. Local validation of the fifth task is
-pending.
+stale discovery and local record authorization. Local validation of the
+fifth task is pending.
+
+The user extended the lifecycle contract: CLI idx, pub and con starts
+must return after readiness and leave a detached owner. All three roles
+gain address-qualified -c/--close preserving persistent contracts.
+Index endpoint-only -d/--delete removes the entire selected instance,
+including VIP reservations; endpoint plus publisher ID deletion retains
+the existing per-owner semantics. PLAN.md specifies the updated forms.
+TASKS.md adds a lifecycle increment before CLI and JavaScript projection.
+These new lifecycle requirements are planned, not implemented.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes

@@ -17,13 +17,17 @@ documented in [CLI reference](doc/cli.md) until each change is implemented.
 redp2p idx [HOST:PORT] [options]
 redp2p idx -l|--list
 redp2p idx HOST:PORT -l|--list
-redp2p idx HOST:PORT ID -d|--delete
+redp2p idx HOST:PORT -c|--close
+redp2p idx HOST:PORT -d|--delete
+redp2p idx HOST:PORT PUBLISHER_ID -d|--delete
 redp2p pub HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p pub ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p pub -l|--list
+redp2p pub ID@HOST[:PORT] -c|--close
 redp2p pub ID@HOST[:PORT] -d|--delete
 redp2p con ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p con -l|--list
+redp2p con ID@HOST[:PORT] -c|--close
 redp2p con ID@HOST[:PORT] -d|--delete
 ```
 
@@ -44,7 +48,36 @@ revocation verb.
 A publisher's successful readiness line is its complete usable
 ID@index address. Index and consumer readiness remain port=N. All
 addresses printed by the publisher are accepted directly by the consumer
-and by publisher resume and deletion. Diagnostics remain on stderr.
+and by publisher resume, close and deletion. Diagnostics remain on stderr.
+
+## CLI process lifecycle
+
+Successful idx, pub and con starts are nonblocking after readiness.
+Launch an independent background owner, wait for actual startup success
+or failure, print the existing readiness line exactly once, and exit
+the invoking command. The owner remains alive after the command exits,
+its standard streams close, or the terminal session ends. Failed starts
+return a nonzero status without publishing readiness or leaving an
+orphaned process. Use a bounded parent-child startup handshake and
+platform-appropriate detachment on POSIX and Windows. Keep internal
+process supervision and bootstrap mechanisms out of the public CLI.
+Do not detach C or JavaScript handles; preserve their explicit lifetime
+and existing callback semantics.
+
+The close operation selects the exact local index endpoint or canonical
+publisher/consumer address. It gracefully stops all matching local
+runtime resources and waits for their closure before returning. Preserve
+all persistent Pact relationships, publication identities, peer trust
+and VIP reservations. Closing a consumer address stops every matching
+local consumer instance, without affecting other addresses. An already
+stopped retained contract can be closed successfully; an unknown target
+returns NOT_FOUND. No transport arguments are required for close.
+
+Retain the existing list semantics: idx without an endpoint lists only
+running indexes; pub and con list all retained contracts, including
+offline ones. Keep stdout machine-readable and bounded. Use the private
+owner-mediated management path for close, without a public protocol
+operation or raw process-ID signaling.
 
 Publisher and consumer list operations print one stored ID@index per
 line, in deterministic order, including offline contracts. Index list
@@ -71,6 +104,8 @@ after restart. A second owner of the same instance is rejected.
 redp2p idx --list
 redp2p idx 0.0.0.0:8001 --list
 redp2p idx 0.0.0.0:8002 --list
+redp2p idx 0.0.0.0:8001 --close
+redp2p idx 0.0.0.0:8002 --delete
 redp2p idx 0.0.0.0:8001 storage --delete
 redp2p idx 0.0.0.0:8002 storage --delete
 ```
@@ -223,8 +258,13 @@ discovered until activated. Permit at most one active publication
 per identity. Existing transient grants and channel states must not
 be reused across new sessions.
 
-Deletion is scoped to the local role and exact contract:
-- Index: revoke the selected publisher ownership within the specified
+Deletion is scoped to the selected local role and exact target:
+- Index instance: close the selected local index if running, revoke
+    all of its persistent ownership and remove its complete private
+    instance store, including VIP definitions and runtime registrations.
+    Restarting the same endpoint creates an empty new instance.
+    No other index or local publisher/consumer store is affected.
+- Index publisher: revoke the selected publisher ownership within the specified
     local index instance, immediately remove its active publication and
     pending rendezvous, and preserve its VIP reservation if one exists.
     Equal publication IDs in other instances remain untouched.
@@ -232,6 +272,14 @@ Deletion is scoped to the local role and exact contract:
     dependent live local publication and peer state.
 - Consumer: revoke its selected local peer contract and close dependent
     local connections.
+
+Full index deletion must serialize against startup and administrative
+operations using a stable coordination gate outside the removable store.
+Mark deletion durably before destructive changes; reconcile interrupted
+deletion without restoring revoked identities. Do not remove an active
+lock inode and thereby permit a second owner. Operate only on the exact
+validated instance directory, never follow links or remove its parent.
+Close alone never marks or removes durable contracts.
 
 The other endpoint may retain a stale contract after unilateral
 deletion. It cannot authenticate against a revoked Pact relationship.
@@ -353,7 +401,10 @@ await redp2p.index.delete("0.0.0.0:8001", id);
 
 The administrative namespace spelling in the projection is provisional:
 preserve callable index, publish and consume entrypoints and use
-consistent list and delete semantics for every role. Management must
+consistent list, close and delete semantics for every role. Expose
+address-qualified local close operations and full index deletion alongside
+the existing individual identity deletion. Keep handle close available
+for callers that own a live handle. Management must
 work without opening a live transport handle. Preserve the distinction
 between local contract listings and the existing active discovery list.
 

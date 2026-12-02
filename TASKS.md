@@ -69,10 +69,20 @@
     simultaneous indexes, restart isolation, equal VIP IDs, offline
     deletion, cross-process operations, stale registrations and unsafe
     administrative records. Native and Wine validation remain pending.
-- [ ] Integrate CLI syntax and readiness output, C ownership and errors,
-    and the JavaScript host projection. Verify all three roles, short
-    and long management options, exact address reuse, malformed syntax,
-    public and VIP publication and independent endpoint traffic.
+- [ ] Implement local close by index endpoint and publisher/consumer
+    address, preserving persistent state. Implement full index instance
+    deletion, distinct from deletion of a publisher ID within an index.
+    Coordinate shutdown, startup, deletion and concurrent administration
+    using stable private locks and recoverable deletion intent. Test
+    online and offline close/delete, restart with preserved contracts,
+    complete index removal, fresh initialization and isolation.
+- [ ] Integrate nonblocking CLI startup and readiness output, all list,
+    close and delete forms, C ownership and errors, and the JavaScript
+    host projection. Detach only CLI owners after a bounded successful
+    startup handshake on POSIX and Windows. Verify startup errors,
+    terminal-independent lifetime, resource cleanup, all three roles,
+    short and long management options, exact address reuse, malformed
+    syntax, public and VIP publication and independent endpoint traffic.
 - [ ] Reconcile README, CLI, C API, JavaScript, examples, deployment,
     architecture, protocol, lifecycle, security and troubleshooting with
     the implemented contract. Verify examples against real artifacts.
