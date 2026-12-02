@@ -127,4 +127,54 @@ int redp2p_owner_lock(void **out);
  */
 void redp2p_owner_unlock(void *owner);
 
+
+/**
+ * Lock one private coordination file; shared holders may coexist.
+ * @return Public status.
+ */
+int redp2p_local_lock(const char *directory, const char *name,
+    int shared, void **out);
+
+/**
+ * Read one bounded private coordination record.
+ * @return Public status.
+ */
+int redp2p_local_read(const char *directory, const char *name,
+    void *data, size_t capacity, size_t *length);
+
+/**
+ * Atomically replace a private coordination record.
+ * @return Public status.
+ */
+int redp2p_local_write(const char *directory, const char *name,
+    const void *data, size_t length);
+
+/**
+ * Remove a private coordination record.
+ * @return Public status.
+ */
+int redp2p_local_remove(const char *directory, const char *name);
+
+/**
+ * Return owned matching directory names; release with free.
+ * @return Public status.
+ */
+int redp2p_local_names(const char *directory, const char *prefix,
+    char (**out)[256], size_t *count);
+
+/**
+ * Find an allocated owner without applying admission policy.
+ * @return Public status.
+ */
+int redp2p_owners_find(redp2p_owners *owners, const char *id,
+    redp2p_contract *out);
+
+/**
+ * Copy a sorted snapshot of ownership and reserved identities.
+ * @return Public status.
+ */
+int redp2p_owners_snapshot(redp2p_owners *owners,
+    int (*live)(const char *, void *), void *context,
+    kc_redp2p_identity_entry_t **out, size_t *count);
+
 #endif

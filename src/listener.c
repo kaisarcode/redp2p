@@ -513,6 +513,18 @@ int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
 }
 
 /**
+ * Copy the actual numeric host bound by the signaling transport.
+ * @return Public status.
+ */
+int redp2p_listener_host(redp2p_listener *listener, char out[64]) {
+    kc_netl_endpoint_t endpoint = {0};
+    if (!listener || !out || kc_netl_local(listener->net, &endpoint) ||
+        !endpoint.host || strlen(endpoint.host) >= 64) return KC_REDP2P_ENET;
+    strcpy(out, endpoint.host);
+    return KC_REDP2P_OK;
+}
+
+/**
  * Join the worker before freeing parser, TLS or dispatcher context.
  * @return void.
  */

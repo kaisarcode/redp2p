@@ -31,6 +31,12 @@ int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
     void *context);
 
 /**
+ * Copy the actual numeric host bound by the signaling transport.
+ * @return Public status.
+ */
+int redp2p_listener_host(redp2p_listener *listener, char out[64]);
+
+/**
  * Stop the listener from its owning thread and release connection state.
  * @return void.
  */

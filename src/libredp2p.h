@@ -51,6 +51,8 @@ typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
 #define KC_REDP2P_TCP 1
 #define KC_REDP2P_UDP 2
 #define KC_REDP2P_ID_MAX 63
+#define KC_REDP2P_ENDPOINT_MAX 63
+#define KC_REDP2P_ADDRESS_MAX 327
 
 #define KC_REDP2P_REASON_REMOTE_CLOSE 1
 #define KC_REDP2P_REASON_LOCAL_CLOSE 2
@@ -393,6 +395,29 @@ typedef struct {
 } kc_redp2p_index_entry_t;
 
 /**
+ * One running local index identified by its bound listening endpoint.
+ */
+typedef struct {
+    char endpoint[KC_REDP2P_ENDPOINT_MAX + 1];
+} kc_redp2p_instance_entry_t;
+
+/**
+ * One retained index identity or unclaimed VIP reservation.
+ */
+typedef struct {
+    char id[KC_REDP2P_ID_MAX + 1];
+    uint8_t online;
+    uint8_t vip;
+} kc_redp2p_identity_entry_t;
+
+/**
+ * One canonical retained publication or consumer address.
+ */
+typedef struct {
+    char address[KC_REDP2P_ADDRESS_MAX + 1];
+} kc_redp2p_contract_entry_t;
+
+/**
  * Start one index listener with its admission policy.
  *
  * Both the signaling listener and private UDP STUN responder must be ready
@@ -440,6 +465,55 @@ KC_REDP2P_API int kc_redp2p_index_list(
     kc_redp2p_index_entry_t **out_entries,
     size_t *out_count
 );
+
+/**
+ * List running local index instances, sorted by listening endpoint.
+ * Empty snapshots are NULL with count zero. Release with kc_redp2p_free.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_index_instances(
+    kc_redp2p_instance_entry_t **out_entries, size_t *out_count);
+
+/**
+ * List retained identities and VIP reservations of a local index endpoint.
+ * Offline instances report offline identities. Release with kc_redp2p_free.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_index_contracts(const char *endpoint,
+    kc_redp2p_identity_entry_t **out_entries, size_t *out_count);
+
+/**
+ * Revoke one local index identity, retaining its VIP reservation.
+ * @return Public status; NOT_FOUND for an unknown endpoint or owner.
+ */
+KC_REDP2P_API int kc_redp2p_index_delete(const char *endpoint,
+    const char *id);
+
+/**
+ * List retained local publisher addresses. Release with kc_redp2p_free.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_publisher_list(
+    kc_redp2p_contract_entry_t **out_entries, size_t *out_count);
+
+/**
+ * Delete one local publisher and retire its dependent live resources.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_publisher_delete(const char *address);
+
+/**
+ * List retained local consumer addresses. Release with kc_redp2p_free.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_list(
+    kc_redp2p_contract_entry_t **out_entries, size_t *out_count);
+
+/**
+ * Delete one local consumer relationship and retire its live channels.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_delete(const char *address);
 
 /**
  * Stop one index and release its resources. NULL is a safe no-op. After the

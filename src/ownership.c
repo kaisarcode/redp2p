@@ -19,6 +19,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -325,7 +326,8 @@ int redp2p_store_directory(const char *scope, char *out, size_t size) {
  * Acquire a nonblocking role-store lock on an independent lock inode.
  * @return Public status.
  */
-static int store_lock(const char *directory, const char *name, void **out) {
+int redp2p_local_lock(const char *directory, const char *name,
+    int shared, void **out) {
     if (!out) return KC_REDP2P_EINVAL;
     *out = NULL;
     if (!directory || !*directory || strlen(directory) >= 4096)
@@ -340,7 +342,8 @@ static int store_lock(const char *directory, const char *name, void **out) {
     if (n <= 0 || (size_t)n >= sizeof(path)) rc = KC_REDP2P_ESTORE;
     if (!rc) {
         owner->file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
-            0, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (owner->file == INVALID_HANDLE_VALUE)
             rc = GetLastError() == ERROR_SHARING_VIOLATION ?
                 KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
@@ -351,11 +354,26 @@ static int store_lock(const char *directory, const char *name, void **out) {
                     FILE_ATTRIBUTE_DIRECTORY)) || info.nNumberOfLinks != 1) {
                 CloseHandle(owner->file);
                 rc = KC_REDP2P_ESTORE;
+            } else {
+                OVERLAPPED range = {0};
+                DWORD flags = LOCKFILE_FAIL_IMMEDIATELY |
+                    (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK);
+                if (!LockFileEx(owner->file, flags, 0, 1, 0, &range)) {
+                    rc = GetLastError() == ERROR_LOCK_VIOLATION ?
+                        KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
+                    CloseHandle(owner->file);
+                }
             }
         }
     }
 #else
     int dir = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat root;
+    if (dir >= 0 && (fstat(dir, &root) || root.st_uid != geteuid() ||
+        (root.st_mode & 077))) {
+        close(dir);
+        dir = -1;
+    }
     owner->directory = dir;
     owner->file = dir < 0 ? -1 : openat(dir, name,
         O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -363,7 +381,7 @@ static int store_lock(const char *directory, const char *name, void **out) {
     if (owner->file < 0 || fstat(owner->file, &st) ||
         !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
         st.st_nlink != 1 || (st.st_mode & 077)) rc = KC_REDP2P_ESTORE;
-    else if (flock(owner->file, LOCK_EX | LOCK_NB))
+    else if (flock(owner->file, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB))
         rc = errno == EWOULDBLOCK || errno == EAGAIN ?
             KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
     if (rc && owner->file >= 0) close(owner->file);
@@ -384,7 +402,7 @@ int redp2p_owner_lock(void **out) {
     char directory[4096];
     int rc = redp2p_store_directory("redp2p-index", directory,
         sizeof(directory));
-    return rc ? rc : store_lock(directory, ".index-owner.lock", out);
+    return rc ? rc : redp2p_local_lock(directory, ".index-owner.lock", 0, out);
 }
 
 /**
@@ -392,7 +410,7 @@ int redp2p_owner_lock(void **out) {
  * @return Public status.
  */
 int redp2p_peer_lock(const char *directory, void **out) {
-    return store_lock(directory, ".peer-enrollment.lock", out);
+    return redp2p_local_lock(directory, ".peer-enrollment.lock", 0, out);
 }
 
 /**
@@ -440,12 +458,12 @@ static int vip_path(const owner_lock *owner, const char *name,
  * Read a bounded private configuration file without following links.
  * @return Public status; a missing configuration is empty.
  */
-static int vip_read(owner_lock *owner, uint8_t *data, size_t capacity,
-    size_t *length) {
+static int private_read(owner_lock *owner, const char *name,
+    uint8_t *data, size_t capacity, size_t *length) {
     *length = 0;
 #ifdef _WIN32
     char path[4096];
-    if (vip_path(owner, VIP_FILE, path)) return KC_REDP2P_ESTORE;
+    if (vip_path(owner, name, path)) return KC_REDP2P_ESTORE;
     HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ,
         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE)
@@ -466,7 +484,7 @@ static int vip_read(owner_lock *owner, uint8_t *data, size_t capacity,
     CloseHandle(file);
     return rc;
 #else
-    int file = openat(owner->directory, VIP_FILE,
+    int file = openat(owner->directory, name,
         O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (file < 0) return errno == ENOENT ?
         KC_REDP2P_OK : KC_REDP2P_ESTORE;
@@ -494,10 +512,11 @@ done:
  * Replace a private configuration with one flushed, complete snapshot.
  * @return Public status.
  */
-static int vip_write(owner_lock *owner, const uint8_t *data, size_t length) {
+static int private_write(owner_lock *owner, const char *name,
+    const char *temporary, const uint8_t *data, size_t length) {
 #ifdef _WIN32
     char path[4096], temp[4096];
-    if (vip_path(owner, VIP_FILE, path) || vip_path(owner, VIP_TEMP, temp))
+    if (vip_path(owner, name, path) || vip_path(owner, temporary, temp))
         return KC_REDP2P_ESTORE;
     if (!DeleteFileA(temp) && GetLastError() != ERROR_FILE_NOT_FOUND)
         return KC_REDP2P_ESTORE;
@@ -515,9 +534,9 @@ static int vip_write(owner_lock *owner, const uint8_t *data, size_t length) {
     return KC_REDP2P_ESTORE;
 #else
     int dir = owner->directory;
-    if (unlinkat(dir, VIP_TEMP, 0) && errno != ENOENT)
+    if (unlinkat(dir, temporary, 0) && errno != ENOENT)
         return KC_REDP2P_ESTORE;
-    int file = openat(dir, VIP_TEMP,
+    int file = openat(dir, temporary,
         O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (file < 0) return KC_REDP2P_ESTORE;
     size_t done = 0;
@@ -530,9 +549,9 @@ static int vip_write(owner_lock *owner, const uint8_t *data, size_t length) {
     }
     int synced = done == length && !fsync(file);
     if (close(file)) synced = 0;
-    if (synced && !renameat(dir, VIP_TEMP, dir, VIP_FILE) && !fsync(dir))
+    if (synced && !renameat(dir, temporary, dir, name) && !fsync(dir))
         rc = KC_REDP2P_OK;
-    if (rc) unlinkat(dir, VIP_TEMP, 0);
+    if (rc) unlinkat(dir, temporary, 0);
     return rc;
 #endif
 }
@@ -556,7 +575,7 @@ int redp2p_reservations_load(void *opaque, redp2p_reservation **items,
         free(merged);
         return KC_REDP2P_ENOMEM;
     }
-    int rc = vip_read(opaque, data, capacity, &length);
+    int rc = private_read(opaque, VIP_FILE, data, capacity, &length);
     size_t used = 0, pos = 4;
     if (!rc && length && (length < 4 || memcmp(data, "VIP1", 4)))
         rc = KC_REDP2P_ESTORE;
@@ -633,8 +652,236 @@ int redp2p_reservations_save(void *opaque, const redp2p_reservation *items,
         memcpy(data + pos, items[i].pass, pass);
         pos += pass;
     }
-    if (!rc) rc = vip_write(opaque, data, pos);
+    if (!rc) rc = private_write(opaque, VIP_FILE, VIP_TEMP, data, pos);
     vip_wipe(data, capacity);
     free(data);
     return rc;
+}
+
+/**
+ * Open a private existing store directory without following its final link.
+ * @return Public status.
+ */
+static int local_directory(const char *directory, owner_lock *owner) {
+    if (!directory || !*directory) return KC_REDP2P_EINVAL;
+#ifdef _WIN32
+    if (strlen(directory) >= sizeof(owner->directory))
+        return KC_REDP2P_EINVAL;
+    DWORD attrs = GetFileAttributesA(directory);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        return error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND ?
+            KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return KC_REDP2P_ESTORE;
+    strcpy(owner->directory, directory);
+#else
+    owner->directory = open(directory, O_RDONLY | O_DIRECTORY |
+        O_NOFOLLOW | O_CLOEXEC);
+    if (owner->directory < 0) return errno == ENOENT ?
+        KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+    struct stat st;
+    if (fstat(owner->directory, &st) || st.st_uid != geteuid() ||
+        (st.st_mode & 077)) {
+        close(owner->directory);
+        return KC_REDP2P_ESTORE;
+    }
+#endif
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Release only the directory reference of a local operation.
+ * @return void.
+ */
+static void local_directory_close(owner_lock *owner) {
+#ifdef _WIN32
+    (void)owner;
+#else
+    close(owner->directory);
+#endif
+}
+
+/**
+ * Read a bounded private coordination record from an existing store.
+ * @return Public status; absent records have length zero.
+ */
+int redp2p_local_read(const char *directory, const char *name,
+    void *data, size_t capacity, size_t *length) {
+    if (!data || !capacity || !length || !name) return KC_REDP2P_EINVAL;
+    *length = 0;
+    owner_lock owner = {0};
+    int rc = local_directory(directory, &owner);
+    if (!rc) {
+        rc = private_read(&owner, name, data, capacity, length);
+        local_directory_close(&owner);
+    }
+    return rc;
+}
+
+/**
+ * Atomically replace one private coordination record.
+ * @return Public status.
+ */
+int redp2p_local_write(const char *directory, const char *name,
+    const void *data, size_t length) {
+    if (!name || !data || !length) return KC_REDP2P_EINVAL;
+    char temporary[128];
+    int n = snprintf(temporary, sizeof(temporary), "%s.new", name);
+    if (n <= 0 || (size_t)n >= sizeof(temporary)) return KC_REDP2P_EINVAL;
+    owner_lock owner = {0};
+    int rc = local_directory(directory, &owner);
+    if (!rc) {
+        rc = private_write(&owner, name, temporary, data, length);
+        local_directory_close(&owner);
+    }
+    return rc;
+}
+
+/**
+ * Remove a private coordination record without removing its lock inode.
+ * @return Public status; absence is successful.
+ */
+int redp2p_local_remove(const char *directory, const char *name) {
+    owner_lock owner = {0};
+    int rc = local_directory(directory, &owner);
+    if (rc) return rc;
+#ifdef _WIN32
+    char path[4096];
+    rc = vip_path(&owner, name, path);
+    if (!rc && !DeleteFileA(path) && GetLastError() != ERROR_FILE_NOT_FOUND)
+        rc = KC_REDP2P_ESTORE;
+#else
+    if (unlinkat(owner.directory, name, 0)) {
+        if (errno != ENOENT) rc = KC_REDP2P_ESTORE;
+    } else if (fsync(owner.directory)) rc = KC_REDP2P_ESTORE;
+#endif
+    local_directory_close(&owner);
+    return rc;
+}
+
+/**
+ * Append one bounded matching directory entry to an owned name snapshot.
+ * @return Public status.
+ */
+static int append_name(char (**names)[256], size_t *count,
+    const char *prefix, const char *name) {
+    if (strncmp(name, prefix, strlen(prefix))) return KC_REDP2P_OK;
+    if (strlen(name) >= 256 || *count >= REDP2P_STORE_KEYS)
+        return KC_REDP2P_EFULL;
+    char (*next)[256] = realloc(*names, (*count + 1) * sizeof(*next));
+    if (!next) return KC_REDP2P_ENOMEM;
+    *names = next;
+    strcpy(next[(*count)++], name);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Enumerate matching names; callers validate and open each selected entry.
+ * @return Public status; free the returned array with free.
+ */
+int redp2p_local_names(const char *directory, const char *prefix,
+    char (**out)[256], size_t *count) {
+    if (!directory || !prefix || !out || !count) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    *count = 0;
+    int rc = KC_REDP2P_OK;
+#ifdef _WIN32
+    char pattern[4096];
+    int n = snprintf(pattern, sizeof(pattern), "%s\\*", directory);
+    if (n <= 0 || (size_t)n >= sizeof(pattern)) return KC_REDP2P_EINVAL;
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND ?
+            KC_REDP2P_OK : KC_REDP2P_ESTORE;
+    }
+    do {
+        rc = append_name(out, count, prefix, entry.cFileName);
+    } while (!rc && FindNextFileA(search, &entry));
+    if (!rc && GetLastError() != ERROR_NO_MORE_FILES) rc = KC_REDP2P_ESTORE;
+    FindClose(search);
+#else
+    DIR *search = opendir(directory);
+    if (!search) return errno == ENOENT ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(search);
+        if (!entry) {
+            if (errno) rc = KC_REDP2P_ESTORE;
+            break;
+        }
+        rc = append_name(out, count, prefix, entry->d_name);
+        if (rc) break;
+    }
+    closedir(search);
+#endif
+    if (rc) {
+        free(*out);
+        *out = NULL;
+        *count = 0;
+    }
+    return rc;
+}
+
+/**
+ * Inspect the exact allocated owner, including an unfinished admission.
+ * @return Public status.
+ */
+int redp2p_owners_find(redp2p_owners *owners, const char *id,
+    redp2p_contract *out) {
+    if (!owners || !id || !out) return KC_REDP2P_EINVAL;
+    redp2p_contract *item = by_id(owners, id);
+    if (!item) return KC_REDP2P_NOT_FOUND;
+    *out = *item;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Compare canonical index IDs for deterministic output.
+ * @return Lexical ordering.
+ */
+static int compare_identity(const void *a, const void *b) {
+    const kc_redp2p_identity_entry_t *left = a, *right = b;
+    return strcmp(left->id, right->id);
+}
+
+/**
+ * Snapshot allocated IDs and unclaimed VIP names without credentials.
+ * @return Public status.
+ */
+int redp2p_owners_snapshot(redp2p_owners *owners,
+    int (*live)(const char *, void *), void *context,
+    kc_redp2p_identity_entry_t **out, size_t *count) {
+    if (!owners || !out || !count) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    *count = 0;
+    size_t capacity = occupied(owners);
+    if (!capacity) return KC_REDP2P_OK;
+    kc_redp2p_identity_entry_t *items = calloc(capacity, sizeof(*items));
+    if (!items) return KC_REDP2P_ENOMEM;
+    size_t n = 0;
+    for (size_t i = 0; i < owners->count; ++i) {
+        const redp2p_contract *item = &owners->items[i];
+        if (item->phase == REDP2P_CONTRACT_PREPARED && !item->vip) continue;
+        strcpy(items[n].id, item->id);
+        items[n].vip = item->vip;
+        items[n].online = item->phase == REDP2P_CONTRACT_READY &&
+            live && live(item->id, context);
+        ++n;
+    }
+    for (size_t i = 0; i < owners->vip_count; ++i) {
+        if (by_id(owners, owners->vips[i])) continue;
+        strcpy(items[n].id, owners->vips[i]);
+        items[n++].vip = 1;
+    }
+    if (!n) free(items);
+    else {
+        qsort(items, n, sizeof(*items), compare_identity);
+        *out = items;
+        *count = n;
+    }
+    return KC_REDP2P_OK;
 }
