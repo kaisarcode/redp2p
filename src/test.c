@@ -7097,6 +7097,12 @@ static int role_addresses(int role, const char *a, const char *b) {
     }
     if (ok && a) ok = !strcmp(items[0].address, a);
     if (ok && b) ok = !strcmp(items[a ? 1 : 0].address, b);
+    if (!ok) {
+        fprintf(stderr, "Role snapshot: %s, expected %zu, got %zu\n",
+            kc_redp2p_strerror(rc), expected, count);
+        for (size_t i = 0; i < count; ++i)
+            fprintf(stderr, "Retained address: %s\n", items[i].address);
+    }
     kc_redp2p_free(items);
     return ok;
 }
@@ -7166,7 +7172,7 @@ static int local_management_case(void) {
     const char *address = NULL;
     uint16_t ap, bp;
     size_t count = 0;
-    int ok = 0, xc = -1, yc = -1;
+    int ok = 0, xc = -1, yc = -1, status = KC_REDP2P_OK;
     const char *phase = "open independent indexes";
     oa.tls = ob.tls = &identity;
     oa.vips = av;
@@ -7193,7 +7199,7 @@ static int local_management_case(void) {
             KC_REDP2P_NOT_FOUND || items || count ||
         kc_redp2p_index_delete(ae, "missing") != KC_REDP2P_NOT_FOUND)
         goto done;
-    phase = "equal VIP IDs at independent indexes";
+    phase = "first VIP publisher";
     p.index = ah;
     p.id = "storage";
     p.password = "first";
@@ -7201,17 +7207,25 @@ static int local_management_case(void) {
     p.connect = public_connect;
     p.receive = public_echo;
     p.userdata = &publisher;
-    if (!use_store("publisher") || kc_redp2p_publisher_open(&pa, &p))
-        goto done;
+    if (!use_store("publisher")) goto done;
+    status = kc_redp2p_publisher_open(&pa, &p);
+    if (status) goto done;
+    phase = "second VIP publisher";
     p.index = bh;
     p.password = "second";
-    if (kc_redp2p_publisher_open(&pb, &p) ||
-        !role_addresses(REDP2P_STORE_PUBLISHER, aa, ba) ||
-        !role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
+    status = kc_redp2p_publisher_open(&pb, &p);
+    if (status) goto done;
+    phase = "independent publisher address snapshot";
+    if (!role_addresses(REDP2P_STORE_PUBLISHER, aa, ba)) goto done;
+    phase = "consumer role isolation";
+    if (!role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
+    phase = "ordinary publisher at second index";
     p.id = p.password = NULL;
-    if (kc_redp2p_publisher_open(&ordinary, &p) ||
-        kc_redp2p_publisher_address(ordinary, &address) ||
-        strlen(address) >= sizeof(ordinary_address)) goto done;
+    status = kc_redp2p_publisher_open(&ordinary, &p);
+    if (status) goto done;
+    phase = "assigned publisher address";
+    status = kc_redp2p_publisher_address(ordinary, &address);
+    if (status || strlen(address) >= sizeof(ordinary_address)) goto done;
     strcpy(ordinary_address, address);
     const char *at = strchr(address, '@');
     if (!at || at - address != REDP2P_ASSIGNED_ID_SIZE) goto done;
@@ -7318,8 +7332,8 @@ static int local_management_case(void) {
         !role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
     ok = 1;
 done:
-    if (!ok) fprintf(stderr, "local management: %s (%d, %d)\n",
-        phase, xc, yc);
+    if (!ok) fprintf(stderr, "local management: %s (%s, %d, %d)\n",
+        phase, kc_redp2p_strerror(status), xc, yc);
     stop_child(&x);
     stop_child(&y);
     kc_redp2p_free(instances);

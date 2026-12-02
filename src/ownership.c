@@ -718,7 +718,7 @@ static int private_read(owner_lock *owner, const char *name,
     struct stat st;
     int rc = KC_REDP2P_ESTORE;
     if (fstat(file, &st) || !S_ISREG(st.st_mode) ||
-        st.st_uid != geteuid() || st.st_nlink != 1 ||
+        st.st_uid != geteuid() || st.st_nlink > 1 ||
         (st.st_mode & 077) || st.st_size <= 0 ||
         (uint64_t)st.st_size >= capacity) goto done;
     for (;;) {

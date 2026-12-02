@@ -201,3 +201,11 @@ was performed during this documentation-only increment. The user
 requested continuation after the remaining Wine ACL fixture fix.
 The final full build, native, Wine, JavaScript and distribution matrix
 remains the next checkpoint.
+
+The user reported 85 of 86 native cases passing, with the independent
+index management case failing during the combined publisher startup
+and snapshot phase. Private POSIX record reads now permit an already
+opened private inode to be unlinked by concurrent atomic replacement,
+while still rejecting multiple hard links. The test reports individual
+startup statuses and snapshot mismatches. The precise cause of the
+reported failure remains unconfirmed; native revalidation is pending.
