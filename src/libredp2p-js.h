@@ -71,6 +71,7 @@ KC_REDP2P_API int kc_redp2p_js_port(kc_redp2p_js_t *session, uint16_t *port);
 
 /**
  * Read a publishing session's immutable borrowed canonical address.
+ * Copy the address into the host result before releasing the session.
  * @return Public status.
  */
 KC_REDP2P_API int kc_redp2p_js_address(kc_redp2p_js_t *session,

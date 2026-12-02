@@ -87,13 +87,21 @@
     serialization tests affected by common fixture cleanup. Windows
     coordination files now use explicit private creation descriptors;
     Wine revalidation remains pending.
-- [ ] Integrate nonblocking CLI startup and readiness output, all list,
+- [x] Integrate nonblocking CLI startup and readiness output, all list,
     close and delete forms, C ownership and errors, and the JavaScript
     host projection. Detach only CLI owners after a bounded successful
     startup handshake on POSIX and Windows. Verify startup errors,
     terminal-independent lifetime, resource cleanup, all three roles,
     short and long management options, exact address reuse, malformed
     syntax, public and VIP publication and independent endpoint traffic.
+    CLI uses a bounded readiness and acknowledgement exchange, a new
+    POSIX session or detached Windows process, and public C management.
+    The native bridge status query supports owner shutdown without
+    exposing runtime internals. JavaScript exposes immutable publisher
+    addresses and handle-independent management namespaces. Real CLI
+    traffic tests exercise detached starts, address reuse and management;
+    JavaScript tests cover ordinary and VIP identities and lifecycle.
+    KCS, cross-build and native/Wine/JavaScript execution remain pending.
 - [ ] Reconcile README, CLI, C API, JavaScript, examples, deployment,
     architecture, protocol, lifecycle, security and troubleshooting with
     the implemented contract. Verify examples against real artifacts.

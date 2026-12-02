@@ -2941,6 +2941,10 @@ static int cli_bridge_case(void) {
     char *con_help[] = {(char *)cli(), (char *)"con", (char *)"-h", NULL};
     const char *invalid[][6] = {
         {"pub", "id@http://localhost", "--tcp", "8080", NULL, NULL},
+        {"pub", "--list", "--tcp", "8080", NULL, NULL},
+        {"con", "localhost", "--tcp", "8080", NULL, NULL},
+        {"pub", "id@localhost", "--close", "--tcp", "8080", NULL},
+        {"con", "id@localhost", "--delete", "--list", NULL, NULL},
         {"con", "id@https://localhost", "--udp", "8080", NULL, NULL},
         {"pub", "@localhost", "--tcp", "8080", NULL, NULL},
         {"con", "id@localhost:0", "--udp", "8080", NULL, NULL},

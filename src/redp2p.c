@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include <windows.h>
 #else
 #include <errno.h>
@@ -216,8 +219,10 @@ static int detach_owner(void) {
     SECURITY_ATTRIBUTES attrs = {sizeof(attrs), NULL, TRUE};
     HANDLE reader = NULL, writer = NULL, ack_read = NULL, ack_write = NULL;
     HANDLE sink = INVALID_HANDLE_VALUE;
-    STARTUPINFOA info = {0};
+    STARTUPINFOEXA info = {0};
     PROCESS_INFORMATION child = {0};
+    SIZE_T attributes_size = 0;
+    int attributes_ready = 0;
     char *command = NULL;
     int rc = 1;
     if (!CreatePipe(&reader, &writer, &attrs, 0) ||
@@ -232,15 +237,26 @@ static int detach_owner(void) {
     command = malloc(strlen(original) + 1);
     if (!command) goto done;
     strcpy(command, original);
-    info.cb = sizeof(info);
-    info.dwFlags = STARTF_USESTDHANDLES;
-    info.hStdInput = ack_read;
-    info.hStdOutput = writer;
-    info.hStdError = sink;
+    info.StartupInfo.cb = sizeof(info);
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.hStdInput = ack_read;
+    info.StartupInfo.hStdOutput = writer;
+    info.StartupInfo.hStdError = sink;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attributes_size);
+    if (!attributes_size) goto done;
+    info.lpAttributeList = malloc(attributes_size);
+    if (!info.lpAttributeList ||
+        !InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0,
+            &attributes_size)) goto done;
+    attributes_ready = 1;
+    HANDLE inherited[] = {ack_read, writer, sink};
+    if (!UpdateProcThreadAttribute(info.lpAttributeList, 0,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
+        NULL, NULL)) goto done;
     if (!SetEnvironmentVariableA("KC_REDP2P_BOOTSTRAP", "1")) goto done;
     BOOL launched = CreateProcessA(NULL, command, NULL, NULL, TRUE,
-        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, NULL, NULL,
-        &info, &child);
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+        EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &info.StartupInfo, &child);
     SetEnvironmentVariableA("KC_REDP2P_BOOTSTRAP", NULL);
     if (!launched) goto done;
     CloseHandle(writer);
@@ -279,6 +295,8 @@ done:
     if (ack_read) CloseHandle(ack_read);
     if (ack_write) CloseHandle(ack_write);
     if (sink != INVALID_HANDLE_VALUE) CloseHandle(sink);
+    if (attributes_ready) DeleteProcThreadAttributeList(info.lpAttributeList);
+    free(info.lpAttributeList);
     free(command);
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
     (void)line;
@@ -427,9 +445,10 @@ static void usage(void) {
     puts("Usage: redp2p <command> [arguments] [options]");
     puts("\nCommands:");
     puts("  idx [<host>:<port>]  Run the signaling index");
-    puts("  pub <index>         Publish a new local service");
-    puts("  pub <id>@<index>    Resume a retained publication");
+    puts("  pub <index>          Publish a new local service");
+    puts("  pub <id>@<index>     Resume a retained publication");
     puts("  con <id>@<index>     Consume a published service");
+    puts("\nStarts return after readiness; use --list, --close or --delete.");
     puts("\nOptions:");
     puts("  -h, --help           Show this help");
     puts("  -v, --version        Show version");
@@ -697,7 +716,8 @@ static int run_bridge(int argc, char **argv, int publishing) {
         bridge_help(publishing);
         return 0;
     }
-    if (argc < 3 || !publication_address(argv[2], &id, &index) ||
+    if (argc < 3 || argv[2][0] == '-' ||
+        !publication_address(argv[2], &id, &index) ||
         (!publishing && !id)) goto done;
     for (int i = 3; i < argc; ++i) {
         const char *name = argv[i];

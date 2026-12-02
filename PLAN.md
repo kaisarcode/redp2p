@@ -59,8 +59,11 @@ the invoking command. The owner remains alive after the command exits,
 its standard streams close, or the terminal session ends. Failed starts
 return a nonzero status without publishing readiness or leaving an
 orphaned process. Use a bounded parent-child startup handshake and
-platform-appropriate detachment on POSIX and Windows. Keep internal
-process supervision and bootstrap mechanisms out of the public CLI.
+platform-appropriate detachment on desktop POSIX and Windows. The
+invoking process acknowledges successful readiness before the owner
+releases its startup channels. On iOS, detached CLI owners are not
+available; the C library retains its in-process handle semantics.
+Keep internal bootstrap mechanisms out of the public CLI.
 Do not detach C or JavaScript handles; preserve their explicit lifetime
 and existing callback semantics.
 
@@ -399,14 +402,22 @@ const identities = await redp2p.index.list("0.0.0.0:8001");
 await redp2p.index.delete("0.0.0.0:8001", id);
 ```
 
-The administrative namespace spelling in the projection is provisional:
-preserve callable index, publish and consume entrypoints and use
-consistent list, close and delete semantics for every role. Expose
-address-qualified local close operations and full index deletion alongside
-the existing individual identity deletion. Keep handle close available
-for callers that own a live handle. Management must
-work without opening a live transport handle. Preserve the distinction
-between local contract listings and the existing active discovery list.
+The projection preserves callable index, publish and consume
+entrypoints. The index function also exposes local list, close and
+delete operations. The publisher and consumer namespaces expose the
+same operations for their retained addresses. An index deletion with
+no publisher ID deletes the entire selected instance. Handle close
+remains available for callers that own a live handle. Management
+works without opening a live transport handle. The existing handle
+index.list operation remains active discovery, separate from local
+administrative snapshots.
+
+The JavaScript host returns a canonical address in successful publisher
+open responses using kc_redp2p_js_address. The host dispatches
+localList, localClose and localDelete to the public C operations,
+copies owned snapshots, releases them with kc_redp2p_free and
+preserves the native status in every response. No separate registry
+or detached process is introduced in the scripting adapter.
 
 ## Implementation sequence
 

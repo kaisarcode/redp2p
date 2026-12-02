@@ -122,9 +122,25 @@ The Windows coordination layer now uses explicit private security
 descriptors at file creation, rather than relying on inherited ACLs.
 Directory policy uses the kernel security descriptor API. Cleanup
 diagnostics identify failing fixture stores. Wine revalidation is
-pending. The next increment
-projects these C operations through CLI and JavaScript, and implements
-detached CLI startup.
+pending.
+
+The CLI and JavaScript projection increment is implemented. CLI idx,
+pub and con starts use a bounded parent-child readiness exchange and
+acknowledgement, then return while the runtime owner continues in a
+separate POSIX session or detached Windows process. Windows limits
+inherited handles to the startup channels and diagnostic sink.
+The publisher prints its canonical address; index and consumer
+print their bound port. All management forms delegate to public C.
+The public bridge status query allows the detached owner to exit when
+the runtime has been closed. On iOS the detached CLI start is
+unavailable; C handles retain their normal in-process lifecycle.
+JavaScript retains explicit handle ownership, exposes the publisher
+address and provides index, publisher and consumer local management.
+Native process tests exercise detached endpoint traffic and both
+ordinary and reserved publication reuse. The JS fixture host dispatches
+local operations directly through C. Local KCS, cross-build, native,
+Wine and JavaScript validation remain pending. The next increment
+reconciles reader documentation with the implemented interfaces.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
