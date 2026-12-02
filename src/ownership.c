@@ -690,18 +690,26 @@ static int private_read(owner_lock *owner, const char *name,
 #ifdef _WIN32
     char path[4096];
     if (vip_path(owner, name, path)) return KC_REDP2P_ESTORE;
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ |
-        FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
-        NULL);
-    if (file == INVALID_HANDLE_VALUE)
-        return GetLastError() == ERROR_FILE_NOT_FOUND ?
-            KC_REDP2P_OK : KC_REDP2P_ESTORE;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+        file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ |
+            FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (file != INVALID_HANDLE_VALUE) break;
+        DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND) return KC_REDP2P_OK;
+        if (error != ERROR_SHARING_VIOLATION &&
+            error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED)
+            return KC_REDP2P_ESTORE;
+        Sleep(5);
+    }
+    if (file == INVALID_HANDLE_VALUE) return KC_REDP2P_ESTORE;
     BY_HANDLE_FILE_INFORMATION info;
     DWORD read_size = 0;
     int rc = KC_REDP2P_ESTORE;
     if (GetFileInformationByHandle(file, &info) &&
         !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT |
-            FILE_ATTRIBUTE_DIRECTORY)) && info.nNumberOfLinks == 1 &&
+            FILE_ATTRIBUTE_DIRECTORY)) && info.nNumberOfLinks <= 1 &&
         windows_private(file, 0) && !info.nFileSizeHigh && info.nFileSizeLow < capacity &&
         ReadFile(file, data, (DWORD)capacity, &read_size, NULL) &&
         read_size == info.nFileSizeLow && read_size) {
@@ -754,9 +762,18 @@ static int private_write(owner_lock *owner, const char *name,
         WriteFile(file, data, (DWORD)length, &written, NULL) &&
         written == length && FlushFileBuffers(file);
     if (!CloseHandle(file)) ok = 0;
-    if (ok && MoveFileExA(temp, path,
-        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return KC_REDP2P_OK;
+    if (ok) {
+        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+            if (MoveFileExA(temp, path,
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                return KC_REDP2P_OK;
+            DWORD error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION &&
+                error != ERROR_LOCK_VIOLATION &&
+                error != ERROR_ACCESS_DENIED) break;
+            Sleep(5);
+        }
+    }
     DeleteFileA(temp);
     return KC_REDP2P_ESTORE;
 #else
@@ -982,8 +999,20 @@ int redp2p_local_remove(const char *directory, const char *name) {
 #ifdef _WIN32
     char path[4096];
     rc = vip_path(&owner, name, path);
-    if (!rc && !DeleteFileA(path) && GetLastError() != ERROR_FILE_NOT_FOUND)
-        rc = KC_REDP2P_ESTORE;
+    if (!rc) {
+        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+            if (DeleteFileA(path)) break;
+            DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND) break;
+            if (attempt == 19 || (error != ERROR_SHARING_VIOLATION &&
+                error != ERROR_LOCK_VIOLATION &&
+                error != ERROR_ACCESS_DENIED)) {
+                rc = KC_REDP2P_ESTORE;
+                break;
+            }
+            Sleep(5);
+        }
+    }
 #else
     if (unlinkat(owner.directory, name, 0)) {
         if (errno != ENOENT) rc = KC_REDP2P_ESTORE;

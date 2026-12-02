@@ -384,6 +384,9 @@ static int run_cli(char *const args[], int expected) {
     child_process child = CHILD_NONE;
     int code = -1;
     if (!start_child(args, &child) || !wait_child(&child, &code)) return 0;
+    if (code != expected)
+        fprintf(stderr, "Child %s: expected %d, got %d\n",
+            args[1] ? args[1] : args[0], expected, code);
     return code == expected;
 }
 
@@ -7547,14 +7550,35 @@ static int local_lifecycle_case(void) {
             KC_REDP2P_NOT_FOUND) goto done;
     kc_redp2p_publisher_close(pub);
     pub = NULL;
-    phase = "close index and preserve offline ownership";
-    if (!use_store("index") || !lifecycle_child("index-close", endpoint, 0) ||
-        kc_redp2p_index_port(a, &ignored) != KC_REDP2P_ECLOSED ||
-        kc_redp2p_index_close_local(endpoint) ||
-        !identity_present(endpoint, vip.id, 0, 1, 1) ||
-        !identity_present(neighbor, vip.id, 0, 1, 1) ||
-        kc_redp2p_index_instances(&instances, &count) || count != 1 ||
-        strcmp(instances[0].endpoint, neighbor)) goto done;
+    phase = "select index store for close";
+    if (!use_store("index")) goto done;
+    phase = "cross-process index close";
+    if (!lifecycle_child("index-close", endpoint, 0)) goto done;
+    phase = "closed index handle";
+    int status = kc_redp2p_index_port(a, &ignored);
+    if (status != KC_REDP2P_ECLOSED) {
+        fprintf(stderr, "Index port after close: %s\n",
+            kc_redp2p_strerror(status));
+        goto done;
+    }
+    phase = "idempotent index close";
+    status = kc_redp2p_index_close_local(endpoint);
+    if (status) {
+        fprintf(stderr, "Index close: %s\n", kc_redp2p_strerror(status));
+        goto done;
+    }
+    phase = "offline ownership after close";
+    if (!identity_present(endpoint, vip.id, 0, 1, 1)) goto done;
+    phase = "neighbor ownership after close";
+    if (!identity_present(neighbor, vip.id, 0, 1, 1)) goto done;
+    phase = "remaining live index snapshot";
+    status = kc_redp2p_index_instances(&instances, &count);
+    if (status || count != 1 ||
+        strcmp(instances[0].endpoint, neighbor)) {
+        fprintf(stderr, "Live index snapshot: %s, count %zu\n",
+            kc_redp2p_strerror(status), count);
+        goto done;
+    }
     kc_redp2p_free(instances);
     instances = NULL;
     kc_redp2p_index_close(a);
