@@ -30,7 +30,7 @@
     },
     "libpact": {
       "repository": "https://gitlab.com/kaisarcode/libpact.c.git",
-      "ref": "v1.3.0",
+      "ref": "v1.4.0",
       "path": "lib/kaisarcode/libpact.c"
     },
     "libpow": {

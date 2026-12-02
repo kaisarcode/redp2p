@@ -62,6 +62,9 @@
     publication IDs across indexes, offline and online listings,
     revocation, VIP reservation retention, role isolation, unknown
     endpoints and IDs, and cross-process concurrency.
+    libpact v1.4.0 is published and pinned for explicit path initialization.
+    Local storage helpers and identity snapshot types are implemented;
+    instance lifecycle and public management operations remain pending.
 - [ ] Integrate CLI syntax and readiness output, C ownership and errors,
     and the JavaScript host projection. Verify all three roles, short
     and long management options, exact address reuse, malformed syntax,

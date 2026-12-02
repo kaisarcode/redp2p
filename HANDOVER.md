@@ -11,8 +11,8 @@ in [PLAN.md](PLAN.md). [TASKS.md](TASKS.md) records implementation and
 acceptance conditions.
 
 The first task is implemented. The old private snapshot backend has
-been replaced by typed metadata stored on Pact relationships. REDP2P
-now pins libpact v1.3.0 (tag commit
+been replaced by typed metadata stored on Pact relationships. The initial
+implementation pinned libpact v1.3.0 (tag commit
 `80256b4196f6f07e3f18606cc564dc1378169618`). The user validated the
 library and published that tag. Its native and Wine test suites both
 contain 18 cases. The user confirmed the REDP2P first-task validation
@@ -75,8 +75,13 @@ The user specified that an unqualified index list enumerates running
 local indexes, while contract list and delete require the selected
 local listening endpoint. Each index must have its own persistent
 store, reservations, runtime lock and local administration channel.
-See PLAN.md for the revised contract. This change is planned, not yet
-implemented.
+See PLAN.md for the revised contract. Local administrative storage
+helpers and identity snapshot types were added at `bf9e8799`.
+The user published libpact v1.4.0 (tag commit
+`1739c3d428cf1c20d66afcaa3160e7d566632d4c`), which provides
+kc_pact_init_path for independent explicit directories. REDP2P pins
+that tag. Instance lifecycle, administration dispatch and tests remain
+in progress; task five is not complete.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
