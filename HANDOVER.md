@@ -31,10 +31,11 @@ and recovery requires exclusive role ownership.
 The index allocates ordinary IDs and retains confirmed Pact owners
 independently of active grants. Named registration requires configured
 VIP credentials. Explicit addresses resume persistent ownership through
-a fresh challenge and session-bound control. Peer relationships remain
-scoped to individual channels. C publisher and publishing bridge
-handles expose immutable canonical addresses. CLI readiness and
-management projection remain separate tasks.
+a fresh challenge and session-bound control. Durable peer trust is
+separate from transient channel contexts. C publisher and publishing
+bridge handles expose immutable canonical addresses. Local management
+C operations are implemented. CLI readiness and JavaScript projection
+remain separate tasks.
 
 ## Identifier policy
 
@@ -80,8 +81,20 @@ helpers and identity snapshot types were added at `bf9e8799`.
 The user published libpact v1.4.0 (tag commit
 `1739c3d428cf1c20d66afcaa3160e7d566632d4c`), which provides
 kc_pact_init_path for independent explicit directories. REDP2P pins
-that tag. Instance lifecycle, administration dispatch and tests remain
-in progress; task five is not complete.
+that tag. The fifth task is implemented. Numeric bound endpoints select
+independent child stores under the index scope or explicit override.
+The runtime lock and a fresh generation distinguish a live instance
+from an offline or stale registration. The index worker executes
+correlated private requests under its registry mutex. Offline operations
+take exclusive ownership and restore the same registry. Publisher and
+consumer deletion acquires an address-specific gate, publishes durable
+deletion intent, waits for all matching runtime locks to drain and
+revokes exact local contracts. POSIX permissions and Windows account
+DACLs protect the local coordination records. Tests cover concurrent
+indexes, cross-process deletion, offline snapshots, restart isolation,
+stale discovery and local record authorization. The next task is the
+CLI and JavaScript projection. Local validation of the fifth task is
+pending.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes

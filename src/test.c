@@ -43,6 +43,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <bcrypt.h>
 #include <direct.h>
 typedef SOCKET test_socket;
@@ -54,6 +55,7 @@ typedef SOCKET test_socket;
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <pthread.h>
@@ -7322,6 +7324,67 @@ done:
 }
 
 /**
+ * Reject an administrative record with access granted to other accounts.
+ * @return Nonzero on success, after restoring the fixture permissions.
+ */
+static int management_security_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_identity_entry_t *items = NULL;
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_vip_t vip = {"private", "fixture"};
+    char endpoint[64], directory[REDP2P_LOCAL_PATH], marker[4096];
+    uint16_t port;
+    size_t count = 0;
+    int ok = 0;
+    opt.tls = &identity;
+    opt.vips = &vip;
+    opt.vip_count = 1;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(endpoint, sizeof(endpoint), "127.0.0.1:%u", (unsigned)port);
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    if (redp2p_instance_path(endpoint, directory)) goto done;
+    int n = snprintf(marker, sizeof(marker), "%s/.index-endpoint", directory);
+    if (n <= 0 || (size_t)n >= sizeof(marker)) goto done;
+#ifdef _WIN32
+    HANDLE file = CreateFileA(marker, READ_CONTROL | WRITE_DAC,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) goto done;
+    PACL acl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    DWORD status = GetSecurityInfo(file, SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION, NULL, NULL, &acl, NULL, &descriptor);
+    if (status != ERROR_SUCCESS || !acl) {
+        if (descriptor) LocalFree(descriptor);
+        CloseHandle(file);
+        goto done;
+    }
+    status = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+        PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL);
+    if (status == ERROR_SUCCESS)
+        ok = kc_redp2p_index_contracts(endpoint, &items, &count) ==
+            KC_REDP2P_ESTORE && !items && !count;
+    status = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+        PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
+    if (status != ERROR_SUCCESS) ok = 0;
+    LocalFree(descriptor);
+    CloseHandle(file);
+#else
+    if (chmod(marker, 0644)) goto done;
+    ok = kc_redp2p_index_contracts(endpoint, &items, &count) ==
+        KC_REDP2P_ESTORE && !items && !count;
+    if (chmod(marker, 0600)) ok = 0;
+#endif
+    if (!identity_present(endpoint, "private", 0, 1, 1)) ok = 0;
+done:
+    kc_redp2p_free(items);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Exclude a crashed index registration and retain its offline reservation.
  * @return Nonzero on success.
  */
@@ -9000,6 +9063,8 @@ int main(int argc, char **argv) {
             local_management_case},
         {"management: crashed instance excluded from discovery",
             stale_instance_case},
+        {"management: reject nonprivate local administration records",
+            management_security_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"public: bounded callback writes and owned self-close", public_load_case},

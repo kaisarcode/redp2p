@@ -134,6 +134,12 @@ void redp2p_owner_unlock(void *owner);
 int redp2p_local_secure(const char *directory);
 
 /**
+ * Verify an existing private directory without changing permissions.
+ * @return Public status.
+ */
+int redp2p_local_check(const char *directory);
+
+/**
  * Lock one private coordination file; shared holders may coexist.
  * @return Public status.
  */

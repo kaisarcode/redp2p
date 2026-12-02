@@ -82,7 +82,11 @@ including its offline persistent contracts when the instance is stopped.
 Never create a new instance store merely to list or delete an unknown
 endpoint. Do not discover instances by probing arbitrary network ports.
 Keep per-instance management local and authorized by the operating
-system's local account boundary.
+system's local account boundary. The index scope is a private parent
+directory; each numeric endpoint selects a separate child store using
+kc_pact_init_path. KC_PACT_DIR selects the parent when explicitly set.
+Local administrative calls use protected coordination files and locks
+rather than a public signaling operation.
 
 ## Ordinary publication
 
@@ -248,8 +252,8 @@ flag. Instance discovery reports only running local owners.
 
 ## Persistence and composition
 
-Use libpact v1.3.0 role-scoped stores for cryptographic material and
-application-defined metadata. The metadata belongs to its Pact
+Use libpact v1.4.0 role-scoped and explicit-path stores for
+cryptographic material and application-defined metadata. The metadata belongs to its Pact
 relationship; no parallel contract store or private Pact file access
 is required. Pact implements secure persistence, locking, enumeration
 and recovery of incomplete records. REDP2P serializes higher-level

@@ -51,7 +51,7 @@
     and rendezvous ID. A consumer-store lock serializes first-use
     selection; completed and uncertain confirmed relationships survive
     channel closure. Added native artifact tests; validation pending.
-- [ ] Implement independent local index instances keyed by canonical
+- [x] Implement independent local index instances keyed by canonical
     listening endpoint. Isolate Pact stores, ownership, VIP reservations,
     runtime locks and administration channels. Discover running local
     indexes without reporting stopped or stale registrations. Implement
@@ -63,8 +63,12 @@
     revocation, VIP reservation retention, role isolation, unknown
     endpoints and IDs, and cross-process concurrency.
     libpact v1.4.0 is published and pinned for explicit path initialization.
-    Local storage helpers and identity snapshot types are implemented;
-    instance lifecycle and public management operations remain pending.
+    Instance-specific Pact stores, live-owner discovery, private local
+    request dispatch, offline administration, deterministic C snapshots
+    and address-specific runtime retirement are implemented. Tests cover
+    simultaneous indexes, restart isolation, equal VIP IDs, offline
+    deletion, cross-process operations, stale registrations and unsafe
+    administrative records. Native and Wine validation remain pending.
 - [ ] Integrate CLI syntax and readiness output, C ownership and errors,
     and the JavaScript host projection. Verify all three roles, short
     and long management options, exact address reuse, malformed syntax,

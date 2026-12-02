@@ -441,7 +441,10 @@ static int offline_request(const char *directory, void *owner, uint8_t op,
 static int index_request(const char *input, uint8_t op, const char *id,
     kc_redp2p_identity_entry_t **out, size_t *count) {
     char endpoint[KC_REDP2P_ENDPOINT_MAX + 1], directory[REDP2P_LOCAL_PATH];
+    char root[REDP2P_LOCAL_PATH];
     int rc = endpoint_normalize(input, endpoint);
+    if (!rc) rc = redp2p_store_directory("redp2p-index", root, sizeof(root));
+    if (!rc) rc = redp2p_local_check(root);
     if (!rc) rc = redp2p_instance_path(endpoint, directory);
     if (!rc) rc = known_instance(directory, endpoint);
     if (rc) return rc;

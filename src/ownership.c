@@ -322,7 +322,6 @@ static int private_acl(HANDLE file, PSID user) {
             break;
         }
         ACE_HEADER *header = raw;
-        if (header->AceFlags & INHERIT_ONLY_ACE) continue;
         if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
         if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
             ok = 0;
@@ -477,7 +476,17 @@ int redp2p_store_directory(const char *scope, char *out, size_t size) {
         }
     }
 #endif
-    return n > 0 && (size_t)n < size ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
+    if (n <= 0 || (size_t)n >= size) return KC_REDP2P_ESTORE;
+    size_t length = (size_t)n;
+    while (length > 1 && (out[length - 1] == '/' ||
+        out[length - 1] == '\\')) out[--length] = 0;
+#ifdef _WIN32
+    if (length < 4 || out[1] != ':' || (out[2] != '\\' && out[2] != '/'))
+        return KC_REDP2P_ESTORE;
+#else
+    if (length < 2 || out[0] != '/') return KC_REDP2P_ESTORE;
+#endif
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -860,6 +869,17 @@ static void local_directory_close(owner_lock *owner) {
 #else
     close(owner->directory);
 #endif
+}
+
+/**
+ * Check an existing local directory without modifying its permissions.
+ * @return Public status.
+ */
+int redp2p_local_check(const char *directory) {
+    owner_lock owner = {0};
+    int rc = local_directory(directory, &owner);
+    if (!rc) local_directory_close(&owner);
+    return rc;
 }
 
 /**
