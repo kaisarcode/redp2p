@@ -35,7 +35,11 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #elif defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX && __has_include(<net/route.h>)
 #include <net/route.h>
+#define REDP2P_DARWIN_ROUTE 1
+#endif
 #endif
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -244,7 +248,7 @@ static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
     close(fd);
     return allowed;
 }
-#elif defined(__APPLE__)
+#elif defined(REDP2P_DARWIN_ROUTE)
 /**
  * Query the selected Darwin route without transmitting a peer datagram.
  * @return Nonzero for a direct route through the matching interface.

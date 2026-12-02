@@ -45,7 +45,11 @@ public observations must match the verified endpoint, while authenticated
 observations may use another port on that verified IP. The sender checks
 eligibility again at each pre-verification transmission. A failed local
 route lookup denies the private destination rather than relaxing policy.
-LAN selection requires no configuration.
+LAN selection requires no configuration. Apple mobile SDKs without the
+macOS routing socket header use the fail-closed route policy: private
+endpoints on another device are not probed until an equivalent supported
+on-link route mechanism is available. This does not affect verified
+public endpoints or eligible addresses assigned to the local device.
 
 ## Private STUN authorization and activation
 
