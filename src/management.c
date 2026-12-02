@@ -33,12 +33,17 @@
 #define INSTANCE_ADMIN ".index-admin.lock"
 #define INSTANCE_REQUEST ".index-request"
 #define INSTANCE_REPLY ".index-reply"
+#define INSTANCE_CLOSE ".index-close"
+#define INSTANCE_GATE_PREFIX ".index-gate-"
+#define INSTANCE_DELETE_PREFIX ".index-delete-"
 #define REQUEST_SIZE (37u + KC_REDP2P_ID_MAX + 1u)
 #define REPLY_HEAD 44u
 #define ENTRY_SIZE (KC_REDP2P_ID_MAX + 3u)
 #define ADMIN_PING 1u
 #define ADMIN_LIST 2u
 #define ADMIN_DELETE 3u
+#define ADMIN_CLOSE 4u
+#define ADMIN_PURGE 5u
 #define WAIT_STEPS 4000u
 
 /**
@@ -172,6 +177,83 @@ static int known_instance(const char *directory, const char *endpoint) {
 }
 
 /**
+ * Derive stable gate and deletion marker names outside the removable store.
+ * @return Public status.
+ */
+static int instance_names(const char *directory, char gate[128],
+    char marker[128], const char **name) {
+    const char *child = strrchr(directory, '/');
+    if (!child || strncmp(++child, REDP2P_INSTANCE_PREFIX,
+        sizeof(REDP2P_INSTANCE_PREFIX) - 1)) return KC_REDP2P_EINVAL;
+    const char *key = child + sizeof(REDP2P_INSTANCE_PREFIX) - 1;
+    int n = snprintf(gate, 128, "%s%s", INSTANCE_GATE_PREFIX, key);
+    int k = snprintf(marker, 128, "%s%s", INSTANCE_DELETE_PREFIX, key);
+    if (n <= 0 || n >= 124 || k <= 0 || k >= 124)
+        return KC_REDP2P_ESTORE;
+    *name = child;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Check the exact endpoint of a durable deletion or shutdown request.
+ * @return Public status; NOT_FOUND means a request is present.
+ */
+static int endpoint_request(const char *directory, const char *name,
+    const char *endpoint) {
+    char saved[KC_REDP2P_ENDPOINT_MAX + 2] = {0};
+    size_t size = 0;
+    int rc = redp2p_local_read(directory, name, saved, sizeof(saved), &size);
+    if (rc || !size) return rc;
+    return size == strlen(endpoint) && !memcmp(saved, endpoint, size) ?
+        KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+}
+
+/**
+ * Ensure that the index parent exists before locking stable coordination.
+ * @return Public status.
+ */
+static int ensure_parent(const char *root) {
+    int rc = redp2p_local_secure(root);
+    if (rc != KC_REDP2P_NOT_FOUND) return rc;
+    kc_pact_t *parent = NULL;
+    if (kc_pact_init_path(&parent, root)) return KC_REDP2P_ESTORE;
+    kc_pact_close(parent);
+    return redp2p_local_secure(root);
+}
+
+/**
+ * Stop a live index and wait until the exact store is exclusively idle.
+ * The caller holds the stable endpoint gate throughout the operation.
+ * @return Public status.
+ */
+static int shutdown_instance(const char *directory, const char *endpoint) {
+    void *owner = NULL;
+    int rc = redp2p_local_lock(directory, INSTANCE_LOCK, 0, &owner);
+    if (rc == KC_REDP2P_EBUSY) {
+        rc = redp2p_local_write(directory, INSTANCE_CLOSE, endpoint,
+            strlen(endpoint));
+        if (!rc) rc = wait_lock(directory, INSTANCE_LOCK, 0, &owner);
+    }
+    if (!rc) rc = redp2p_local_remove(directory, INSTANCE_CLOSE);
+    redp2p_owner_unlock(owner);
+    return rc;
+}
+
+/**
+ * Complete a durably committed full deletion under the stable gate.
+ * @return Public status.
+ */
+static int finish_deletion(const char *root, const char *directory,
+    const char *name, const char *marker, const char *endpoint) {
+    int rc = redp2p_local_check(directory);
+    if (!rc) rc = shutdown_instance(directory, endpoint);
+    if (rc == KC_REDP2P_NOT_FOUND) rc = KC_REDP2P_OK;
+    if (!rc) rc = redp2p_local_purge(root, name);
+    if (!rc) rc = redp2p_local_remove(root, marker);
+    return rc;
+}
+
+/**
  * Open a store dedicated to the actual bound endpoint.
  * @return Public status.
  */
@@ -182,11 +264,21 @@ int redp2p_instance_open(redp2p_instance *instance, kc_pact_t **trust,
     int rc = redp2p_endpoint_format(host, port, instance->endpoint);
     if (!rc) rc = redp2p_instance_path(instance->endpoint,
         instance->directory);
+    char root[REDP2P_LOCAL_PATH], gate[128], marker[128];
+    const char *name = NULL;
+    if (!rc) rc = redp2p_store_directory("redp2p-index", root, sizeof(root));
+    if (!rc) rc = instance_names(instance->directory, gate, marker, &name);
+    if (!rc) rc = ensure_parent(root);
+    if (!rc) rc = wait_lock(root, gate, 0, &instance->gate);
+    if (!rc) {
+        int status = endpoint_request(root, marker, instance->endpoint);
+        if (status == KC_REDP2P_NOT_FOUND)
+            rc = finish_deletion(root, instance->directory, name, marker,
+                instance->endpoint);
+        else rc = status;
+    }
     if (!rc && kc_pact_init_path(trust, instance->directory))
         rc = KC_REDP2P_ESTORE;
-    char root[REDP2P_LOCAL_PATH];
-    if (!rc) rc = redp2p_store_directory("redp2p-index", root, sizeof(root));
-    if (!rc) rc = redp2p_local_secure(root);
     if (!rc) rc = redp2p_local_secure(instance->directory);
     if (!rc) rc = redp2p_local_lock(instance->directory, INSTANCE_LOCK,
         0, &instance->owner);
@@ -194,6 +286,7 @@ int redp2p_instance_open(redp2p_instance *instance, kc_pact_t **trust,
     rc = redp2p_local_remove(instance->directory, INSTANCE_LIVE);
     if (!rc) rc = redp2p_local_remove(instance->directory, INSTANCE_REQUEST);
     if (!rc) rc = redp2p_local_remove(instance->directory, INSTANCE_REPLY);
+    if (!rc) rc = redp2p_local_remove(instance->directory, INSTANCE_CLOSE);
     if (!rc) {
         int status = known_instance(instance->directory, instance->endpoint);
         if (status != KC_REDP2P_NOT_FOUND) rc = status;
@@ -217,16 +310,39 @@ int redp2p_instance_ready(redp2p_instance *instance) {
 }
 
 /**
+ * Allow administrative operations only after startup is fully published.
+ * @return void.
+ */
+void redp2p_instance_started(redp2p_instance *instance) {
+    if (!instance) return;
+    redp2p_owner_unlock(instance->gate);
+    instance->gate = NULL;
+}
+
+/**
+ * Check whether the selected live owner must gracefully stop.
+ * @return Public status; NOT_FOUND means shutdown was requested.
+ */
+int redp2p_instance_stop_requested(const redp2p_instance *instance) {
+    if (!instance || !instance->owner) return KC_REDP2P_EINVAL;
+    return endpoint_request(instance->directory, INSTANCE_CLOSE,
+        instance->endpoint);
+}
+
+/**
  * Remove live registration while still holding exclusive ownership.
  * @return void.
  */
 void redp2p_instance_close(redp2p_instance *instance) {
-    if (!instance || !instance->owner) return;
-    redp2p_local_remove(instance->directory, INSTANCE_LIVE);
-    redp2p_local_remove(instance->directory, INSTANCE_REQUEST);
-    redp2p_local_remove(instance->directory, INSTANCE_REPLY);
-    redp2p_owner_unlock(instance->owner);
-    instance->owner = NULL;
+    if (!instance) return;
+    if (instance->owner) {
+        redp2p_local_remove(instance->directory, INSTANCE_LIVE);
+        redp2p_local_remove(instance->directory, INSTANCE_REQUEST);
+        redp2p_local_remove(instance->directory, INSTANCE_REPLY);
+        redp2p_owner_unlock(instance->owner);
+        instance->owner = NULL;
+    }
+    redp2p_instance_started(instance);
 }
 
 /**
@@ -441,22 +557,65 @@ static int offline_request(const char *directory, void *owner, uint8_t op,
 static int index_request(const char *input, uint8_t op, const char *id,
     kc_redp2p_identity_entry_t **out, size_t *count) {
     char endpoint[KC_REDP2P_ENDPOINT_MAX + 1], directory[REDP2P_LOCAL_PATH];
-    char root[REDP2P_LOCAL_PATH];
+    char root[REDP2P_LOCAL_PATH], gate[128], marker[128];
+    const char *name = NULL;
     int rc = endpoint_normalize(input, endpoint);
     if (!rc) rc = redp2p_store_directory("redp2p-index", root, sizeof(root));
     if (!rc) rc = redp2p_local_check(root);
     if (!rc) rc = redp2p_instance_path(endpoint, directory);
+    if (!rc) rc = instance_names(directory, gate, marker, &name);
+    if (rc) return rc;
+    void *stable = NULL, *owner = NULL;
+    rc = wait_lock(root, gate, 0, &stable);
+    if (rc) return rc;
+    int pending = endpoint_request(root, marker, endpoint);
+    if (pending == KC_REDP2P_NOT_FOUND) {
+        rc = finish_deletion(root, directory, name, marker, endpoint);
+        if (!rc && op != ADMIN_PURGE) rc = KC_REDP2P_NOT_FOUND;
+        goto done;
+    }
+    rc = pending;
     if (!rc) rc = known_instance(directory, endpoint);
-    if (rc) return rc;
-    void *owner = NULL;
-    rc = redp2p_local_lock(directory, INSTANCE_LOCK, 0, &owner);
-    if (rc == KC_REDP2P_EBUSY)
-        return online_request(directory, op, id, out, count);
-    if (rc) return rc;
-    rc = op == ADMIN_PING ? KC_REDP2P_NOT_FOUND :
-        offline_request(directory, owner, op, id, out, count);
+    if (rc) goto done;
+    if (op == ADMIN_PURGE) {
+        rc = redp2p_local_write(root, marker, endpoint, strlen(endpoint));
+        if (!rc) rc = finish_deletion(root, directory, name, marker, endpoint);
+    } else if (op == ADMIN_CLOSE) {
+        rc = shutdown_instance(directory, endpoint);
+    } else {
+        rc = redp2p_local_lock(directory, INSTANCE_LOCK, 0, &owner);
+        if (rc == KC_REDP2P_EBUSY)
+            rc = online_request(directory, op, id, out, count);
+        else if (!rc) rc = op == ADMIN_PING ? KC_REDP2P_NOT_FOUND :
+            offline_request(directory, owner, op, id, out, count);
+    }
+done:
     redp2p_owner_unlock(owner);
+    redp2p_owner_unlock(stable);
     return rc;
+}
+
+/**
+ * Decode a canonical instance directory name without inspecting its store.
+ * @return Public status.
+ */
+static int instance_endpoint(const char *name,
+    char endpoint[KC_REDP2P_ENDPOINT_MAX + 1]) {
+    const char *key = name + sizeof(REDP2P_INSTANCE_PREFIX) - 1;
+    const char hex[] = "0123456789abcdef";
+    size_t length = strlen(key);
+    if (!length || length % 2 || length / 2 > KC_REDP2P_ENDPOINT_MAX)
+        return KC_REDP2P_ESTORE;
+    for (size_t i = 0; i < length / 2; ++i) {
+        const char *hi = strchr(hex, key[2 * i]);
+        const char *lo = strchr(hex, key[2 * i + 1]);
+        if (!hi || !lo || (hi == hex && lo == hex)) return KC_REDP2P_ESTORE;
+        endpoint[i] = (char)((hi - hex) * 16 + (lo - hex));
+    }
+    endpoint[length / 2] = 0;
+    char canonical[KC_REDP2P_ENDPOINT_MAX + 1];
+    return !endpoint_normalize(endpoint, canonical) &&
+        !strcmp(endpoint, canonical) ? KC_REDP2P_OK : KC_REDP2P_ESTORE;
 }
 
 /**
@@ -488,25 +647,10 @@ int kc_redp2p_index_instances(kc_redp2p_instance_entry_t **out,
     if (n && !items) rc = KC_REDP2P_ENOMEM;
     size_t used = 0;
     for (size_t i = 0; i < n && !rc; ++i) {
-        char path[REDP2P_LOCAL_PATH], expected[REDP2P_LOCAL_PATH];
-        char endpoint[KC_REDP2P_ENDPOINT_MAX + 2] = {0};
-        int written = snprintf(path, sizeof(path), "%s/%s", root, names[i]);
-        if (written <= 0 || (size_t)written >= sizeof(path)) {
-            rc = KC_REDP2P_ESTORE;
-            break;
-        }
-        size_t length = 0;
-        int status = redp2p_local_read(path, INSTANCE_ENDPOINT, endpoint,
-            sizeof(endpoint), &length);
-        if (status == KC_REDP2P_NOT_FOUND || (!status && !length)) continue;
-        if (status || length > KC_REDP2P_ENDPOINT_MAX ||
-            strlen(endpoint) != length ||
-            redp2p_instance_path(endpoint, expected) ||
-            strcmp(expected, path)) {
-            rc = status ? status : KC_REDP2P_ESTORE;
-            break;
-        }
-        status = index_request(endpoint, ADMIN_PING, NULL, NULL, NULL);
+        char endpoint[KC_REDP2P_ENDPOINT_MAX + 1];
+        rc = instance_endpoint(names[i], endpoint);
+        if (rc) break;
+        int status = index_request(endpoint, ADMIN_PING, NULL, NULL, NULL);
         if (status == KC_REDP2P_NOT_FOUND || status == KC_REDP2P_ECLOSED ||
             status == KC_REDP2P_EBUSY || status == KC_REDP2P_ETIMEOUT)
             continue;
@@ -544,6 +688,22 @@ int kc_redp2p_index_delete(const char *endpoint, const char *id) {
     if (!id || redp2p_id_normalize(canonical, id, strlen(id)))
         return KC_REDP2P_EINVAL;
     return index_request(endpoint, ADMIN_DELETE, canonical, NULL, NULL);
+}
+
+/**
+ * Close the selected index without revoking persistent ownership.
+ * @return Public status.
+ */
+int kc_redp2p_index_close_local(const char *endpoint) {
+    return index_request(endpoint, ADMIN_CLOSE, NULL, NULL, NULL);
+}
+
+/**
+ * Close and remove the entire selected index store and its VIP policy.
+ * @return Public status.
+ */
+int kc_redp2p_index_delete_instance(const char *endpoint) {
+    return index_request(endpoint, ADMIN_PURGE, NULL, NULL, NULL);
 }
 
 /**

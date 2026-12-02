@@ -21,6 +21,7 @@ typedef struct {
     uint8_t generation[16];
     uint8_t previous[16];
     void *owner;
+    void *gate;
 } redp2p_instance;
 
 typedef struct {
@@ -58,6 +59,18 @@ int redp2p_instance_open(redp2p_instance *instance, kc_pact_t **trust,
  * @return Public status.
  */
 int redp2p_instance_ready(redp2p_instance *instance);
+
+/**
+ * Release the stable startup gate after publishing readiness.
+ * @return void.
+ */
+void redp2p_instance_started(redp2p_instance *instance);
+
+/**
+ * Check for an authenticated local shutdown request.
+ * @return Public status; NOT_FOUND means shutdown was requested.
+ */
+int redp2p_instance_stop_requested(const redp2p_instance *instance);
 
 /**
  * Remove runtime registration and release ownership.

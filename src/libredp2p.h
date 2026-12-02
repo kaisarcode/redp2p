@@ -490,6 +490,20 @@ KC_REDP2P_API int kc_redp2p_index_delete(const char *endpoint,
     const char *id);
 
 /**
+ * Stop the selected local index, retaining ownership and VIP reservations.
+ * An offline known endpoint succeeds; an unknown endpoint is NOT_FOUND.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_index_close_local(const char *endpoint);
+
+/**
+ * Stop and delete the selected index instance and all persistent state.
+ * Does not delete publisher or consumer stores or other index instances.
+ * @return Public status; NOT_FOUND for an unknown endpoint.
+ */
+KC_REDP2P_API int kc_redp2p_index_delete_instance(const char *endpoint);
+
+/**
  * List retained local publisher addresses. Release with kc_redp2p_free.
  * @return Public status.
  */
