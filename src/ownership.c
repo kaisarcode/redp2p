@@ -335,6 +335,50 @@ static int private_acl(HANDLE file, PSID user) {
 }
 
 /**
+ * Build a private DACL with an optional directory inheritance policy.
+ * @return Owned ACL, or NULL on failure.
+ */
+static PACL account_acl(PSID user, DWORD flags) {
+    BYTE system[SECURITY_MAX_SID_SIZE];
+    DWORD system_size = sizeof(system);
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, system, &system_size))
+        return NULL;
+    DWORD capacity = sizeof(ACL) + 2 * (sizeof(ACCESS_ALLOWED_ACE) -
+        sizeof(DWORD)) + GetLengthSid(user) + system_size;
+    PACL acl = malloc(capacity);
+    if (!acl) return NULL;
+    if (!InitializeAcl(acl, capacity, ACL_REVISION) ||
+        !AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
+            user) ||
+        !AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
+            system)) {
+        free(acl);
+        return NULL;
+    }
+    return acl;
+}
+
+/**
+ * Obtain the process account SID with its backing token allocation.
+ * @return Owned token user information, or NULL on failure.
+ */
+static TOKEN_USER *account_user(void) {
+    HANDLE token = NULL;
+    DWORD length = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    GetTokenInformation(token, TokenUser, NULL, 0, &length);
+    TOKEN_USER *info = length ? malloc(length) : NULL;
+    if (!info || !GetTokenInformation(token, TokenUser, info, length,
+        &length)) {
+        free(info);
+        info = NULL;
+    }
+    CloseHandle(token);
+    return info;
+}
+
+/**
  * Apply an inheritable account-private DACL to an owned store directory.
  * @return Nonzero when the private policy has been applied.
  */
@@ -346,26 +390,14 @@ static int harden_acl(HANDLE file, PSID user) {
     int allowed = status == ERROR_SUCCESS && trusted_sid(owner, user);
     if (descriptor) LocalFree(descriptor);
     if (!allowed) return 0;
-    BYTE system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
-    DWORD system_size = sizeof(system), admins_size = sizeof(admins);
-    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, system, &system_size) ||
-        !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins,
-            &admins_size)) return 0;
-    DWORD capacity = sizeof(ACL) + 3 * (sizeof(ACCESS_ALLOWED_ACE) -
-        sizeof(DWORD)) + GetLengthSid(user) + system_size + admins_size;
-    PACL acl = malloc(capacity);
+    PACL acl = account_acl(user, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE);
     if (!acl) return 0;
-    DWORD flags = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
-    int ok = InitializeAcl(acl, capacity, ACL_REVISION) &&
-        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
-            user) &&
-        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
-            system) &&
-        AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS,
-            admins) &&
-        SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
-            PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) ==
-            ERROR_SUCCESS;
+    SECURITY_DESCRIPTOR sd;
+    int ok = InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
+        SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED,
+            SE_DACL_PROTECTED) &&
+        SetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION, &sd);
     free(acl);
     return ok;
 }
@@ -375,20 +407,43 @@ static int harden_acl(HANDLE file, PSID user) {
  * @return Nonzero for an authorized private state object.
  */
 static int windows_private(HANDLE file, int harden) {
-    HANDLE token = NULL;
-    DWORD length = 0;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
-    GetTokenInformation(token, TokenUser, NULL, 0, &length);
-    TOKEN_USER *info = length ? malloc(length) : NULL;
-    int ok = info && GetTokenInformation(token, TokenUser, info, length,
-        &length);
-    if (ok && !private_acl(file, info->User.Sid)) {
-        ok = harden && harden_acl(file, info->User.Sid) &&
+    TOKEN_USER *info = account_user();
+    if (!info) return 0;
+    int ok = private_acl(file, info->User.Sid);
+    if (!ok && harden)
+        ok = harden_acl(file, info->User.Sid) &&
             private_acl(file, info->User.Sid);
-    }
     free(info);
-    CloseHandle(token);
     return ok;
+}
+
+/**
+ * Open a coordination file with an explicit protected creation DACL.
+ * Existing files retain their security descriptor and must be verified.
+ * @return Windows file handle or INVALID_HANDLE_VALUE.
+ */
+static HANDLE private_file(const char *path, DWORD access, DWORD sharing,
+    DWORD disposition) {
+    TOKEN_USER *user = account_user();
+    PACL acl = user ? account_acl(user->User.Sid, 0) : NULL;
+    SECURITY_DESCRIPTOR sd;
+    SECURITY_ATTRIBUTES attrs = {sizeof(attrs), &sd, FALSE};
+    HANDLE file = INVALID_HANDLE_VALUE;
+    DWORD error = ERROR_ACCESS_DENIED;
+    if (acl &&
+        InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
+        SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED,
+            SE_DACL_PROTECTED)) {
+        file = CreateFileA(path, access | READ_CONTROL, sharing, &attrs,
+            disposition, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            NULL);
+        error = GetLastError();
+    }
+    free(acl);
+    free(user);
+    SetLastError(error);
+    return file;
 }
 
 /**
@@ -509,9 +564,8 @@ int redp2p_local_lock(const char *directory, const char *name,
     int n = snprintf(path, sizeof(path), "%s\\%s", directory, name);
     if (n <= 0 || (size_t)n >= sizeof(path)) rc = KC_REDP2P_ESTORE;
     if (!rc) {
-        owner->file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        owner->file = private_file(path, GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS);
         if (owner->file == INVALID_HANDLE_VALUE)
             rc = GetLastError() == ERROR_SHARING_VIOLATION ?
                 KC_REDP2P_EBUSY : KC_REDP2P_ESTORE;
@@ -693,8 +747,7 @@ static int private_write(owner_lock *owner, const char *name,
         return KC_REDP2P_ESTORE;
     if (!DeleteFileA(temp) && GetLastError() != ERROR_FILE_NOT_FOUND)
         return KC_REDP2P_ESTORE;
-    HANDLE file = CreateFileA(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    HANDLE file = private_file(temp, GENERIC_WRITE, 0, CREATE_NEW);
     if (file == INVALID_HANDLE_VALUE) return KC_REDP2P_ESTORE;
     DWORD written = 0;
     int ok = windows_private(file, 0) &&
@@ -1080,7 +1133,7 @@ int redp2p_owners_snapshot(redp2p_owners *owners,
 static int purge_tree(const char *path, unsigned depth, size_t *budget) {
     if (depth > 8 || !*budget) return KC_REDP2P_EFULL;
     --*budget;
-    int rc = windows_directory(path, 0);
+    int rc = windows_directory(path, 1);
     if (rc) return rc;
     char pattern[4096];
     int n = snprintf(pattern, sizeof(pattern), "%s\\*", path);
@@ -1109,7 +1162,7 @@ static int purge_tree(const char *path, unsigned depth, size_t *budget) {
                 rc = purge_tree(child, depth + 1, budget);
             } else {
                 --*budget;
-                HANDLE file = CreateFileA(child, READ_CONTROL |
+                HANDLE file = CreateFileA(child, READ_CONTROL | WRITE_DAC |
                     FILE_READ_ATTRIBUTES, FILE_SHARE_READ |
                     FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
@@ -1118,7 +1171,7 @@ static int purge_tree(const char *path, unsigned depth, size_t *budget) {
                     GetFileInformationByHandle(file, &info) &&
                     !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
                         FILE_ATTRIBUTE_REPARSE_POINT)) &&
-                    info.nNumberOfLinks == 1 && windows_private(file, 0);
+                    info.nNumberOfLinks == 1 && windows_private(file, 1);
                 if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
                 if (!safe || !DeleteFileA(child)) rc = KC_REDP2P_ESTORE;
             }

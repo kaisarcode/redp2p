@@ -759,7 +759,8 @@ static int setup(void) {
     InitializeCriticalSection(&store_lock);
     snprintf(test_root, sizeof(test_root), "%sredp2p-%lu-%llu", temp,
         (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
-    return CreateDirectoryA(test_root, NULL) && use_store("index");
+    return CreateDirectoryA(test_root, NULL) &&
+        !redp2p_local_secure(test_root) && use_store("index");
 #else
     signal(SIGPIPE, SIG_IGN);
     strcpy(test_root, "/tmp/redp2p-index-XXXXXX");
@@ -841,7 +842,10 @@ static int fixture_release_contracts(void) {
         kc_pact_t *trust = NULL;
         char root[600];
         snprintf(root, sizeof(root), "%s/%s", test_root, sides[i]);
-        if (!fixture_release_indexes(root)) ok = 0;
+        if (!fixture_release_indexes(root)) {
+            fprintf(stderr, "Fixture index cleanup failed: %s\n", sides[i]);
+            ok = 0;
+        }
         if (!use_store(sides[i]) || kc_pact_init(&trust)) {
             ok = 0;
             continue;
@@ -856,9 +860,13 @@ static int fixture_release_contracts(void) {
             free(items);
         }
         kc_pact_close(trust);
-        if (redp2p_local_secure(root) ||
-            !fixture_remove_names(root, ".role-") ||
-            redp2p_local_remove(root, ".publisher-admin.lock")) ok = 0;
+        int secured = redp2p_local_secure(root);
+        if (secured || !fixture_remove_names(root, ".role-") ||
+            redp2p_local_remove(root, ".publisher-admin.lock")) {
+            fprintf(stderr, "Fixture role cleanup failed: %s (%s)\n",
+                sides[i], kc_redp2p_strerror(secured));
+            ok = 0;
+        }
         char path[600];
         snprintf(path, sizeof(path), "%s/%s/.index-vips", test_root, sides[i]);
         if (remove(path) && errno != ENOENT) ok = 0;
@@ -9316,7 +9324,11 @@ int main(int argc, char **argv) {
     if (!setup()) return 1;
     for (size_t i = first; i < end; ++i) {
         int ok = cases[i].run();
-        if (cases[i].run != cleanup && !fixture_release_contracts()) ok = 0;
+        if (cases[i].run != cleanup && !fixture_release_contracts()) {
+            fprintf(stderr, "Fixture store cleanup failed: %s\n",
+                cases[i].name);
+            ok = 0;
+        }
         printf("[%zu/%zu] [%s] %s\n", i + 1, count, ok ? "PASS" : "FAIL",
             cases[i].name);
         if (!ok) ++failed;

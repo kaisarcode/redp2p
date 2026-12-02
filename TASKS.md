@@ -81,8 +81,12 @@
     directory and persists deletion intent before shutdown. Recovery
     completes interrupted removal before fresh startup. The index worker
     retires its resources while retaining the caller-owned handle.
-    Added cross-process lifecycle and interrupted deletion cases;
-    native and Wine validation remain pending.
+    Added cross-process lifecycle and interrupted deletion cases.
+    At `45804044`, the user validated KCS, all 21 builds and all 86
+    native tests. Wine reported 85 failed cases, including pure
+    serialization tests affected by common fixture cleanup. Windows
+    coordination files now use explicit private creation descriptors;
+    Wine revalidation remains pending.
 - [ ] Integrate nonblocking CLI startup and readiness output, all list,
     close and delete forms, C ownership and errors, and the JavaScript
     host projection. Detach only CLI owners after a bounded successful

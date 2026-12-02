@@ -114,7 +114,15 @@ removal before exposing the endpoint. Close requests are separate from
 revocation requests and preserve persistent trust. Tests exercise
 cross-process close, preserved peer identity, offline and online
 deletion, fresh initialization, concurrent purge and recovery.
-Local build and test validation remains pending. The next increment
+The user validated KCS, all 21 builds and all 86 native tests at
+`45804044`, including all prior failing native cases. Wine reported 85
+failures, including cases without network or storage operations. The
+common fixture cleanup path can turn successful cases into failures.
+The Windows coordination layer now uses explicit private security
+descriptors at file creation, rather than relying on inherited ACLs.
+Directory policy uses the kernel security descriptor API. Cleanup
+diagnostics identify failing fixture stores. Wine revalidation is
+pending. The next increment
 projects these C operations through CLI and JavaScript, and implements
 detached CLI startup.
 
