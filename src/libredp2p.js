@@ -613,9 +613,10 @@ function target(value) {
  */
 function management(invoke, role) {
     return Object.freeze({
+
         /**
-         * List retained contracts or running index instances.
-         * @return Promise resolving to an owned host snapshot.
+         * List local contracts or running indexes.
+         * @return Promise resolving to a snapshot.
          */
         list(endpoint) {
             if (role !== "index" && endpoint !== undefined)
@@ -654,9 +655,11 @@ function management(invoke, role) {
  * @return REDP2P operations independent of the host runtime.
  */
 export function createRedp2p(invoke) {
-    if (typeof invoke !== "function") throw new TypeError("Expected native adapter");
+    if (typeof invoke !== "function")
+        throw new TypeError("Expected native adapter");
+
     /**
-     * Start an index with its optional admission and TLS configuration.
+     * Start an index with optional configuration.
      * @return Promise resolving to the index.
      */
     const index = (options = {}) => open(invoke, "index", options);
