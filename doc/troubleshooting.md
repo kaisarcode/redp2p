@@ -34,6 +34,26 @@ Check the process account and default base directory described in
 absence of symbolic links and absence of writable non-sticky ancestors.
 If an explicit store override is present, check that path instead.
 
+On Linux, the default data directory may already exist but belong to
+root, for example after a previous installation run with elevated
+privileges. Inspect the directory chain for the index store:
+
+```sh
+namei -l "${XDG_DATA_HOME:-$HOME/.local/share}/redp2p-index/pact"
+```
+
+A missing store directory is normal before the first successful start.
+The process account must be able to create it in the data directory.
+If the account's own default data directories are incorrectly owned
+by root, correct their ownership while logged in as that account:
+
+```sh
+sudo chown "$USER:$(id -gn)" "$HOME/.local" "$HOME/.local/share"
+```
+
+Apply this correction only to the affected personal directories.
+Retry REDP2P; it creates the missing store with private permissions.
+
 ## Authentication failed
 
 For a publisher, check the index registration password or named VIP
