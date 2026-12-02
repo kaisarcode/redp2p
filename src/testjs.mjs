@@ -14,9 +14,11 @@ import {createInterface} from "node:readline";
 import {createServer, createConnection} from "node:net";
 import {once} from "node:events";
 
-const source = await readFile(new URL("./libredp2p.js", import.meta.url));
+const moduleUrl = new URL("./libredp2p.js", import.meta.url);
+const source = await readFile(moduleUrl, "utf8");
+const moduleBytes = Buffer.from(source + "\n//# sourceURL=" + moduleUrl.href);
 const {createRedp2p} = await import("data:text/javascript;base64," +
-    source.toString("base64"));
+    moduleBytes.toString("base64"));
 
 /**
  * Expose the actual native test runner as a host adapter.
@@ -317,13 +319,13 @@ async function direct(redp2p, protocol) {
         await redp2p.consumer.delete(publisher.address);
         await redp2p.publisher.delete(publisher.address);
         await redp2p.index.delete(endpoint, id);
+        await assert.rejects(redp2p.consume({index: authority,
+            id: "Missing", protocol}), {code: "NOT_FOUND"});
         await redp2p.index.close(endpoint);
         await index.close();
         await redp2p.index.delete(endpoint);
         await assert.rejects(redp2p.index.list(endpoint), {code: "NOT_FOUND"});
         assert.deepEqual(errors, []);
-        await assert.rejects(redp2p.consume({index: authority,
-            id: "Missing", protocol}), {code: "NOT_FOUND"});
     } finally {
         await release(roles);
     }
@@ -402,20 +404,50 @@ async function ordinary(redp2p) {
 }
 
 /**
+ * Report each integration case independently.
+ * @return Promise completed after the case passes.
+ */
+async function runCase(name, run) {
+    try {
+        await run();
+        console.log("[PASS] JavaScript: " + name);
+    } catch (error) {
+        console.error("[FAIL] JavaScript: " + name);
+        throw error;
+    }
+}
+
+/**
+ * Print bounded error text with readable module locations.
+ * @return void.
+ */
+function reportFailure(error) {
+    const stack = String(error?.stack || error)
+        .replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g,
+            "libredp2p.js");
+    console.error(stack.split("\n").slice(0, 16)
+        .map(line => line.slice(0, 240)).join("\n"));
+    const native = error?.actual || error;
+    if (typeof native?.status === "number")
+        console.error("Native status: " + native.status + " (" +
+            native.code + ")");
+}
+
+/**
  * Run deterministic checks and real integration with the selected binary.
  * @return Promise completed after native process cleanup.
  */
 async function main() {
-    await pressure();
+    await runCase("queue and option contract", pressure);
     const host = new Host(process.argv.slice(2));
     const watchdog = setTimeout(() => host.child.kill(), 180000);
     const redp2p = createRedp2p(host.invoke.bind(host));
     try {
         assert.match(await redp2p.version(), /^\d+\.\d+\.\d+/);
-        await direct(redp2p, "tcp");
-        await direct(redp2p, "udp");
-        await bridges(redp2p);
-        await ordinary(redp2p);
+        await runCase("TCP direct channels", () => direct(redp2p, "tcp"));
+        await runCase("UDP direct channels", () => direct(redp2p, "udp"));
+        await runCase("TCP endpoint bridges", () => bridges(redp2p));
+        await runCase("persistent ordinary identities", () => ordinary(redp2p));
         console.log("JavaScript contract and native integration passed");
     } finally {
         try { await host.close(); }
@@ -423,4 +455,9 @@ async function main() {
     }
 }
 
-await main();
+try {
+    await main();
+} catch (error) {
+    reportFailure(error);
+    process.exitCode = 1;
+}

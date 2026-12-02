@@ -241,3 +241,12 @@ Make expanded it before invoking the shell. The corrected recipe uses
 the escaped shell variable consistently. No production code changed.
 The successful cross-build and native results stand; only Wine,
 JavaScript, Wine JavaScript and distribution validation remain.
+
+The user confirmed the native and Wine suites passed. Native JavaScript
+then failed at the expected NOT_FOUND assertion after the test had
+closed and deleted the index, correctly receiving ENET instead. The
+fixture now checks missing discovery while the index is still running.
+JavaScript test output identifies each case and reports bounded stack
+text with readable module locations instead of dumping the base64
+module. No production code changed. JavaScript, Wine JavaScript and
+distribution validation remain pending.
