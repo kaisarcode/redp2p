@@ -214,3 +214,12 @@ The isolated native management case failed at second VIP publisher
 startup with ENET. Added test-only link wrappers to identify the failing
 network, TLS, enrollment or mapping stage without logging credentials
 or changing the production path. The network cause is still unverified.
+
+The management trace identified a TLS receive failure during concurrent
+peer enrollment. libtls v1.0.2 had PSA global state enabled without
+Mbed TLS threading. With explicit user authorization, libtls v1.0.3
+adds backend synchronization, once-only initialization and a concurrent
+session test. The user confirmed local validation and publication;
+the tag resolves to `9f94821cfa1161d97cc80730019a707ed590fa88`.
+REDP2P now pins that release. The isolated case and full matrix still
+require local validation with the new dependency.
