@@ -250,3 +250,27 @@ JavaScript test output identifies each case and reports bounded stack
 text with readable module locations instead of dumping the base64
 module. No production code changed. JavaScript, Wine JavaScript and
 distribution validation remain pending.
+
+## Final validation
+
+The persistent identity and contract management plan is complete.
+The user completed the matrix at `34c38baf3711db1ddf72748fb1223ad9a0425771`.
+The production sources and dependency pins are unchanged since
+`7494b2d5dba1d3dbb7c8235f4eea7438f489e77a`; later commits correct
+only test fixtures, test recipes and documentation.
+
+| Check | Result | Tested revision |
+| --- | --- | --- |
+| KCS | PASS | `34c38baf` |
+| Cross-build | 21/21 | `7494b2d5` |
+| Native C tests | 86/86 | `142a7586` |
+| Wine C tests | PASS (user confirmed) | `52a29d43` or later |
+| Native JavaScript | 5/5 | `34c38baf` |
+| Wine JavaScript | 5/5 | `34c38baf` |
+| Distribution ZIPs | 21/21, v0.1.0 | `34c38baf` |
+
+All required checks passed. Earlier validation failures are historical
+and resolved in the accepted matrix. No additional build or test run
+was performed for this documentation-only closure. No REDP2P release
+tag was created or moved. The separate external STUN item remains in
+TODO.md outside the completed plan.

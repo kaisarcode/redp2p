@@ -41,8 +41,8 @@
     KCS and all target builds passed; native tests 67 and 68 failed.
     Hostname normalization fixes the uppercase fixture trust mismatch.
     The default-role UDP failure needs the precise opening status.
-    The user directed continuation after `2e920f92`; no new test log
-    was supplied.
+    The user directed continuation after `2e920f92`. Both cases passed
+    in the final native suite; Wine validation also passed.
 - [x] Persist consumer and publisher peer relationships independently of
     rendezvous and channels. Implement authenticated peer resume with
     fresh channel context. Test TCP and UDP, restart on either endpoint,
@@ -50,7 +50,7 @@
     The enrollment and record domains bind a fresh publisher challenge
     and rendezvous ID. A consumer-store lock serializes first-use
     selection; completed and uncertain confirmed relationships survive
-    channel closure. Added native artifact tests; validation pending.
+    channel closure. Native and Wine artifact validation passed.
 - [x] Implement independent local index instances keyed by canonical
     listening endpoint. Isolate Pact stores, ownership, VIP reservations,
     runtime locks and administration channels. Discover running local
@@ -68,7 +68,7 @@
     and address-specific runtime retirement are implemented. Tests cover
     simultaneous indexes, restart isolation, equal VIP IDs, offline
     deletion, cross-process operations, stale registrations and unsafe
-    administrative records. Native and Wine validation remain pending.
+    administrative records. Native and Wine validation passed.
 - [x] Implement local close by index endpoint and publisher/consumer
     address, preserving persistent state. Implement full index instance
     deletion, distinct from deletion of a publisher ID within an index.
@@ -90,7 +90,7 @@
     nonprivate-record security case failed. Its Windows fixture now
     applies an explicit Everyone read ACE through the same kernel
     security API as production and restores the original descriptor.
-    Wine revalidation of that case remains pending.
+    The native security case passed and the user confirmed Wine passed.
 - [x] Integrate nonblocking CLI startup and readiness output, all list,
     close and delete forms, C ownership and errors, and the JavaScript
     host projection. Detach only CLI owners after a bounded successful
@@ -105,7 +105,7 @@
     addresses and handle-independent management namespaces. Real CLI
     traffic tests exercise detached starts, address reuse and management;
     JavaScript tests cover ordinary and VIP identities and lifecycle.
-    KCS, cross-build and native/Wine/JavaScript execution remain pending.
+    KCS, all cross-builds, native, Wine and both JavaScript suites passed.
 - [x] Reconcile README, CLI, C API, JavaScript, examples, deployment,
     architecture, protocol, lifecycle, security and troubleshooting with
     the implemented contract. Verify examples against real artifacts.
@@ -114,7 +114,15 @@
     authenticated resume. Examples were compared with public headers,
     CLI dispatch, the JavaScript module and existing native artifact
     tests (including the reported Wine CLI and lifecycle passes).
-    The current full artifact rerun remains the final matrix task.
-- [ ] Run KCS and the complete cross-build, native, Wine, JavaScript,
+    The final artifact matrix passed as recorded below.
+- [x] Run KCS and the complete cross-build, native, Wine, JavaScript,
     Wine JavaScript and distribution validation matrix. Record the
     tested revision and actual results.
+    User-validated matrix completed at `34c38baf` using the same
+    production source and dependency pins as `7494b2d5`.
+    KCS: passed at `34c38baf`. Cross-build: 21 of 21 at `7494b2d5`.
+    Native: 86 of 86 at `142a7586`. Wine: passed, confirmed by the
+    user after `52a29d43`. Native and Wine JavaScript: 5 of 5 each
+    at `34c38baf`. Distribution: 21 of 21 ZIP archives at `34c38baf`,
+    all version 0.1.0. Subsequent changes after the cross-build affect
+    only test fixtures, test recipes and documentation.
