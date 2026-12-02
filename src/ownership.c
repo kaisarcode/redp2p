@@ -161,7 +161,10 @@ int redp2p_owners_commit(redp2p_owners *o, const char *uid, uint64_t now) {
     if (!c || c->phase == REDP2P_CONTRACT_REVOKING)
         return KC_REDP2P_EAUTH;
     int rc = redp2p_store_owner_commit(o->trust, uid, now);
-    if (!rc) rc = redp2p_store_get(o->trust, REDP2P_STORE_INDEX, uid, c);
+    redp2p_contract committed;
+    if (!rc) rc = redp2p_store_get(o->trust, REDP2P_STORE_INDEX, uid,
+        &committed);
+    if (!rc) *c = committed;
     return rc;
 }
 
