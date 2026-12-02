@@ -134,6 +134,12 @@ void redp2p_owner_unlock(void *owner);
 int redp2p_local_secure(const char *directory);
 
 /**
+ * Delete an exact private child directory tree under external ownership.
+ * @return Public status.
+ */
+int redp2p_local_purge(const char *directory, const char *name);
+
+/**
  * Verify an existing private directory without changing permissions.
  * @return Public status.
  */

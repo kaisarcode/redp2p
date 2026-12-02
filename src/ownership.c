@@ -1071,3 +1071,141 @@ int redp2p_owners_snapshot(redp2p_owners *owners,
     }
     return KC_REDP2P_OK;
 }
+
+#ifdef _WIN32
+/**
+ * Remove a bounded private directory tree without traversing reparse points.
+ * @return Public status.
+ */
+static int purge_tree(const char *path, unsigned depth, size_t *budget) {
+    if (depth > 8 || !*budget) return KC_REDP2P_EFULL;
+    --*budget;
+    int rc = windows_directory(path, 0);
+    if (rc) return rc;
+    char pattern[4096];
+    int n = snprintf(pattern, sizeof(pattern), "%s\\*", path);
+    if (n <= 0 || (size_t)n >= sizeof(pattern)) return KC_REDP2P_ESTORE;
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE &&
+        GetLastError() != ERROR_FILE_NOT_FOUND) return KC_REDP2P_ESTORE;
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(entry.cFileName, ".") ||
+                !strcmp(entry.cFileName, "..")) continue;
+            if (!*budget || (entry.dwFileAttributes &
+                FILE_ATTRIBUTE_REPARSE_POINT)) {
+                rc = KC_REDP2P_ESTORE;
+                break;
+            }
+            char child[4096];
+            n = snprintf(child, sizeof(child), "%s\\%s", path,
+                entry.cFileName);
+            if (n <= 0 || (size_t)n >= sizeof(child)) {
+                rc = KC_REDP2P_ESTORE;
+                break;
+            }
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                rc = purge_tree(child, depth + 1, budget);
+            } else {
+                --*budget;
+                HANDLE file = CreateFileA(child, READ_CONTROL |
+                    FILE_READ_ATTRIBUTES, FILE_SHARE_READ |
+                    FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                BY_HANDLE_FILE_INFORMATION info;
+                int safe = file != INVALID_HANDLE_VALUE &&
+                    GetFileInformationByHandle(file, &info) &&
+                    !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+                        FILE_ATTRIBUTE_REPARSE_POINT)) &&
+                    info.nNumberOfLinks == 1 && windows_private(file, 0);
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+                if (!safe || !DeleteFileA(child)) rc = KC_REDP2P_ESTORE;
+            }
+        } while (!rc && FindNextFileA(search, &entry));
+        if (!rc && GetLastError() != ERROR_NO_MORE_FILES)
+            rc = KC_REDP2P_ESTORE;
+        FindClose(search);
+    }
+    if (!rc && !RemoveDirectoryA(path)) rc = KC_REDP2P_ESTORE;
+    return rc;
+}
+#else
+/**
+ * Remove a bounded private tree relative to a verified parent descriptor.
+ * @return Public status.
+ */
+static int purge_tree(int parent, const char *name, unsigned depth,
+    size_t *budget) {
+    if (depth > 8 || !*budget) return KC_REDP2P_EFULL;
+    --*budget;
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY |
+        O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ?
+        KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+    struct stat root;
+    if (fstat(fd, &root) || root.st_uid != geteuid() ||
+        (root.st_mode & 077)) {
+        close(fd);
+        return KC_REDP2P_ESTORE;
+    }
+    DIR *scan = fdopendir(fd);
+    if (!scan) {
+        close(fd);
+        return KC_REDP2P_ESTORE;
+    }
+    int rc = KC_REDP2P_OK;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(scan);
+        if (!entry) {
+            if (errno) rc = KC_REDP2P_ESTORE;
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") ||
+            !strcmp(entry->d_name, "..")) continue;
+        struct stat st;
+        if (!*budget || fstatat(fd, entry->d_name, &st,
+            AT_SYMLINK_NOFOLLOW) || st.st_uid != geteuid() ||
+            (st.st_mode & 077) || st.st_dev != root.st_dev) {
+            rc = KC_REDP2P_ESTORE;
+            break;
+        }
+        if (S_ISDIR(st.st_mode))
+            rc = purge_tree(fd, entry->d_name, depth + 1, budget);
+        else if (S_ISREG(st.st_mode) && st.st_nlink == 1) {
+            --*budget;
+            if (unlinkat(fd, entry->d_name, 0)) rc = KC_REDP2P_ESTORE;
+        } else rc = KC_REDP2P_ESTORE;
+        if (rc) break;
+    }
+    if (!rc && fsync(fd)) rc = KC_REDP2P_ESTORE;
+    if (closedir(scan) && !rc) rc = KC_REDP2P_ESTORE;
+    if (!rc && (unlinkat(parent, name, AT_REMOVEDIR) || fsync(parent)))
+        rc = KC_REDP2P_ESTORE;
+    return rc;
+}
+#endif
+
+/**
+ * Delete only the selected child of a private parent under its stable gate.
+ * @return Public status; absent children are successful.
+ */
+int redp2p_local_purge(const char *directory, const char *name) {
+    if (!directory || !name || !*name || !strcmp(name, ".") ||
+        !strcmp(name, "..") || strchr(name, '/') || strchr(name, '\\') ||
+        strchr(name, ':')) return KC_REDP2P_EINVAL;
+    owner_lock parent = {0};
+    int rc = local_directory(directory, &parent);
+    if (rc) return rc;
+    size_t budget = REDP2P_STORE_KEYS * 8u + 1024u;
+#ifdef _WIN32
+    char path[4096];
+    rc = vip_path(&parent, name, path);
+    if (!rc) rc = purge_tree(path, 0, &budget);
+#else
+    rc = purge_tree(parent.directory, name, 0, &budget);
+#endif
+    local_directory_close(&parent);
+    return rc == KC_REDP2P_NOT_FOUND ? KC_REDP2P_OK : rc;
+}
