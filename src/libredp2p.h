@@ -511,6 +511,13 @@ KC_REDP2P_API int kc_redp2p_publisher_list(
     kc_redp2p_contract_entry_t **out_entries, size_t *out_count);
 
 /**
+ * Close the local publisher of an address without revoking its contracts.
+ * An offline known address succeeds; an unknown address is NOT_FOUND.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_publisher_close_local(const char *address);
+
+/**
  * Delete one local publisher and retire its dependent live resources.
  * @return Public status.
  */
@@ -522,6 +529,13 @@ KC_REDP2P_API int kc_redp2p_publisher_delete(const char *address);
  */
 KC_REDP2P_API int kc_redp2p_consumer_list(
     kc_redp2p_contract_entry_t **out_entries, size_t *out_count);
+
+/**
+ * Close all local consumers of an address without revoking peer trust.
+ * An offline known address succeeds; an unknown address is NOT_FOUND.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_consumer_close_local(const char *address);
 
 /**
  * Delete one local consumer relationship and retire its live channels.

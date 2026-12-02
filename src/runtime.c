@@ -1076,8 +1076,7 @@ static int management_stop(runtime *r) {
     if (!rc) return 0;
     lock(r);
     r->stop = 1;
-    if (!r->failure) r->failure = rc == KC_REDP2P_NOT_FOUND ?
-        KC_REDP2P_ECLOSED : rc;
+    if (!r->failure && rc != KC_REDP2P_NOT_FOUND) r->failure = rc;
     unlock(r);
     return 1;
 }

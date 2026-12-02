@@ -30,6 +30,7 @@ typedef struct {
     char gate[80];
     char live[80];
     char request[80];
+    char close_request[80];
     void *holder;
 } redp2p_role_guard;
 

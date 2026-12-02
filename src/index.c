@@ -1832,14 +1832,19 @@ static int stun_open(kc_redp2p_index_t *idx,
 }
 
 /**
- * Stop both listeners before freeing any callback or registry state.
+ * Stop both listeners and release runtime state, retaining the handle.
  * @return void.
  */
-static void destroy(kc_redp2p_index_t *idx) {
+static void release_index(kc_redp2p_index_t *idx) {
+    lock(idx);
     atomic_store(&idx->ready, 0);
+    unlock(idx);
     kc_netl_close(idx->udp);
+    idx->udp = NULL;
     kc_stun_server_close(idx->stun);
+    idx->stun = NULL;
     redp2p_listener_close(idx->listener);
+    idx->listener = NULL;
     while (idx->grants) {
         if (!remove_grant(idx, &idx->grants)) {
             grant *g = idx->grants;
@@ -1852,13 +1857,28 @@ static void destroy(kc_redp2p_index_t *idx) {
         }
     }
     for (size_t i = 0; i < 64; ++i) evict(idx, &idx->cache[i]);
-    for (size_t i = 0; i < 256; ++i) kc_pow_free(idx->challenges[i].entity.bytes);
+    for (size_t i = 0; i < 256; ++i) {
+        kc_pow_free(idx->challenges[i].entity.bytes);
+        idx->challenges[i].entity.bytes = NULL;
+    }
     redp2p_owners_close(idx->owners);
+    idx->owners = NULL;
     kc_pact_close(idx->trust);
-    redp2p_instance_close(&idx->instance);
+    idx->trust = NULL;
     erase(idx->password, sizeof(idx->password));
     if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(*idx->vips));
     free(idx->vips);
+    idx->vips = NULL;
+    idx->vip_count = 0;
+    redp2p_instance_close(&idx->instance);
+}
+
+/**
+ * Release the caller-owned index handle after its owner stops.
+ * @return void.
+ */
+static void destroy(kc_redp2p_index_t *idx) {
+    release_index(idx);
 #ifdef _WIN32
     DeleteCriticalSection(&idx->mutex);
 #else
@@ -1919,8 +1939,17 @@ static WORKER_RESULT maintain(void *context) {
     kc_redp2p_index_t *idx = context;
     while (!atomic_load(&idx->stopping)) {
         lock(idx);
-        prune(idx, now_ms());
-        if (atomic_load(&idx->ready) && !atomic_load(&idx->failed)) {
+        if (atomic_load(&idx->ready)) {
+            int status = redp2p_instance_stop_requested(&idx->instance);
+            if (status) {
+                atomic_store(&idx->stopping, 1);
+                if (status != KC_REDP2P_NOT_FOUND)
+                    atomic_store(&idx->error_status, status);
+            }
+        }
+        if (!atomic_load(&idx->stopping)) prune(idx, now_ms());
+        if (atomic_load(&idx->ready) && !atomic_load(&idx->failed) &&
+            !atomic_load(&idx->stopping)) {
             int rc = redp2p_instance_service(&idx->instance, idx->owners,
                 owner_live, delete_identity, idx);
             if (rc) atomic_store(&idx->error_status, rc);
@@ -1936,6 +1965,7 @@ static WORKER_RESULT maintain(void *context) {
         nanosleep(&pause, NULL);
 #endif
     }
+    release_index(idx);
     if (idx->self_close) destroy(idx);
     return 0;
 }
@@ -2056,7 +2086,10 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     }
     if (rc) destroy(idx);
     else {
+        lock(idx);
         atomic_store(&idx->ready, 1);
+        redp2p_instance_started(&idx->instance);
+        unlock(idx);
         *out = idx;
     }
     return rc;
@@ -2068,6 +2101,8 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
  */
 int kc_redp2p_index_port(kc_redp2p_index_t *idx, uint16_t *port) {
     if (!idx || !port) return KC_REDP2P_EINVAL;
+    if (!atomic_load(&idx->ready) || atomic_load(&idx->stopping) ||
+        atomic_load(&idx->failed)) return KC_REDP2P_ECLOSED;
     *port = idx->port;
     return KC_REDP2P_OK;
 }
@@ -2084,6 +2119,11 @@ int kc_redp2p_index_list(kc_redp2p_index_t *idx, kc_redp2p_index_entry_t **out,
     if (atomic_load(&idx->failed) || atomic_load(&idx->stopping))
         return KC_REDP2P_ECLOSED;
     lock(idx);
+    if (!atomic_load(&idx->ready) || atomic_load(&idx->stopping) ||
+        atomic_load(&idx->failed)) {
+        unlock(idx);
+        return KC_REDP2P_ECLOSED;
+    }
     uint64_t now = now_ms();
     prune(idx, now);
     size_t n = 0;

@@ -764,23 +764,36 @@ static void guard_names(redp2p_role_guard *guard, int role) {
     snprintf(guard->request, sizeof(guard->request),
         ".role-%d-%016llx%016llx-delete", role, (unsigned long long)a,
         (unsigned long long)b);
+    snprintf(guard->close_request, sizeof(guard->close_request),
+        ".role-%d-%016llx%016llx-close", role, (unsigned long long)a,
+        (unsigned long long)b);
 }
 
 /**
- * Read a durable exact-address revocation request.
- * @return Public status; NOT_FOUND when this address is being deleted.
+ * Read an exact-address local lifecycle request.
+ * @return Public status; NOT_FOUND when a request is present.
  */
-int redp2p_role_guard_status(const redp2p_role_guard *guard) {
-    if (!guard || !guard->directory || !guard->request[0])
-        return KC_REDP2P_OK;
+static int role_request_status(const redp2p_role_guard *guard,
+    const char *name) {
     char address[KC_REDP2P_ADDRESS_MAX + 2];
     size_t size = 0;
-    int rc = redp2p_local_read(guard->directory, guard->request, address,
+    int rc = redp2p_local_read(guard->directory, name, address,
         sizeof(address), &size);
     if (rc || !size) return rc;
     return size == strlen(guard->address) &&
         !memcmp(address, guard->address, size) ?
         KC_REDP2P_NOT_FOUND : KC_REDP2P_ESTORE;
+}
+
+/**
+ * Read the exact local shutdown or revocation request.
+ * @return Public status; NOT_FOUND when this runtime must stop.
+ */
+int redp2p_role_guard_status(const redp2p_role_guard *guard) {
+    if (!guard || !guard->directory || !guard->request[0])
+        return KC_REDP2P_OK;
+    int rc = role_request_status(guard, guard->request);
+    return rc ? rc : role_request_status(guard, guard->close_request);
 }
 
 /**
@@ -796,7 +809,16 @@ int redp2p_role_guard_open(redp2p_role_guard *guard,
     guard_names(guard, role);
     void *gate = NULL;
     rc = redp2p_local_lock(directory, guard->gate, 0, &gate);
-    if (!rc) rc = redp2p_role_guard_status(guard);
+    if (!rc) rc = role_request_status(guard, guard->request);
+    if (!rc) {
+        int status = role_request_status(guard, guard->close_request);
+        if (status == KC_REDP2P_NOT_FOUND) {
+            void *idle = NULL;
+            rc = wait_lock(directory, guard->live, 0, &idle);
+            if (!rc) rc = redp2p_local_remove(directory, guard->close_request);
+            redp2p_owner_unlock(idle);
+        } else rc = status;
+    }
     if (!rc) rc = redp2p_local_lock(directory, guard->live, 1,
         &guard->holder);
     redp2p_owner_unlock(gate);
@@ -984,11 +1006,11 @@ static int role_delete(int role, const char *input) {
     if (!rc) {
         rc = address_exists(trust, role, guard.address);
         if (rc == KC_REDP2P_NOT_FOUND &&
-            redp2p_role_guard_status(&guard) == KC_REDP2P_NOT_FOUND)
+            role_request_status(&guard, guard.request) == KC_REDP2P_NOT_FOUND)
             redp2p_local_remove(directory, guard.request);
     }
     if (!rc) {
-        int status = redp2p_role_guard_status(&guard);
+        int status = role_request_status(&guard, guard.request);
         if (status != KC_REDP2P_OK && status != KC_REDP2P_NOT_FOUND)
             rc = status;
     }
@@ -1001,12 +1023,74 @@ static int role_delete(int role, const char *input) {
     if (!rc) rc = wait_lock(directory, guard.live, 0, &exclusive);
     if (!rc && !mutation) rc = role_mutation_lock(directory, role, &mutation);
     if (!rc) rc = revoke_address(trust, role, guard.address);
+    if (!rc) rc = redp2p_local_remove(directory, guard.close_request);
     if (!rc) rc = redp2p_local_remove(directory, guard.request);
     redp2p_owner_unlock(exclusive);
     redp2p_owner_unlock(gate);
     redp2p_owner_unlock(mutation);
     kc_pact_close(trust);
     return rc;
+}
+
+/**
+ * Close all matching local runtimes without mutating persistent trust.
+ * @return Public status.
+ */
+static int role_close(int role, const char *input) {
+    char directory[REDP2P_LOCAL_PATH];
+    redp2p_role_guard guard = {0};
+    int rc = parse_address(input, guard.address);
+    if (rc) return rc;
+    kc_pact_t *trust = NULL;
+    rc = open_role(role, directory, &trust);
+    if (rc) return rc;
+    guard.directory = directory;
+    guard_names(&guard, role);
+    void *mutation = NULL, *gate = NULL, *idle = NULL;
+    if (role == REDP2P_STORE_PUBLISHER)
+        rc = role_mutation_lock(directory, role, &mutation);
+    if (!rc) rc = wait_lock(directory, guard.gate, 0, &gate);
+    if (!rc) {
+        int status = role_request_status(&guard, guard.request);
+        rc = status == KC_REDP2P_NOT_FOUND ? KC_REDP2P_EBUSY : status;
+    }
+    if (!rc) {
+        rc = redp2p_local_lock(directory, guard.live, 0, &idle);
+        if (rc == KC_REDP2P_EBUSY) {
+            rc = redp2p_local_write(directory, guard.close_request,
+                guard.address, strlen(guard.address));
+            if (!rc) rc = wait_lock(directory, guard.live, 0, &idle);
+        } else if (!rc) {
+            if (!mutation)
+                rc = role_mutation_lock(directory, role, &mutation);
+            if (!rc) rc = address_exists(trust, role, guard.address);
+        }
+    }
+    if (!rc || rc == KC_REDP2P_NOT_FOUND) {
+        int status = redp2p_local_remove(directory, guard.close_request);
+        if (status) rc = status;
+    }
+    redp2p_owner_unlock(idle);
+    redp2p_owner_unlock(gate);
+    redp2p_owner_unlock(mutation);
+    kc_pact_close(trust);
+    return rc;
+}
+
+/**
+ * Stop the selected local publisher, retaining its persistent contracts.
+ * @return Public status.
+ */
+int kc_redp2p_publisher_close_local(const char *address) {
+    return role_close(REDP2P_STORE_PUBLISHER, address);
+}
+
+/**
+ * Stop all local consumers of the selected address, retaining peer trust.
+ * @return Public status.
+ */
+int kc_redp2p_consumer_close_local(const char *address) {
+    return role_close(REDP2P_STORE_CONSUMER, address);
 }
 
 /**
