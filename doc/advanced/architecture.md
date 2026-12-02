@@ -3,7 +3,8 @@
 REDP2P is a native C library with a thin CLI. The public library owns
 registration, discovery, direct channel establishment, authentication,
 transport framing and resource lifetime. The CLI translates role and
-endpoint arguments into library options.
+endpoint arguments into library options and detaches successful CLI
+owners after readiness. Local management delegates directly to C.
 
 ## Roles and paths
 
@@ -21,7 +22,8 @@ Local service            Local client
 Publisher bridge         Consumer bridge
 ```
 
-The index manages a bounded in-memory registry, admission, authenticated
+Each index owns a persistent registry of publisher identities and VIP
+reservations, with bounded in-memory grants, admission, authenticated
 control and scoped rendezvous mailboxes. Its private UDP STUN responder
 records verified mappings for activation. Application bytes do not pass
 through it.
@@ -33,14 +35,15 @@ connections or UDP source endpoints.
 
 ## Establish a channel
 
-1. The publisher reserves an identifier through verified HTTPS and
-    enrolls its index control relationship.
+1. The publisher obtains an assigned ordinary ID or enrolls a reserved
+    VIP, or authenticates a saved ownership contract through HTTPS.
 2. It obtains temporary private STUN credentials, proves its UDP
     mapping from its actual bound socket and activates the publication.
 3. A consumer discovers the active publication, reserves a scoped
     rendezvous and obtains its own authenticated mapping.
-4. Both peers exchange candidate snapshots and establish a fresh
-    cryptographic relationship through the index's scoped mailboxes.
+4. Both peers exchange candidate snapshots. They enroll on first use
+    or authenticate retained peer trust against a fresh channel context
+    through the index's scoped mailboxes.
 5. Authenticated challenges verify a direct UDP path. The consumer
     retires its rendezvous grant; the peer relationship remains.
 6. Application data travels in authenticated protected records. TCP
@@ -48,6 +51,23 @@ connections or UDP source endpoints.
 
 The publisher keeps its index grant for new consumers. Each channel
 has independent lifetime and protection state.
+
+## Local state and management
+
+The canonical numeric listening endpoint selects an independent index
+store, regardless of its advertised HTTPS authority. Publisher and
+consumer stores contain typed Pact metadata scoped by canonical address
+and relationship UID. Prepared, ready and revoking phases distinguish
+recoverable enrollment, usable trust and committed deletion.
+
+A stable endpoint gate outside each index store coordinates startup
+and administration. The live owner answers private local requests
+under its registry lock. Offline administration opens the same store
+under exclusive ownership. Runtime generations distinguish current
+owners from stale registrations. Role address gates and live locks
+coordinate shutdown before revocation. Local administration has no
+HTTP route. Durable trust remains separate from transient grants,
+rendezvous and record sequence windows.
 
 ## Composition
 

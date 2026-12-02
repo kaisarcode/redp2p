@@ -147,11 +147,15 @@ endpoint strings. Index identity listings return `{id, online, vip}`
 objects. Handle `index.list()` remains an active-publication listing.
 
 ```js
+const address = "a1b2c3d4@index.example.com";
+const endpoint = "0.0.0.0:9876";
 await redp2p.publisher.close(address);
 await redp2p.consumer.close(address);
 await redp2p.index.close(endpoint);
 ```
 
+Substitute the actual address and endpoint for the examples above.
+Run each operation on the host owning the corresponding role.
 These operations stop local runtimes, retaining trust. Replace
 `close` with `delete` to revoke the corresponding local contract
 or complete index store. `redp2p.index.delete(endpoint, id)` revokes

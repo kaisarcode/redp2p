@@ -55,8 +55,9 @@ issued through sealed grant-bound HashWX challenge and authorize handlers.
 The sealed authorization reply includes the advertised host and port. Closing the index joins both transport workers before freeing
 responder and registry state.
 
-1. Register with zero candidates or request rendezvous. Reserve bounded
-    inactive state and complete Pact enrollment through protected HTTPS.
+1. Register with zero candidates, resume retained publisher ownership
+    or request rendezvous. Reserve bounded inactive state and complete
+    Pact authentication through protected HTTPS.
     Reserved IDs count against seats; inactive connections count against
     pending limits. Neither is discoverable or pollable.
 2. Send sealed stun_challenge for issuance or renewal. Bind the opaque
@@ -179,7 +180,8 @@ revocation at the index; no response may be newly queued for a revoked
 credential. Datagrams already handed to the network cannot be recalled.
 Failed local cleanup remains retryable. No automatic recovery extends
 an expired reservation; a replacement uses fresh grant and connection ID
-as applicable.
+as applicable. Durable publisher ownership and confirmed peer trust
+remain separate from those transient grants.
 
 The envelope codec and HTTP route tables include operations 10-12 and
 reject unsealed requests for them. The index activation gate validates

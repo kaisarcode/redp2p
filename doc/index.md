@@ -65,9 +65,10 @@ data. The published service remains responsible for consumer admission.
 ```sh
 redp2p idx --list
 redp2p idx 0.0.0.0:9876 --list
-redp2p idx 0.0.0.0:9876 --close
 ```
 
+After verifying the deployment, stop it with
+`redp2p idx 0.0.0.0:9876 --close`.
 Restart the same listening endpoint to restore its retained ownership
 and VIP definitions. Each endpoint has independent state. Use
 `--delete` to remove the complete instance, or supply a publisher ID

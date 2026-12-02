@@ -77,7 +77,7 @@ before verification or decryption.
 | punch_req | Publication ID and new connection ID; admits one bounded pending slot. |
 | punch_poll | Sealed control frame; returns only pending work owned by that publisher. |
 | signaling | Connection ID and enrollment or candidate record; one-use exchange scoped to that connection. |
-| deregister | Sealed control frame; removes the publication and all associated state. |
+| deregister | Sealed control frame; retires the active grant and dependent transient state, retaining durable publisher ownership. |
 | stun_challenge | Sealed control frame; returns a grant-bound HashWX challenge. |
 | stun_authorize | Sealed control frame; consumes proof and issues or renews STUN credentials. |
 | activate | Sealed control frame; verifies mapping evidence and activates the grant with validated candidates. |
@@ -113,13 +113,23 @@ fields are defined in the corresponding sections of this document.
 | Operation | Request fields | Reply |
 | --- | --- | --- |
 | challenge | 1 operation ID, 2 registration intent | One opaque challenge entity. |
-| register | 1 intent, 2 password, 3 challenge entity, 4 proof | Remote Pact UID and one-use invitation. |
+| register | 1 intent, 2 password, 3 challenge entity, 4 proof | 1 remote Pact UID, 2 one-use invitation, 3 canonical assigned or reserved ID. |
 | register confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
+| register resume challenge | 9 inactive intent, 10 sender UID, 11 recipient UID | 1 fresh 32-byte session challenge. |
+| register resume proof | Same fields, plus 12 sealed session-bound intent | 1 sealed session-bound acknowledgment containing ASCII resume. |
 | punch_req | 1 publication ID, 2 connection ID | Remote Pact UID and one-use invitation. |
 | punch_req confirmation | 5 remote UID, 6 local UID, 7 confirmation, 8 bind proof | Status only. |
 | lookup | 1 publication ID | One live registration intent. |
 | list | none | Length-prefixed live publication IDs. |
 | control (heartbeat, punch_poll, signaling, deregister) | 1 sender UID, 2 recipient UID, 3 connection ID, 4 sealed control record | One sealed control record. |
+
+Initial ordinary registration uses a six-octet intent with zero ID
+length and zero candidates. The index assigns an unbiased lowercase
+Base36 ID of length eight. An explicit new ID must be an available
+reserved VIP. Confirmation persists ownership separately from the
+grant. Resume checks the saved UID pair and exact inactive intent;
+it does not create a replacement identity. The resume proof uses
+register correlation 5 after the challenge at correlation 4.
 
 The bind proof is an authenticated control record with field id `8`, payload
 `bind`, request sequence and operation context. It is consumed before a grant
@@ -153,7 +163,7 @@ The canonical plaintext consists of these consecutive fields:
 
 | Field | Size |
 | --- | --- |
-| ASCII domain REDP2P-CTRL-v1 | 14 octets |
+| ASCII domain REDP2P-CTRL-v1 or REDP2P-CTRL-v2 | 14 octets |
 | Operation | 1 octet |
 | Direction (1 request, 2 response) | 1 octet |
 | Wire status (0 request) | 1 octet |
@@ -162,13 +172,15 @@ The canonical plaintext consists of these consecutive fields:
 | Recipient UID | 36 octets |
 | Publication length and ID | 1 octet length, then ID |
 | Connection length and ID | 1 octet length, then ID |
+| Resume session | 32 octets, present only in v2 records. |
 | Control sequence | 8 octets, big-endian, nonzero |
 | Nonce | 8 octets, big-endian |
 | Payload length | 4 octets, big-endian |
 | Payload | Declared length |
 
-The receiver validates the complete opaque Pact entity and exact
-plaintext context. Responses reverse the UIDs and bind the original
+Newly enrolled grants use v1; resumed grants use v2 with the fresh
+session bytes after the connection ID. The receiver validates the
+complete opaque Pact entity and exact plaintext context. Responses reverse the UIDs and bind the original
 sequence and nonce. The index scopes replay state to the grant and
 requires a fresh sequence for new operations. Exact retries are
 correlated with cached requests and sealed responses. The cache has
@@ -225,7 +237,9 @@ snapshots must agree with the activated reflexive endpoint and role.
 
 ## Registration intent encoding
 
-A publisher proposes its routing information as an exact binary message.
+A registration snapshot describes routing information as an exact
+binary message. The inactive intent codec also accepts the six-octet
+empty-ID form for ordinary registration.
 The six initial octets contain version (1), mode (TCP 1 or UDP 2), UDP port
 (two octets, big-endian), ID length and candidate count. The ID consists of
 1 to 63 ASCII letters or digits. Publication IDs use canonical lowercase
@@ -291,8 +305,9 @@ The private enrollment exchange is described below.
 ## Peer enrollment exchange
 
 After both candidate snapshots are consumed, the owner initializes one
-enrollment per authorized pending connection. The publisher invites and
-the consumer joins. The signaling header contains the type byte, one
+enrollment per authorized pending connection. The publisher sends a
+fresh challenge; the consumer requests first enrollment or proves
+its saved relationship. The signaling header contains the type byte, one
 publication-length byte, the publication identifier, and the exact 32
 lowercase hexadecimal connection bytes.
 
@@ -300,12 +315,18 @@ lowercase hexadecimal connection bytes.
 - Type 3: inviter UID (36 bytes), two-byte big-endian confirmation length,
     opaque confirmation, and Pact-sealed confirmation proof.
 - Type 4: Pact-sealed acknowledgment proof.
+- Type 5: fresh 16-byte publisher challenge.
+- Type 6: first-use request containing one zero octet.
+- Type 7: sender UID (36 bytes), recipient UID (36 bytes), sealed resume proof.
 
-The sealed proof contains the ASCII domain REDP2P-ENROLL-v1, the same
-canonical signaling header, sender UID and recipient UID. The publisher
+The sealed proof contains the ASCII domain REDP2P-ENROLL-v2, the same
+canonical signaling header, 16-byte challenge context, sender UID
+and recipient UID. The publisher
 confirms against the remote UID it owns, validates the confirmation proof,
 then seals the acknowledgment for that remote UID. The consumer verifies
-the acknowledgment before reporting readiness. Exact framing, kind and
+the acknowledgment before reporting readiness. Resume authenticates
+an exact retained relationship and returns the same type 4 acknowledgment.
+Invalid retained trust fails rather than initiating replacement enrollment. Exact framing, kind and
 context are checked before processing opaque Pact values. The index remains
 the trusted signaling intermediary. No private Pact encoding is inspected.
 
@@ -314,9 +335,10 @@ caps it at 30 seconds from opening and never extends it. Check before
 and after mailbox operations, including before processing received data.
 Mailbox pressure retains the original outgoing record. Transport errors,
 malformed or unauthenticated records and expiry terminate the attempt,
-wipe buffered messages and revoke the owned peer credential. Closing
-revokes established or pending credentials; failed revocation retains
-ownership for retry. The owner separately retires the index relationship.
+wipe buffered messages and revoke abandoned unconfirmed credentials.
+Confirmed or uncertain confirmed trust is retained across channel
+close. The owner separately retires the transient rendezvous grant.
+Local role deletion revokes saved peer trust.
 Credential readiness precedes authenticated direct path verification.
 The [connectivity guide](connectivity.md) describes those checks.
 
@@ -326,8 +348,8 @@ The private record codec uses a distinct clear dispatch header: bytes
 0x81, 0x52, version 1, and the 32-byte connection identifier. The header
 only locates an already enrolled peer and never authorizes a route.
 
-The Pact-sealed plaintext contains the ASCII domain REDP2P-RECORD-v1,
-the complete dispatch header, sender role (publisher 1 or consumer 2),
+The Pact-sealed plaintext contains the ASCII domain REDP2P-RECORD-v2,
+the complete dispatch header, 16-byte fresh peer context, sender role (publisher 1 or consumer 2),
 one publication-length byte and publication identifier, sender and
 recipient UIDs (36 bytes each), one record type byte, eight-byte
 big-endian sequence, four-byte big-endian payload length, and the payload.
@@ -349,10 +371,15 @@ transport segments must be sealed as new records.
 
 The ready peer retains a borrowed trust context independently of its
 index grant; the owner can retire the index rendezvous while retaining
-the peer credential. Closing the enrollment revokes that credential.
+the peer credential. Closing a channel releases its transient context
+and retains confirmed durable trust.
 The record codec does not itself authenticate the source address, generate
 path challenge tokens, or authorize application traffic. The runtime must
 apply those checks before delivering any payload or transport control.
+
+Local management is not part of this wire protocol. Private local
+coordination files and locks implement list, close and delete; no
+remote administrative operation is added to the route table.
 
 The public C API and the runtime own message and channel semantics.
 For operational and security details see [connectivity](connectivity.md),

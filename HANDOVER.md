@@ -144,8 +144,8 @@ address and provides index, publisher and consumer local management.
 Native process tests exercise detached endpoint traffic and both
 ordinary and reserved publication reuse. The JS fixture host dispatches
 local operations directly through C. Local KCS, cross-build, native,
-Wine and JavaScript validation remain pending. The next increment
-reconciles reader documentation with the implemented interfaces.
+Wine and JavaScript validation remain pending. Reader documentation is reconciled with the implemented interfaces.
+The next increment is the full validation matrix.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
@@ -191,3 +191,13 @@ No REDP2P release metadata or tags have changed.
 git pull --ff-only origin slave
 kcs . && make all && make test && make test wine && make test js && make test wine js && make dist all
 ```
+
+Reader-facing documentation now covers assigned IDs, retained address
+reuse, per-endpoint stores, detached startup, local close and deletion,
+C ownership, JavaScript host operations, authenticated resume and the
+v2 peer record format. Examples were checked against current source
+and the existing artifact integration cases; no new artifact execution
+was performed during this documentation-only increment. The user
+requested continuation after the remaining Wine ACL fixture fix.
+The final full build, native, Wine, JavaScript and distribution matrix
+remains the next checkpoint.

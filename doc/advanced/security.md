@@ -10,6 +10,7 @@ Verified HTTPS protects signaling between the client and its TLS
 termination point. With external termination, the proxy and its
 backend hop are part of the trusted deployment. The index coordinates
 the initial peer enrollment and must be trusted for that exchange.
+Later channels authenticate retained trust against a fresh challenge.
 
 Pact authenticates the resulting scoped cryptographic relationship.
 It does not independently establish the remote application's real-world
@@ -43,7 +44,10 @@ control frames are Pact-sealed and scoped to the confirmed relationship.
 The index checks the global password or the named VIP credential,
 reserved seats, total capacity and proof policy before allocating a
 publication. An existing ID cannot be replaced by another owner.
-Inactive reservations count against capacity until removed.
+Ordinary IDs are assigned from eight lowercase Base36 characters
+using operating-system entropy. Retained ownership is independent of
+active leases; VIP reservations survive revocation of their owner.
+Inactive grants count against active capacity until removed.
 
 Consumer slots are independent and subject to source, publisher and
 global limits. A consumer cannot read or replace another connection's
@@ -58,10 +62,13 @@ through Pact enrollment.
 
 ## Control authentication
 
-The index issues a one-use invitation over protected signaling.
+For initial enrollment, the index issues a one-use invitation over
+protected signaling.
 The peer joins and supplies a confirmation and sealed bind proof.
 Confirmation is bound to the expected UID; a mismatched confirmation
-does not consume another invitation.
+does not consume another invitation. Publisher resume proves the saved
+UID pair and exact intent against a fresh 32-byte challenge. Resumed
+control records bind that session context.
 
 Sealed requests and responses bind operation, direction, status,
 correlation, sender and recipient UIDs, publication, connection,
@@ -76,12 +83,17 @@ credential rotation, replay limits and authenticated path verification.
 
 ## Direct peer protection
 
-A fresh peer relationship belongs to each connection. Candidate
+Durable peer trust belongs to the canonical publication and peer UID.
+Each connection uses a fresh 16-byte publisher context and rendezvous
+ID, independent counters and replay state. Invalid retained trust fails
+authentication rather than silently falling back to first enrollment.
+Candidate
 advertisements and provisional observations do not authorize payload.
 A protected challenge response must match the live token and its
 numeric UDP source before the route is selected.
 
-Records bind the connection, publication, direction and both UIDs.
+Records bind the fresh context, connection, publication, direction
+and both UIDs.
 Each direction has its own sequence and a 64-record receive replay
 window. Duplicate or stale records and unauthorized sources are
 discarded. Sequence exhaustion does not wrap. TCP retransmissions use
@@ -92,15 +104,24 @@ than substituting predictable randomness.
 
 Invitations are bearer secrets without a built-in Pact expiry. REDP2P
 bounds them by its own deadlines and revokes abandoned relationships.
-Normal close, expiry, cancellation and index restart retire scoped
-grant state. Failed remote cleanup is bounded by expiry; local
-revocation can fail and is retried where supported.
+Normal close, expiry, cancellation and index restart retire transient
+grant state. Confirmed ownership and peer trust persist until explicit
+revocation or applicable identity expiry. Failed remote cleanup is
+bounded by lease expiry; full index deletion intent is recoverable.
+
+Local administration uses private account-owned directories, locks and
+records, not a remote endpoint. POSIX checks ownership and restrictive
+permissions; Windows checks account ACLs and uses protected creation
+security. An endpoint gate outside the index store prevents competing
+ownership during deletion. Local administration is available to
+processes authorized under the same account. Restrict native host
+exposure to trusted callers.
 
 The Pact store contains unencrypted keys. Protect process accounts,
 directory access, backups, swap and dumps. Revocation is local and
 does not guarantee physical erasure. See [deployment](../deployment.md)
 for store isolation and the
-[libpact contract](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.2.0/doc/integration.md)
+[libpact contract](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.4.0/doc/integration.md)
 for storage restrictions.
 
 ## Limits

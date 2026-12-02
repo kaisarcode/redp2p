@@ -13,6 +13,11 @@ borrowed: a publisher client remains valid until it is explicitly closed or
 its publisher closes it, and the final disconnect callback receives it while
 still valid.
 
+Address-qualified local close and deletion stop matching runtime
+resources but leave caller-owned handles allocated. The owner still
+calls handle close to release them. A synchronous management operation
+must not wait for its own callback to return.
+
 The application must serialize calls on one handle and synchronize `close`
 with those calls; the library does not make concurrent calls or a concurrent
 close safe. The library guarantees only that callbacks for one channel do not
@@ -26,8 +31,10 @@ callback observes freed state.
 These tables describe lifecycle phases, not public enum values.
 Index state separates confirmed Pact ownership, current STUN credential,
 fresh Binding evidence and activation. Pact confirmation grants control
-authority only. Reservations count against capacity until removal, including
-while inactive or suspended.
+authority only. Persistent identity capacity is separate from active grant capacity.
+VIP reservations retain their names indefinitely. Ordinary ownership
+expires under the inactivity policy (default 180 days), independently
+of the active lease.
 
 | Publication | Meaning and next states |
 | --- | --- |
@@ -37,8 +44,8 @@ while inactive or suspended.
 | ACTIVE | Activation accepted; lease and mapping current. May renew, suspend, recover or deregister. |
 | RENEWING | Heartbeat or STUN renewal in progress; discoverable only while activation remains valid. |
 | SUSPENDED | Grant and seat retained; no discovery, new rendezvous or polling. Restore valid mapping and activate before lease expiry, or recover. |
-| RECOVERING | Retry uncertain operations exactly; acquire a fresh grant only after the old ID is free. Moves through INACTIVE or FAILED on conflict. |
-| DEREGISTERING | Authenticated deletion even while inactive or suspended. Moves to CLOSED. |
+| RECOVERING | Retry uncertain operations exactly; authenticate retained ownership to acquire a fresh grant. Moves through INACTIVE or FAILED on conflict. |
+| DEREGISTERING | Authenticated grant retirement even while inactive or suspended; retained ownership survives. Moves to CLOSED. |
 | FAILED / CLOSED | Final notifications complete; an owned handle stays valid until close. |
 
 First activation starts the publication lease. Subsequent activation does
@@ -77,7 +84,7 @@ phase, even while suspended, including by the owner.
 | REQUESTING | Reserve consumer slot and confirm index Pact grant. Moves to MAPPING or FAILED. |
 | MAPPING | Obtain private STUN authorization, map actual UDP socket and activate. Moves to WAITING or FAILED. |
 | WAITING | Exchange candidate snapshots through scoped signaling. Moves to ENROLLING or FAILED. |
-| ENROLLING | Peer Pact invite/join/confirm. Moves to PROBING or FAILED. |
+| ENROLLING | First-use invite/join/confirm or authenticated peer resume. Moves to PROBING or FAILED. |
 | PROBING | Bounded authenticated candidate checks. Moves to ESTABLISHED or FAILED. |
 | ESTABLISHED | Verified route; retire consumer grant. Application admission precedes receive callbacks. |
 | WRITE_SHUT | Local write direction closed; queued output preserved, receive remains. TCP only. |
@@ -119,10 +126,10 @@ of UDP reachability.
     authorization on the bound socket. Discovery is gated by the index's
     credential and evidence lifetime. If both authorization responses are
     lost and the generation cannot be reconciled, retire the confirmed
-    grant and verify availability before enrolling again.
-- A lost lease response moves the publisher to RECOVERING. Re-registration uses
-    the same ID only when the index confirms it is free; a conflict fails the
-    publisher without taking over another owner.
+    grant and resume using the retained ownership contract.
+- A lost lease response moves the publisher to RECOVERING. Recovery
+    authenticates the saved index relationship with a fresh challenge.
+    Absent or revoked ownership fails rather than enrolling a replacement.
 - Pending requests have a 30-second TTL, are polled every 500 milliseconds and
     are returned four at a time. Enrollment and candidate probes are also
     bounded by `connect_timeout_ms`. Expired slots are pruned, connection IDs
@@ -130,13 +137,14 @@ of UDP reachability.
 - `close` cancels timers, pending calls and all clients. In-flight work
     observes `KC_REDP2P_ECANCELED`; the final disconnect is delivered before
     release. Callback-driven termination follows the same path.
-- A publisher restart never resumes an old credential. The index keeps
-    registration state in bounded memory, so an index restart invalidates
-    registrations; clients re-register explicitly and old control sequences
-    are rejected. No silent takeover or replay is allowed.
-- Expiry, deregistration and failure remove registrations, challenges, pending
-    slots, Pact records, streams, peers and timers. Allocation failure fails
-    closed without leaving partially installed state.
+- Publisher and index restarts preserve durable ownership. Resume
+    creates a fresh session-bound control context. Old grants, mappings,
+    mailboxes and control sequences cannot be reused.
+- Expiry, deregistration and failure retire transient registrations,
+    challenges, pending slots, streams and timers. Confirmed peer trust
+    survives normal channel close; abandoned enrollment is revoked.
+    Durable deletion and ordinary identity expiry revoke selected
+    contracts. Allocation failure fails closed.
 
 Authenticated control and grant confirmation retry the exact encoded
 request at most once after a network error or timeout. The index returns
@@ -146,6 +154,17 @@ automatically repeated: if its response is lost, no client grant is
 installed, and the unactivated reservation expires at the index. An
 operation may have committed even when both response attempts fail.
 Do not blindly retry a destructive operation with a new sequence.
+
+## Local shutdown and deletion
+
+CLI starts return after a bounded readiness handshake; detached owners
+stop when the public C runtime reports closure. Handle close and local
+address-qualified close retain persistent contracts. Local deletion
+stops matching runtimes before revoking durable relationships. Index
+identity deletion removes the active grant and ownership but preserves
+any reserved VIP. Full index deletion records intent in the private
+parent, stops the index, removes its instance store and reconciles an
+interrupted deletion before a new start. Unrelated stores remain intact.
 
 ## Reliable stream composition
 

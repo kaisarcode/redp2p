@@ -106,9 +106,15 @@
     traffic tests exercise detached starts, address reuse and management;
     JavaScript tests cover ordinary and VIP identities and lifecycle.
     KCS, cross-build and native/Wine/JavaScript execution remain pending.
-- [ ] Reconcile README, CLI, C API, JavaScript, examples, deployment,
+- [x] Reconcile README, CLI, C API, JavaScript, examples, deployment,
     architecture, protocol, lifecycle, security and troubleshooting with
     the implemented contract. Verify examples against real artifacts.
+    Public guides and advanced references now describe persistent
+    identities, detached CLI owners, local administration and fresh
+    authenticated resume. Examples were compared with public headers,
+    CLI dispatch, the JavaScript module and existing native artifact
+    tests (including the reported Wine CLI and lifecycle passes).
+    The current full artifact rerun remains the final matrix task.
 - [ ] Run KCS and the complete cross-build, native, Wine, JavaScript,
     Wine JavaScript and distribution validation matrix. Record the
     tested revision and actual results.
