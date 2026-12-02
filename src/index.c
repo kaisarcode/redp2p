@@ -423,7 +423,11 @@ static int mapping_matches(const grant *g, const redp2p_registration *r) {
         r->mode != g->registration.mode) return 0;
     for (size_t i = 0; i < r->count; ++i) {
         const redp2p_candidate *candidate = &r->candidates[i];
-        if (candidate->type != REDP2P_REFLEXIVE) continue;
+        if (candidate->type == REDP2P_HOST) {
+            if (!redp2p_candidate_local(candidate) ||
+                candidate->port != r->port) return 0;
+            continue;
+        }
         if (candidate->family != g->mapped.family ||
             candidate->port != g->mapped.port ||
             memcmp(candidate->address, g->mapped.address, 16)) return 0;

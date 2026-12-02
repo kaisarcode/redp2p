@@ -1168,6 +1168,10 @@ static int destination_case(void) {
         if (!redp2p_registration_encode(&r, wire, sizeof(wire), &size)) return 0;
     }
     r.candidates[0].address[0] = 10;
+    if (!redp2p_candidate_local(&r.candidates[0])) return 0;
+    r.candidates[0].address[0] = 8;
+    if (redp2p_candidate_local(&r.candidates[0])) return 0;
+    r.candidates[0].address[0] = 10;
     r.candidates[0].type = 3;
     if (!redp2p_registration_encode(&r, wire, sizeof(wire), &size)) return 0;
     r.candidates[0].type = REDP2P_REFLEXIVE;
@@ -3493,6 +3497,18 @@ static int consumer_rendezvous_case(void) {
             forged.candidates[i].port = forged.candidates[i].port == 65535 ?
                 65534 : forged.candidates[i].port + 1;
     }
+    redp2p_registration arbitrary = local_a;
+    if (arbitrary.count == REDP2P_CANDIDATES) {
+        for (size_t i = 0; i < arbitrary.count; ++i) {
+            if (arbitrary.candidates[i].type != REDP2P_HOST) continue;
+            arbitrary.candidates[i] = arbitrary.candidates[--arbitrary.count];
+            break;
+        }
+    }
+    redp2p_udp_endpoint third_party = {"198.51.100.99", local_a.port};
+    if (redp2p_candidate_add(&arbitrary, &third_party, REDP2P_HOST) ||
+        redp2p_candidates_consumer_post(&a, &arbitrary) != KC_REDP2P_EAUTH)
+        goto done;
     wrong.mode = KC_REDP2P_TCP;
     if (redp2p_candidates_consumer_post(&a, &wrong)
             != KC_REDP2P_EINVAL ||

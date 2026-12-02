@@ -260,6 +260,12 @@ static int collect(const redp2p_direct *direct,
     } else {
         (void)redp2p_candidate_add(&next, &local, REDP2P_HOST);
     }
+    size_t kept = 0;
+    for (size_t i = 0; i < next.count; ++i) {
+        if (redp2p_candidate_local(&next.candidates[i]))
+            next.candidates[kept++] = next.candidates[i];
+    }
+    next.count = kept;
     if (reflexive.count) {
         size_t i;
         const redp2p_candidate *r = &reflexive.candidates[0];

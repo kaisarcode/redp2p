@@ -90,6 +90,21 @@ int redp2p_candidate_valid(const redp2p_candidate *candidate) {
 }
 
 /**
+ * Classify local-network address ranges independently of candidate type.
+ * @return Nonzero for an eligible local address class.
+ */
+int redp2p_candidate_local(const redp2p_candidate *candidate) {
+    if (!redp2p_candidate_valid(candidate)) return 0;
+    const uint8_t *a = candidate->address;
+    if (candidate->family == 4)
+        return a[0] == 10 || (a[0] == 172 && (a[1] & 0xf0) == 16) ||
+            (a[0] == 192 && a[1] == 168) ||
+            (a[0] == 100 && (a[1] & 0xc0) == 64) ||
+            (a[0] == 169 && a[1] == 254);
+    return (a[0] & 0xfe) == 0xfc;
+}
+
+/**
  * Reject duplicate destinations irrespective of the claimed origin.
  * @return Nonzero if this endpoint is new and valid.
  */
