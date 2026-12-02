@@ -405,7 +405,7 @@ test-wine:
 		$(TEST_TLS_FLAGS) -o "$$fixture" \
 		src/redp2p.c src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
-	export WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all; \
+	export WINEPATH='$(WINE_BIN_PATH);$(WINE_GCC_LIB_PATH)' WINEDEBUG=-all EGL_LOG_LEVEL=fatal; \
 	REDP2P_TEST_CLI="$$(winepath -w "$(CURDIR)/$$fixture")"; \
 	test -n "$$REDP2P_TEST_CLI" || \
 		{ echo "Missing Wine CLI fixture path" >&2; exit 1; }; \
