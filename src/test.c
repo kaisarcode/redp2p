@@ -4588,6 +4588,85 @@ done:
 #endif
 
 /**
+ * Reopen one saved peer and reject old records and enrollment proofs.
+ * @return Nonzero on success.
+ */
+static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
+    redp2p_publication *pub, redp2p_rendezvous *pending,
+    const char *directory) {
+    const redp2p_index_target *target = pub->target;
+    kc_pact_t *consumer = c->trust;
+    char uid[KC_PACT_UID_SIZE + 1], local[KC_PACT_UID_SIZE + 1];
+    char previous[33];
+    uint8_t context[REDP2P_PEER_CONTEXT];
+    void *record = NULL, *proof = NULL;
+    size_t record_size = 0, proof_size = 0;
+    int ok = 0;
+    strcpy(uid, c->remote);
+    strcpy(local, c->local);
+    strcpy(previous, c->connection);
+    memcpy(context, c->context, sizeof(context));
+    if (redp2p_record_seal(p, REDP2P_RECORD_PAYLOAD, "old", 3,
+            &record, &record_size) ||
+        redp2p_enrollment_close(p) || redp2p_enrollment_close(c) ||
+        fixture_rendezvous_close(pending) ||
+        fixture_rendezvous_open(pending, target, consumer,
+            pub->registration.id, 0) ||
+        redp2p_enrollment_open(p, target, &pub->grant,
+            pending->connection, pending->expires_at, NULL) ||
+        redp2p_enrollment_open(c, target, &pending->grant,
+            pending->connection, pending->expires_at, directory) ||
+        redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(c) != KC_REDP2P_NOT_FOUND ||
+        !c->resumed || strcmp(c->remote, uid) || strcmp(c->local, local) ||
+        !strcmp(c->connection, previous) ||
+        !memcmp(c->context, context, sizeof(context)) ||
+        redp2p_enrollment_service(c) != KC_REDP2P_NOT_FOUND ||
+        redp2p_signal_take(target, &pub->grant, pending->connection,
+            &proof, &proof_size) ||
+        proof_size <= 2 + strlen(pub->registration.id) + 32 ||
+        redp2p_signal_post(target, &pending->grant, pending->connection,
+            proof, proof_size) ||
+        redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
+        !p->resumed || redp2p_enrollment_service(p) ||
+        redp2p_enrollment_service(c) || p->sent || c->received ||
+        !record_reject(c, record, record_size)) goto done;
+    memcpy((uint8_t *)record + 3, c->connection, 32);
+    if (!record_reject(c, record, record_size) ||
+        !peer_message(p, c) || !peer_message(c, p)) goto done;
+    memcpy(context, c->context, sizeof(context));
+    if (redp2p_enrollment_close(p) || redp2p_enrollment_close(c) ||
+        fixture_rendezvous_close(pending) ||
+        fixture_rendezvous_open(pending, target, consumer,
+            pub->registration.id, 0) ||
+        redp2p_enrollment_open(p, target, &pub->grant,
+            pending->connection, pending->expires_at, NULL) ||
+        redp2p_enrollment_open(c, target, &pending->grant,
+            pending->connection, pending->expires_at, directory) ||
+        redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
+        redp2p_enrollment_service(c) != KC_REDP2P_NOT_FOUND ||
+        !memcmp(c->context, context, sizeof(context))) goto done;
+    memcpy((uint8_t *)proof + 2 + strlen(pub->registration.id),
+        pending->connection, 32);
+    if (redp2p_signal_post(target, &pending->grant, pending->connection,
+            proof, proof_size) ||
+        redp2p_enrollment_service(p) != KC_REDP2P_EAUTH ||
+        redp2p_enrollment_ready(p) || redp2p_enrollment_ready(c))
+        goto done;
+    redp2p_contract retained;
+    if (redp2p_store_get(pub->trust, REDP2P_STORE_PUBLISHER, local,
+            &retained) || retained.phase != REDP2P_CONTRACT_READY ||
+        redp2p_store_get(consumer, REDP2P_STORE_CONSUMER, uid,
+            &retained) || retained.phase != REDP2P_CONTRACT_READY)
+        goto done;
+    ok = 1;
+done:
+    free(record);
+    kc_pact_free(proof);
+    return ok;
+}
+
+/**
  * Exercise real scoped enrollment, cross-confirmation and local expiry.
  * @return Nonzero on success.
  */
@@ -4718,7 +4797,8 @@ static int enrollment_case(int scenario) {
                 &(redp2p_contract){0}) ||
             redp2p_store_get(other, REDP2P_STORE_CONSUMER, c_uid,
                 &(redp2p_contract){0}) ||
-            !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
+            !peer_message(&pa, &ca) || !peer_message(&ca, &pa) ||
+            !peer_resume_check(&pa, &ca, &pub, &a, directory)) goto done;
     }
     ok = 1;
 done:
@@ -8522,7 +8602,8 @@ int main(int argc, char **argv) {
         {"publisher: bounded pending work and STUN deregistration", publication_pending_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
         {"consumer: expired pending operations and close", consumer_deadline_case},
-        {"peer enrollment: concurrent scoped relationships", enrollment_success_case},
+        {"peer enrollment: concurrent persistent relationships and replay rejection",
+            enrollment_success_case},
         {"peer enrollment: cross-connection confirmation", enrollment_cross_case},
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
         {"peer records: authenticated framing and replay window", peer_records_case},
