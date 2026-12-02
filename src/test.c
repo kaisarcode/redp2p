@@ -20,7 +20,7 @@
 #include "rate.h"
 #include "entropy.h"
 #include "store.h"
-#include "ownership.h"
+#include "management.h"
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
@@ -204,6 +204,7 @@ static const char test_key[] =
 static const kc_redp2p_tls_options_t identity = {
     test_cert, sizeof(test_cert) - 1, test_key, sizeof(test_key) - 1};
 static char test_root[512];
+static const char *test_program;
 
 #ifdef _WIN32
 static CRITICAL_SECTION store_lock;
@@ -320,7 +321,7 @@ static int start_child(char *const args[], child_process *child) {
         if (sink < 0 || dup2(sink, STDOUT_FILENO) < 0 ||
             dup2(sink, STDERR_FILENO) < 0) _exit(127);
         if (sink > STDERR_FILENO) close(sink);
-        execv(cli(), args);
+        execv(args[0], args);
         _exit(127);
     }
     return 1;
@@ -765,6 +766,62 @@ static int setup(void) {
 }
 
 /**
+ * Remove private coordination files in an isolated test store.
+ * @return Nonzero on success.
+ */
+static int fixture_remove_names(const char *directory, const char *prefix) {
+    char (*names)[256] = NULL;
+    size_t count = 0;
+    int ok = !redp2p_local_names(directory, prefix, &names, &count);
+    for (size_t i = 0; i < count; ++i)
+        if (redp2p_local_remove(directory, names[i])) ok = 0;
+    free(names);
+    return ok;
+}
+
+/**
+ * Revoke retained owners and remove only empty generated index stores.
+ * @return Nonzero on success.
+ */
+static int fixture_release_indexes(const char *root) {
+    char (*names)[256] = NULL;
+    size_t count = 0;
+    int ok = !redp2p_local_names(root, REDP2P_INSTANCE_PREFIX, &names,
+        &count);
+    for (size_t i = 0; i < count; ++i) {
+        char directory[4096], path[4096];
+        int n = snprintf(directory, sizeof(directory), "%s/%s", root,
+            names[i]);
+        if (n <= 0 || (size_t)n >= sizeof(directory)) {
+            ok = 0;
+            continue;
+        }
+        kc_pact_t *trust = NULL;
+        redp2p_contract *items = NULL;
+        size_t used = 0;
+        if (kc_pact_init_path(&trust, directory) ||
+            redp2p_store_list(trust, REDP2P_STORE_INDEX, &items, &used))
+            ok = 0;
+        for (size_t j = 0; j < used; ++j)
+            if (redp2p_store_revoke(trust, REDP2P_STORE_INDEX, items[j].uid))
+                ok = 0;
+        free(items);
+        kc_pact_close(trust);
+        if (!fixture_remove_names(directory, ".index-")) ok = 0;
+        if (redp2p_local_remove(directory, ".lock")) ok = 0;
+        const char *dirs[] = {"pending", "peers", "local", "metadata"};
+        for (size_t j = 0; j < sizeof(dirs) / sizeof(dirs[0]); ++j) {
+            n = snprintf(path, sizeof(path), "%s/%s", directory, dirs[j]);
+            if (n <= 0 || (size_t)n >= sizeof(path) || remove_dir(path))
+                ok = 0;
+        }
+        if (remove_dir(directory)) ok = 0;
+    }
+    free(names);
+    return ok;
+}
+
+/**
  * Revoke the intentionally persistent fixture contracts between cases.
  * @return Nonzero on success.
  */
@@ -775,6 +832,9 @@ static int fixture_release_contracts(void) {
     int ok = 1;
     for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); ++i) {
         kc_pact_t *trust = NULL;
+        char root[600];
+        snprintf(root, sizeof(root), "%s/%s", test_root, sides[i]);
+        if (!fixture_release_indexes(root)) ok = 0;
         if (!use_store(sides[i]) || kc_pact_init(&trust)) {
             ok = 0;
             continue;
@@ -789,6 +849,8 @@ static int fixture_release_contracts(void) {
             free(items);
         }
         kc_pact_close(trust);
+        if (!fixture_remove_names(root, ".role-") ||
+            redp2p_local_remove(root, ".publisher-admin.lock")) ok = 0;
         char path[600];
         snprintf(path, sizeof(path), "%s/%s/.index-vips", test_root, sides[i]);
         if (remove(path) && errno != ENOENT) ok = 0;
@@ -2335,9 +2397,11 @@ static int persistent_index_case(void) {
     opt.stun_bind_host = opt.stun_public_host = mapping.host;
     phase = "exclusive index ownership";
     if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
-        kc_redp2p_index_open(&duplicate, &opt) != KC_REDP2P_EBUSY ||
-        duplicate || kc_redp2p_index_port(idx, &port) ||
-        !use_store("client") || kc_pact_init(&trust)) goto done;
+        kc_redp2p_index_port(idx, &port)) goto done;
+    opt.listen_port = port;
+    int conflict = kc_redp2p_index_open(&duplicate, &opt);
+    if ((conflict != KC_REDP2P_EBUSY && conflict != KC_REDP2P_ENET) ||
+        duplicate || !use_store("client") || kc_pact_init(&trust)) goto done;
     snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
     if (redp2p_index_target_init(&target, address, 5000)) goto done;
     phase = "reject arbitrary ID";
@@ -2427,10 +2491,11 @@ static int vip_persistence_case(void) {
     opt.vips = &vip;
     opt.vip_count = 1;
     opt.max_identities = 1;
-    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt))
-        goto done;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
     kc_redp2p_index_close(idx);
     idx = NULL;
+    opt.listen_port = port;
     opt.vips = &conflict;
     if (kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_EAUTH || idx)
         goto done;
@@ -6512,8 +6577,8 @@ static int publisher_contract_case(void) {
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     kc_redp2p_bridge_options_t bo = {0};
-    kc_pact_t *trust = NULL, *server = NULL;
-    redp2p_contract *local = NULL, *remote = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_contract *local = NULL;
     redp2p_index_target target;
     redp2p_registration first = {0}, second = {0};
     const char *address = NULL;
@@ -6634,20 +6699,12 @@ static int publisher_contract_case(void) {
     kc_redp2p_index_close(idx);
     idx = NULL;
     phase = "remote revocation";
-    if (!use_store("index") || kc_pact_init(&server) ||
-        redp2p_store_list(server, REDP2P_STORE_INDEX, &remote, &count))
-        goto done;
-    size_t revoked = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (strcmp(remote[i].id, id_a) &&
-            strcmp(remote[i].id, "recovery")) continue;
-        if (redp2p_store_revoke(server, REDP2P_STORE_INDEX, remote[i].uid))
-            goto done;
-        ++revoked;
-    }
-    if (revoked != 2) goto done;
-    kc_pact_close(server);
-    server = NULL;
+    char local_endpoint[64];
+    snprintf(local_endpoint, sizeof(local_endpoint), "127.0.0.1:%u",
+        (unsigned)port);
+    if (!use_store("index") ||
+        kc_redp2p_index_delete(local_endpoint, id_a) ||
+        kc_redp2p_index_delete(local_endpoint, "recovery")) goto done;
     if (fixture_index_open(&idx, &opt) || !use_store("publisher"))
         goto done;
     p.id = id_a;
@@ -6674,9 +6731,7 @@ done:
     if (!ok) fprintf(stderr, "publisher contracts: %s (%s)\n", phase,
         kc_redp2p_strerror(status));
     free(local);
-    free(remote);
     kc_pact_close(trust);
-    kc_pact_close(server);
     kc_redp2p_bridge_close(listener);
     kc_redp2p_bridge_close(bridge);
     kc_redp2p_publisher_close(a);
@@ -6992,6 +7047,307 @@ static int persistent_peer_tcp_case(void) {
  */
 static int persistent_peer_udp_case(void) {
     return persistent_peer_check(KC_REDP2P_UDP);
+}
+
+/**
+ * Find an identity with exact availability and reservation classification.
+ * @return Nonzero on a matching entry.
+ */
+static int identity_present(const char *endpoint, const char *id,
+    int online, int vip, size_t expected) {
+    kc_redp2p_identity_entry_t *items = NULL;
+    size_t count = 0;
+    int ok = !kc_redp2p_index_contracts(endpoint, &items, &count) &&
+        count == expected;
+    int found = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (i && strcmp(items[i - 1].id, items[i].id) >= 0) ok = 0;
+        if (!strcmp(items[i].id, id) && items[i].online == online &&
+            items[i].vip == vip) found = 1;
+    }
+    kc_redp2p_free(items);
+    return ok && found;
+}
+
+/**
+ * Check a sorted local publication or consumer snapshot.
+ * @return Nonzero on success.
+ */
+static int role_addresses(int role, const char *a, const char *b) {
+    kc_redp2p_contract_entry_t *items = NULL;
+    size_t count = 0;
+    int rc = role == REDP2P_STORE_PUBLISHER ?
+        kc_redp2p_publisher_list(&items, &count) :
+        kc_redp2p_consumer_list(&items, &count);
+    size_t expected = (a != NULL) + (b != NULL);
+    int ok = !rc && count == expected;
+    if (ok && a && b && strcmp(a, b) > 0) {
+        const char *swap = a;
+        a = b;
+        b = swap;
+    }
+    if (ok && a) ok = !strcmp(items[0].address, a);
+    if (ok && b) ok = !strcmp(items[1].address, b);
+    kc_redp2p_free(items);
+    return ok;
+}
+
+/**
+ * Run a local administration operation in a separately launched process.
+ * @return Zero on success or three for an absent contract.
+ */
+static int management_worker(int argc, char **argv) {
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return 2;
+#endif
+    int rc = KC_REDP2P_EINVAL;
+    if (argc == 5 && !strcmp(argv[2], "index-delete"))
+        rc = kc_redp2p_index_delete(argv[3], argv[4]);
+    else if (argc == 4 && !strcmp(argv[2], "consumer-delete"))
+        rc = kc_redp2p_consumer_delete(argv[3]);
+    else if (argc == 4 && !strcmp(argv[2], "publisher-delete"))
+        rc = kc_redp2p_publisher_delete(argv[3]);
+    else if (argc == 3 && !strcmp(argv[2], "index")) {
+        kc_redp2p_index_t *idx = NULL;
+        kc_redp2p_vip_t vip = {"stale", "fixture"};
+        kc_redp2p_index_options_t opt = {0};
+        opt.tls = &identity;
+        opt.vips = &vip;
+        opt.vip_count = 1;
+        rc = fixture_index_open(&idx, &opt);
+        if (!rc) for (;;) pause_ms(100);
+        kc_redp2p_index_close(idx);
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return !rc ? 0 : rc == KC_REDP2P_NOT_FOUND ? 3 : 2;
+}
+
+/**
+ * Verify two simultaneous indexes and role deletion across processes.
+ * @return Nonzero on success.
+ */
+static int local_management_case(void) {
+    kc_redp2p_index_t *a = NULL, *b = NULL;
+    kc_redp2p_publisher_t *pa = NULL, *pb = NULL, *ordinary = NULL;
+    kc_redp2p_consumer_t *ca = NULL, *cb = NULL;
+    kc_redp2p_instance_entry_t *instances = NULL;
+    kc_redp2p_identity_entry_t *items = NULL;
+    kc_redp2p_vip_t av[] = {{"storage", "first"}, {"alpha", "first"}};
+    kc_redp2p_vip_t bv[] = {{"storage", "second"}, {"zeta", "second"}};
+    kc_redp2p_index_options_t oa = {0}, ob = {0};
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    public_publisher_result publisher = {0};
+    public_consumer_result one = {0}, two = {0};
+    child_process x = CHILD_NONE, y = CHILD_NONE;
+    char ae[64], be[64], ah[64], bh[64];
+    char aa[KC_REDP2P_ADDRESS_MAX + 1], ba[KC_REDP2P_ADDRESS_MAX + 1];
+    char assigned[KC_REDP2P_ID_MAX + 1], ordinary_address[328];
+    const char *address = NULL;
+    uint16_t ap, bp;
+    size_t count = 0;
+    int ok = 0, xc = -1, yc = -1;
+    const char *phase = "open independent indexes";
+    oa.tls = ob.tls = &identity;
+    oa.vips = av;
+    ob.vips = bv;
+    oa.vip_count = ob.vip_count = 2;
+    if (!use_store("index") || fixture_index_open(&a, &oa) ||
+        fixture_index_open(&b, &ob) || kc_redp2p_index_port(a, &ap) ||
+        kc_redp2p_index_port(b, &bp) || ap == bp) goto done;
+    snprintf(ae, sizeof(ae), "127.0.0.1:%u", (unsigned)ap);
+    snprintf(be, sizeof(be), "127.0.0.1:%u", (unsigned)bp);
+    snprintf(ah, sizeof(ah), "localhost:%u", (unsigned)ap);
+    snprintf(bh, sizeof(bh), "localhost:%u", (unsigned)bp);
+    if (redp2p_role_address("storage", ah, aa) ||
+        redp2p_role_address("storage", bh, ba) ||
+        kc_redp2p_index_instances(&instances, &count) || count != 2 ||
+        strcmp(instances[0].endpoint, instances[1].endpoint) >= 0 ||
+        (strcmp(instances[0].endpoint, ae) &&
+            strcmp(instances[1].endpoint, ae)) ||
+        (strcmp(instances[0].endpoint, be) &&
+            strcmp(instances[1].endpoint, be)) ||
+        !identity_present(ae, "alpha", 0, 1, 2) ||
+        !identity_present(be, "zeta", 0, 1, 2) ||
+        kc_redp2p_index_contracts("127.0.0.1:1", &items, &count) !=
+            KC_REDP2P_NOT_FOUND || items || count ||
+        kc_redp2p_index_delete(ae, "missing") != KC_REDP2P_NOT_FOUND)
+        goto done;
+    phase = "equal VIP IDs at independent indexes";
+    p.index = ah;
+    p.id = "storage";
+    p.password = "first";
+    p.protocol = KC_REDP2P_UDP;
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.userdata = &publisher;
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pa, &p))
+        goto done;
+    p.index = bh;
+    p.password = "second";
+    if (kc_redp2p_publisher_open(&pb, &p) ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, aa, ba) ||
+        !role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
+    p.id = p.password = NULL;
+    if (kc_redp2p_publisher_open(&ordinary, &p) ||
+        kc_redp2p_publisher_address(ordinary, &address) ||
+        strlen(address) >= sizeof(ordinary_address)) goto done;
+    strcpy(ordinary_address, address);
+    const char *at = strchr(address, '@');
+    if (!at || at - address != REDP2P_ASSIGNED_ID_SIZE) goto done;
+    memcpy(assigned, address, (size_t)(at - address));
+    assigned[at - address] = 0;
+    kc_redp2p_publisher_close(ordinary);
+    ordinary = NULL;
+    phase = "active peer contracts";
+    c.index = ah;
+    c.id = "storage";
+    c.protocol = KC_REDP2P_UDP;
+    c.receive = public_receive;
+    c.userdata = &one;
+    if (!use_store("consumer") || kc_redp2p_consumer_open(&ca, &c))
+        goto done;
+    c.index = bh;
+    c.userdata = &two;
+    if (kc_redp2p_consumer_open(&cb, &c) ||
+        !role_addresses(REDP2P_STORE_CONSUMER, aa, ba) ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, NULL, NULL) ||
+        kc_redp2p_consumer_delete("missing@localhost") !=
+            KC_REDP2P_NOT_FOUND ||
+        kc_redp2p_consumer_send(ca, "one", 3) ||
+        kc_redp2p_consumer_send(cb, "two", 3) ||
+        !public_bytes(&one, "one") || !public_bytes(&two, "two"))
+        goto done;
+    phase = "concurrent cross-process index deletion";
+    if (!use_store("index") || !identity_present(ae, "storage", 1, 1, 2) ||
+        !identity_present(be, "storage", 1, 1, 3)) goto done;
+    char *delete_index[] = {(char *)test_program,
+        (char *)"--management-worker", (char *)"index-delete", ae,
+        (char *)"STORAGE", NULL};
+    if (!start_child(delete_index, &x) || !start_child(delete_index, &y) ||
+        !wait_child(&x, &xc) || !wait_child(&y, &yc) ||
+        !((xc == 0 && yc == 3) || (xc == 3 && yc == 0)) ||
+        !identity_present(ae, "storage", 0, 1, 2) ||
+        !identity_present(be, "storage", 1, 1, 3)) goto done;
+    redp2p_index_target target;
+    redp2p_registration found;
+    if (redp2p_index_target_init(&target, ah, 5000) ||
+        redp2p_discover(&target, "storage", 0, &found) !=
+            KC_REDP2P_NOT_FOUND ||
+        kc_redp2p_consumer_send(ca, "live", 4) ||
+        !public_bytes(&one, "onelive")) goto done;
+    phase = "coordinated consumer deletion";
+    char *delete_consumer[] = {(char *)test_program,
+        (char *)"--management-worker", (char *)"consumer-delete", aa, NULL};
+    if (!use_store("consumer") || !run_cli(delete_consumer, 0) ||
+        kc_redp2p_consumer_send(ca, "x", 1) != KC_REDP2P_ECLOSED ||
+        !role_addresses(REDP2P_STORE_CONSUMER, ba, NULL) ||
+        kc_redp2p_consumer_send(cb, "ok", 2) ||
+        !public_bytes(&two, "twook")) goto done;
+    phase = "coordinated publisher deletion";
+    char *delete_publisher[] = {(char *)test_program,
+        (char *)"--management-worker", (char *)"publisher-delete", aa, NULL};
+    if (!use_store("publisher") || !run_cli(delete_publisher, 0) ||
+        kc_redp2p_publisher_delete(aa) != KC_REDP2P_NOT_FOUND ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, ba, ordinary_address))
+        goto done;
+    kc_pact_t *trust = NULL;
+    redp2p_contract *contracts = NULL;
+    size_t n = 0;
+    if (kc_pact_init(&trust) ||
+        redp2p_store_list(trust, REDP2P_STORE_PUBLISHER, &contracts, &n)) {
+        kc_pact_close(trust);
+        goto done;
+    }
+    int isolated = 1;
+    for (size_t i = 0; i < n; ++i)
+        if (!strcmp(contracts[i].authority, ah)) isolated = 0;
+    free(contracts);
+    kc_pact_close(trust);
+    if (!isolated || kc_redp2p_consumer_send(cb, "still", 5) ||
+        !public_bytes(&two, "twookstill")) goto done;
+    kc_redp2p_consumer_close(cb);
+    cb = NULL;
+    kc_redp2p_publisher_close(pb);
+    pb = NULL;
+    kc_redp2p_index_close(a);
+    a = NULL;
+    kc_redp2p_index_close(b);
+    b = NULL;
+    phase = "offline snapshots and restart isolation";
+    kc_redp2p_free(instances);
+    instances = NULL;
+    if (!use_store("index") ||
+        kc_redp2p_index_instances(&instances, &count) || count || instances ||
+        !identity_present(ae, "storage", 0, 1, 2) ||
+        !identity_present(be, assigned, 0, 0, 3) ||
+        kc_redp2p_index_delete(be, assigned) ||
+        kc_redp2p_index_delete(be, assigned) != KC_REDP2P_NOT_FOUND ||
+        !identity_present(be, "storage", 0, 1, 2)) goto done;
+    ob.listen_port = bp;
+    ob.vips = NULL;
+    ob.vip_count = 0;
+    if (fixture_index_open(&b, &ob) ||
+        !identity_present(be, "zeta", 0, 1, 2) ||
+        !identity_present(ae, "alpha", 0, 1, 2)) goto done;
+    phase = "offline role deletion";
+    if (!use_store("publisher") || kc_redp2p_publisher_delete(ba) ||
+        kc_redp2p_publisher_delete(ordinary_address) ||
+        !role_addresses(REDP2P_STORE_PUBLISHER, NULL, NULL) ||
+        !use_store("consumer") || kc_redp2p_consumer_delete(ba) ||
+        !role_addresses(REDP2P_STORE_CONSUMER, NULL, NULL)) goto done;
+    ok = 1;
+done:
+    if (!ok) fprintf(stderr, "local management: %s (%d, %d)\n",
+        phase, xc, yc);
+    stop_child(&x);
+    stop_child(&y);
+    kc_redp2p_free(instances);
+    kc_redp2p_free(items);
+    kc_redp2p_consumer_close(ca);
+    kc_redp2p_consumer_close(cb);
+    kc_redp2p_publisher_close(pa);
+    kc_redp2p_publisher_close(pb);
+    kc_redp2p_publisher_close(ordinary);
+    kc_redp2p_index_close(a);
+    kc_redp2p_index_close(b);
+    return ok;
+}
+
+/**
+ * Exclude a crashed index registration and retain its offline reservation.
+ * @return Nonzero on success.
+ */
+static int stale_instance_case(void) {
+    child_process child = CHILD_NONE;
+    kc_redp2p_instance_entry_t *items = NULL;
+    size_t count = 0;
+    char endpoint[64] = {0};
+    char *args[] = {(char *)test_program, (char *)"--management-worker",
+        (char *)"index", NULL};
+    int ok = 0;
+    if (!use_store("index") || !start_child(args, &child)) goto done;
+    for (unsigned i = 0; i < 100; ++i) {
+        if (kc_redp2p_index_instances(&items, &count)) goto done;
+        if (count) break;
+        pause_ms(20);
+    }
+    if (count != 1 || !identity_present(items[0].endpoint, "stale", 0, 1, 1))
+        goto done;
+    strcpy(endpoint, items[0].endpoint);
+    kc_redp2p_free(items);
+    items = NULL;
+    stop_child(&child);
+    if (kc_redp2p_index_instances(&items, &count) || count || items ||
+        !identity_present(endpoint, "stale", 0, 1, 1)) goto done;
+    ok = 1;
+done:
+    stop_child(&child);
+    kc_redp2p_free(items);
+    return ok;
 }
 
 #define HOLD_WAIT_MS 4000u
@@ -8543,6 +8899,9 @@ static int script_host(void) {
  * @return Zero when every selected case passes.
  */
 int main(int argc, char **argv) {
+    test_program = argv[0];
+    if (argc >= 3 && !strcmp(argv[1], "--management-worker"))
+        return management_worker(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--javascript-host")) {
         if (!setup()) return 1;
         int rc = script_host();
@@ -8633,6 +8992,10 @@ int main(int argc, char **argv) {
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
         {"public: persistent peer trust and restart over TCP", persistent_peer_tcp_case},
         {"public: persistent peer trust and restart over UDP", persistent_peer_udp_case},
+        {"management: independent indexes, live role deletion and concurrency",
+            local_management_case},
+        {"management: crashed instance excluded from discovery",
+            stale_instance_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
