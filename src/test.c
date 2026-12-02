@@ -6706,8 +6706,8 @@ static int publisher_contract_case(void) {
     idx = NULL;
     phase = "remote revocation";
     char local_endpoint[64];
-    snprintf(local_endpoint, sizeof(local_endpoint), "127.0.0.1:%u",
-        (unsigned)port);
+    if (redp2p_endpoint_format("127.0.0.1", port, local_endpoint))
+        goto done;
     if (!use_store("index") ||
         kc_redp2p_index_delete(local_endpoint, id_a) ||
         kc_redp2p_index_delete(local_endpoint, "recovery")) goto done;
@@ -7164,8 +7164,8 @@ static int local_management_case(void) {
     if (!use_store("index") || fixture_index_open(&a, &oa) ||
         fixture_index_open(&b, &ob) || kc_redp2p_index_port(a, &ap) ||
         kc_redp2p_index_port(b, &bp) || ap == bp) goto done;
-    snprintf(ae, sizeof(ae), "127.0.0.1:%u", (unsigned)ap);
-    snprintf(be, sizeof(be), "127.0.0.1:%u", (unsigned)bp);
+    if (redp2p_endpoint_format("127.0.0.1", ap, ae) ||
+        redp2p_endpoint_format("127.0.0.1", bp, be)) goto done;
     snprintf(ah, sizeof(ah), "localhost:%u", (unsigned)ap);
     snprintf(bh, sizeof(bh), "localhost:%u", (unsigned)bp);
     if (redp2p_role_address("storage", ah, aa) ||
@@ -7341,7 +7341,7 @@ static int management_security_case(void) {
     opt.vip_count = 1;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
-    snprintf(endpoint, sizeof(endpoint), "127.0.0.1:%u", (unsigned)port);
+    if (redp2p_endpoint_format("127.0.0.1", port, endpoint)) goto done;
     kc_redp2p_index_close(idx);
     idx = NULL;
     if (redp2p_instance_path(endpoint, directory)) goto done;
