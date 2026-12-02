@@ -7586,14 +7586,46 @@ static int management_security_case(void) {
         CloseHandle(file);
         goto done;
     }
-    status = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
-        PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL);
-    if (status == ERROR_SUCCESS)
-        ok = kc_redp2p_index_contracts(endpoint, &items, &count) ==
-            KC_REDP2P_ESTORE && !items && !count;
-    status = SetSecurityInfo(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
-        PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
-    if (status != ERROR_SUCCESS) ok = 0;
+    BYTE world[SECURITY_MAX_SID_SIZE];
+    DWORD world_size = sizeof(world);
+    DWORD capacity = acl->AclSize + sizeof(ACCESS_ALLOWED_ACE) +
+        sizeof(world);
+    PACL exposed = malloc(capacity);
+    SECURITY_DESCRIPTOR sd;
+    int changed = exposed &&
+        CreateWellKnownSid(WinWorldSid, NULL, world, &world_size) &&
+        InitializeAcl(exposed, capacity, ACL_REVISION);
+    for (DWORD i = 0; changed && i < acl->AceCount; ++i) {
+        void *ace = NULL;
+        changed = GetAce(acl, i, &ace) &&
+            AddAce(exposed, ACL_REVISION, MAXDWORD, ace,
+                ((ACE_HEADER *)ace)->AceSize);
+    }
+    if (changed)
+        changed = AddAccessAllowedAce(exposed, ACL_REVISION,
+            FILE_GENERIC_READ, world) &&
+            InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+            SetSecurityDescriptorDacl(&sd, TRUE, exposed, FALSE) &&
+            SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED,
+                SE_DACL_PROTECTED) &&
+            SetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION, &sd);
+    if (changed) {
+        int rc = kc_redp2p_index_contracts(endpoint, &items, &count);
+        ok = rc == KC_REDP2P_ESTORE && !items && !count;
+        if (!ok)
+            fprintf(stderr, "Nonprivate record accepted: %s\n",
+                kc_redp2p_strerror(rc));
+    } else {
+        fprintf(stderr, "Fixture ACL update failed: %lu\n",
+            (unsigned long)GetLastError());
+    }
+    if (!SetKernelObjectSecurity(file, DACL_SECURITY_INFORMATION,
+        descriptor)) {
+        fprintf(stderr, "Fixture ACL restore failed: %lu\n",
+            (unsigned long)GetLastError());
+        ok = 0;
+    }
+    free(exposed);
     LocalFree(descriptor);
     CloseHandle(file);
 #else

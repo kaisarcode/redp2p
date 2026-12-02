@@ -85,8 +85,12 @@
     At `45804044`, the user validated KCS, all 21 builds and all 86
     native tests. Wine reported 85 failed cases, including pure
     serialization tests affected by common fixture cleanup. Windows
-    coordination files now use explicit private creation descriptors;
-    Wine revalidation remains pending.
+    coordination files now use explicit private creation descriptors.
+    Subsequent Wine validation passed 85 of 86 tests; only the
+    nonprivate-record security case failed. Its Windows fixture now
+    applies an explicit Everyone read ACE through the same kernel
+    security API as production and restores the original descriptor.
+    Wine revalidation of that case remains pending.
 - [x] Integrate nonblocking CLI startup and readiness output, all list,
     close and delete forms, C ownership and errors, and the JavaScript
     host projection. Detach only CLI owners after a bounded successful

@@ -121,7 +121,12 @@ common fixture cleanup path can turn successful cases into failures.
 The Windows coordination layer now uses explicit private security
 descriptors at file creation, rather than relying on inherited ACLs.
 Directory policy uses the kernel security descriptor API. Cleanup
-diagnostics identify failing fixture stores. Wine revalidation is
+diagnostics identify failing fixture stores. Subsequent Wine execution
+passed 85 of 86 cases, including local lifecycle and detached CLI
+traffic. Only the nonprivate-record security case failed. The Windows
+fixture now grants Everyone read access explicitly using
+SetKernelObjectSecurity and restores the original descriptor; the
+production permission checks are unchanged. Wine revalidation is
 pending.
 
 The CLI and JavaScript projection increment is implemented. CLI idx,
