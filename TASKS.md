@@ -12,7 +12,7 @@
     suite validated by the user at `a96a95c4` (native and Wine).
     The Base36 and case-insensitive identifier changes at `78d0763d`
     were subsequently validated by the user.
-- [ ] Separate persistent index ownership and VIP reservations from active
+- [x] Separate persistent index ownership and VIP reservations from active
     publication leases. Implement index-assigned ordinary IDs, atomic
     admission, durable confirmed enrollment, replay-safe resume and
     separate capacity. Test rejection of arbitrary names, collisions,
@@ -27,8 +27,10 @@
     implemented with real Pact storage tests and locally validated by
     the user at `06316975` (KCS, build, native and Wine). Index admission,
     lease integration, exclusive runtime ownership and authenticated
-    resume are implemented. Native and Wine execution is pending.
-    Persistent unused VIP reservation configuration remains outstanding.
+    resume were validated by the user at `ab74bda7`. Unclaimed VIP
+    definitions persist separately from Pact ownership, with bounded
+    restore, credential conflict rejection and atomic replacement.
+    The reservation restart test awaits local execution.
 - [ ] Implement persistent publisher contracts, explicit resume by
     address and immutable address queries for publisher and bridge
     handles. Test multiple identities, close, restart, lost lease,

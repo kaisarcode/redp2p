@@ -50,11 +50,6 @@
 #define STUN_REPLAY_BYTES (16u * 1024u * 1024u)
 
 typedef struct {
-    char id[KC_REDP2P_ID_MAX + 1];
-    char pass[PASSWORD_LIMIT + 1];
-} reservation;
-
-typedef struct {
     void *bytes;
     size_t size;
 } buffer;
@@ -174,7 +169,7 @@ struct kc_redp2p_index {
     unsigned stun_effort;
     unsigned stun_credential_ms;
     char password[PASSWORD_LIMIT + 1];
-    reservation *vips;
+    redp2p_reservation *vips;
     size_t vip_count;
     atomic_int stopping;
     atomic_int error_status;
@@ -1862,7 +1857,7 @@ static void destroy(kc_redp2p_index_t *idx) {
     kc_pact_close(idx->trust);
     redp2p_owner_unlock(idx->owner_lock);
     erase(idx->password, sizeof(idx->password));
-    if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(reservation));
+    if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(*idx->vips));
     free(idx->vips);
 #ifdef _WIN32
     DeleteCriticalSection(&idx->mutex);
@@ -1928,9 +1923,12 @@ static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o)
         (o->vip_count && !o->vips) ||
         (o->password && strlen(o->password) > PASSWORD_LIMIT)) return KC_REDP2P_EINVAL;
     if (o->password) strcpy(idx->password, o->password);
+    if (o->vip_count > REDP2P_STORE_KEYS ||
+        (o->max_identities && o->vip_count > o->max_identities))
+        return KC_REDP2P_EINVAL;
     idx->vip_count = o->vip_count;
     if (!idx->vip_count) return KC_REDP2P_OK;
-    idx->vips = calloc(idx->vip_count, sizeof(reservation));
+    idx->vips = calloc(idx->vip_count, sizeof(*idx->vips));
     if (!idx->vips) return KC_REDP2P_ENOMEM;
     for (size_t i = 0; i < idx->vip_count; ++i) {
         const kc_redp2p_vip_t *v = &o->vips[i];
@@ -1977,15 +1975,32 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     if (!rc && kc_pact_init_scoped(&idx->trust, "redp2p-index"))
         rc = KC_REDP2P_ESTORE;
     if (!rc) rc = redp2p_owner_lock(&idx->owner_lock);
+    if (!rc) rc = redp2p_reservations_load(idx->owner_lock, &idx->vips,
+        &idx->vip_count, options->max_identities);
+    kc_redp2p_vip_t *vips = NULL;
+    if (!rc && idx->vip_count) {
+        vips = calloc(idx->vip_count, sizeof(*vips));
+        if (!vips) rc = KC_REDP2P_ENOMEM;
+        else for (size_t i = 0; i < idx->vip_count; ++i) {
+            vips[i].id = idx->vips[i].id;
+            vips[i].pass = idx->vips[i].pass;
+        }
+    }
+    if (!rc && !options->reserved_seats)
+        idx->reserved = idx->vip_count < idx->max_publications ?
+            idx->vip_count : idx->max_publications;
     if (!rc) rc = redp2p_owners_open(&idx->owners, idx->trust,
-        options->vips, options->vip_count, options->max_identities,
+        vips, idx->vip_count, options->max_identities,
         options->identity_ttl_disabled ? 0 : options->identity_ttl_seconds ?
         options->identity_ttl_seconds : REDP2P_OWNER_RETENTION);
+    free(vips);
     if (!rc) rc = redp2p_owners_expire(idx->owners, wall_time(), NULL, NULL);
     if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
         dispatch, idx);
     if (!rc) rc = stun_open(idx, options);
     if (!rc && atomic_load(&idx->failed)) rc = KC_REDP2P_ENET;
+    if (!rc) rc = redp2p_reservations_save(idx->owner_lock, idx->vips,
+        idx->vip_count);
     if (!rc) {
 #ifdef _WIN32
         idx->worker = CreateThread(NULL, 0, maintain, idx, 0, &idx->worker_id);

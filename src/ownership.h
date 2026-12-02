@@ -17,6 +17,28 @@
 
 typedef struct redp2p_owners redp2p_owners;
 
+#define REDP2P_VIP_PASSWORD_MAX 255u
+
+typedef struct {
+    char id[KC_REDP2P_ID_MAX + 1];
+    char pass[REDP2P_VIP_PASSWORD_MAX + 1];
+} redp2p_reservation;
+
+/**
+ * Merge durable reservations with explicit administrator configuration.
+ * Existing passwords must match. The returned array is owned by the caller.
+ * @return Public status.
+ */
+int redp2p_reservations_load(void *lock, redp2p_reservation **items,
+    size_t *count, size_t limit);
+
+/**
+ * Atomically persist the merged administrator reservation definitions.
+ * @return Public status.
+ */
+int redp2p_reservations_save(void *lock, const redp2p_reservation *items,
+    size_t count);
+
 /**
  * Restore confirmed owners and reserve configured VIP names.
  * The caller holds exclusive index-store ownership and serializes operations.

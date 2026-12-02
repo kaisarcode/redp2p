@@ -789,6 +789,12 @@ static int fixture_release_contracts(void) {
             free(items);
         }
         kc_pact_close(trust);
+        char path[600];
+        snprintf(path, sizeof(path), "%s/%s/.index-vips", test_root, sides[i]);
+        if (remove(path) && errno != ENOENT) ok = 0;
+        snprintf(path, sizeof(path), "%s/%s/.index-vips.new",
+            test_root, sides[i]);
+        if (remove(path) && errno != ENOENT) ok = 0;
     }
     return use_store("index") && ok;
 }
@@ -2394,6 +2400,57 @@ done:
     redp2p_direct_close(direct);
     kc_pact_close(trust);
     kc_redp2p_index_close(duplicate);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Retain unclaimed reservations and refuse silent credential replacement.
+ * @return Nonzero on success.
+ */
+static int vip_persistence_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    kc_redp2p_vip_t vip = {"Storage", "secret"};
+    kc_redp2p_vip_t conflict = {"STORAGE", "replacement"};
+    redp2p_index_target target;
+    redp2p_index_grant grant = {0}, rejected = {0};
+    redp2p_registration reg = {"storage", KC_REDP2P_TCP, 12345, 0, {{0}}};
+    uint16_t port;
+    char address[64];
+    int ok = 0;
+    opt.tls = &identity;
+    opt.vips = &vip;
+    opt.vip_count = 1;
+    opt.max_identities = 1;
+    if (!use_store("index") || kc_redp2p_index_open(&idx, &opt))
+        goto done;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    opt.vips = &conflict;
+    if (kc_redp2p_index_open(&idx, &opt) != KC_REDP2P_EAUTH || idx)
+        goto done;
+    opt.vips = NULL;
+    opt.vip_count = 0;
+    if (kc_redp2p_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port) ||
+        !use_store("client") || kc_pact_init(&trust)) goto done;
+    snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000)) goto done;
+    if (redp2p_index_enroll(&target, trust, &reg, "", "replacement",
+        &rejected) != KC_REDP2P_EAUTH) goto done;
+    reg.id[0] = 0;
+    if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &rejected) !=
+        KC_REDP2P_EFULL) goto done;
+    strcpy(reg.id, "storage");
+    if (redp2p_index_enroll(&target, trust, &reg, "", "secret", &grant) ||
+        strcmp(grant.publication, "storage")) goto done;
+    ok = 1;
+done:
+    redp2p_index_grant_close(&grant);
+    redp2p_index_grant_close(&rejected);
+    kc_pact_close(trust);
     kc_redp2p_index_close(idx);
     return ok;
 }
@@ -8052,6 +8109,7 @@ int main(int argc, char **argv) {
         {"index: lease expiry retains persistent ownership", expiry_case},
         {"index: assigned ownership, restart resume and stale control",
             persistent_index_case},
+        {"index: persistent unclaimed VIP reservations", vip_persistence_case},
         {"index: atomic concurrent registration", concurrent_case},
         {"CLI: independent idx process and argument validation", cli_case},
         {"CLI: bridge arguments and verified HTTPS dispatch", cli_bridge_case},

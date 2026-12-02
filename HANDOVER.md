@@ -42,16 +42,19 @@ generator and a shared ASCII canonicalization policy. Publication
 identifiers are case-insensitive and normalized to lowercase, including
 VIP reservations, wire registration, authenticated control and persisted
 metadata. Connection IDs and Pact UIDs retain their existing formats.
-The generator is tested independently; allocation against durable
-ownership and VIP reservations is part of the still-open second task.
+The generator and allocation against durable ownership and reserved VIP
+names are implemented.
 The user confirmed local validation of `78d0763d`.
 
 ## Next increment
 
-The second task now integrates assigned IDs, durable ownership, private
-STUN activation, activity renewal, exclusive index runtime ownership
-and session-bound resume. Persisting unused VIP reservation definitions
-independently of startup configuration remains outstanding.
+The second task is implemented, including assigned IDs, durable
+ownership, private STUN activation, activity renewal, exclusive index
+runtime ownership and session-bound resume. Administrator VIP policy
+is stored in a private versioned configuration, independently of
+Pact ownership. Startup adds new explicit reservations and rejects
+conflicting passwords. Omitted reservations remain configured.
+The next task completes publisher-side persistence and address queries.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
@@ -70,17 +73,19 @@ for index owners. Tests use real Pact relationships and explicit clock
 values. This module requires an exclusive role owner and serialized
 operations. Index admission, authenticated lease renewal, restart expiration and
 resume are integrated. C options select identity capacity and retention
-independently of transient leases. CLI and JavaScript option projection
-remain separate tasks.
+independently of transient leases. The index CLI exposes --max-ids and
+--id-ttl (seconds, zero disables retention). JavaScript projection
+remains a separate task.
 
 ## Validation
 
 The libpact release is published and its tag is verified. The first
 REDP2P task and the identifier policy change have been locally
 validated by the user. The user confirmed KCS, builds and native/Wine validation of the
-ownership registry and retention tests at `06316975`. The integrated
-protocol and tests await local validation. No REDP2P release
-metadata or tags have changed.
+ownership registry and retention tests at `06316975`. The user
+confirmed the integrated index protocol and recovery suite at
+`ab74bda7`. The new reservation persistence test awaits local
+execution. No REDP2P release metadata or tags have changed.
 
 ```sh
 git pull --ff-only origin slave

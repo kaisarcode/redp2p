@@ -239,6 +239,8 @@ static void idx_help(void) {
     puts("  --vip <id>:<pass>         Reserved publication credentials (repeatable)");
     puts("  --reserved <n>            Number of reserved publication slots");
     puts("  --max-pub <n>             Maximum active publications");
+    puts("  --max-ids <n>             Maximum persistent identities (4096)");
+    puts("  --id-ttl <seconds>        Inactivity retention (15552000; 0 disables)");
     puts("  --max-pending <n>         Maximum pending connections");
     puts("  --max-request <n>         Maximum request size in bytes");
     puts("  --lease <ms>              Publication lease in milliseconds");
@@ -309,6 +311,11 @@ static int run_index(int argc, char **argv) {
         } else if (!numeric(value, UINT_MAX, &n)) goto done;
         else if (!strcmp(name, "--reserved")) options.reserved_seats = n;
         else if (!strcmp(name, "--max-pub")) options.max_publications = n;
+        else if (!strcmp(name, "--max-ids") && n) options.max_identities = n;
+        else if (!strcmp(name, "--id-ttl")) {
+            options.identity_ttl_seconds = n;
+            options.identity_ttl_disabled = !n;
+        }
         else if (!strcmp(name, "--max-pending")) options.max_pending = n;
         else if (!strcmp(name, "--max-request")) options.max_request_bytes = n;
         else if (!strcmp(name, "--lease")) options.lease_ms = (unsigned)n;
