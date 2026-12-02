@@ -810,8 +810,10 @@ static int role_delete(int role, const char *input) {
     guard.directory = directory;
     guard_names(&guard, role);
     void *mutation = NULL, *gate = NULL, *exclusive = NULL;
-    rc = role_mutation_lock(directory, role, &mutation);
+    if (role == REDP2P_STORE_PUBLISHER)
+        rc = role_mutation_lock(directory, role, &mutation);
     if (!rc) rc = wait_lock(directory, guard.gate, 0, &gate);
+    if (!rc && !mutation) rc = role_mutation_lock(directory, role, &mutation);
     if (!rc) {
         rc = address_exists(trust, role, guard.address);
         if (rc == KC_REDP2P_NOT_FOUND &&

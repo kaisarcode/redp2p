@@ -464,8 +464,9 @@ static int private_read(owner_lock *owner, const char *name,
 #ifdef _WIN32
     char path[4096];
     if (vip_path(owner, name, path)) return KC_REDP2P_ESTORE;
-    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ,
-        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ |
+        FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
     if (file == INVALID_HANDLE_VALUE)
         return GetLastError() == ERROR_FILE_NOT_FOUND ?
             KC_REDP2P_OK : KC_REDP2P_ESTORE;

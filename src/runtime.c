@@ -14,7 +14,7 @@
 #include "connection.h"
 #include "stream.h"
 #include "libnetl.h"
-#include "ownership.h"
+#include "management.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +101,8 @@ struct runtime {
     char address[KC_REDP2P_ID_MAX + 1 + REDP2P_STORE_AUTHORITY];
     kc_pact_t *trust;
     char directory[4096];
+    redp2p_role_guard management;
+    uint64_t management_at;
     redp2p_direct *direct;
     redp2p_sessions *sessions;
     kc_netl_t *listener;
@@ -986,6 +988,7 @@ static void release_runtime(runtime *r) {
     r->direct = NULL;
     kc_pact_close(r->trust);
     r->trust = NULL;
+    redp2p_role_guard_close(&r->management);
 }
 
 /**
@@ -1062,6 +1065,24 @@ static void service_channels(runtime *r, int established_only) {
 }
 
 /**
+ * Observe coordinated local deletion before doing further runtime work.
+ * @return Nonzero when the runtime must stop.
+ */
+static int management_stop(runtime *r) {
+    uint64_t now = now_ms();
+    if (now < r->management_at) return 0;
+    r->management_at = now + 100;
+    int rc = redp2p_role_guard_status(&r->management);
+    if (!rc) return 0;
+    lock(r);
+    r->stop = 1;
+    if (!r->failure) r->failure = rc == KC_REDP2P_NOT_FOUND ?
+        KC_REDP2P_ECLOSED : rc;
+    unlock(r);
+    return 1;
+}
+
+/**
  * Service only established channels while the outer signaling job waits.
  * Grant state and pending connection transitions remain on the outer stack.
  * @return void.
@@ -1071,7 +1092,7 @@ static void signaling_progress(void *context) {
     lock(r);
     int stopped = r->stop || r->failure;
     unlock(r);
-    if (stopped || r->progressing) return;
+    if (stopped || r->progressing || management_stop(r)) return;
     r->progressing = 1;
     if (!publisher_service(r)) service_channels(r, 1);
     r->progressing = 0;
@@ -1101,6 +1122,7 @@ static void *worker(void *context) {
     r->target.progress = signaling_progress;
     r->target.progress_context = r;
     for (;;) {
+        management_stop(r);
         lock(r);
         int stop = r->stop, failure = r->failure;
         unlock(r);
@@ -1204,8 +1226,16 @@ static int configure(runtime *r, const char *index, const char *id,
     const char *scope = r->publishing ? "redp2p-publisher" : "redp2p-consumer";
     rc = redp2p_store_directory(scope, r->directory, sizeof(r->directory));
     if (rc) return rc;
-    return kc_pact_init_scoped(&r->trust, scope) ?
-        KC_REDP2P_ESTORE : KC_REDP2P_OK;
+    if (kc_pact_init_path(&r->trust, r->directory))
+        return KC_REDP2P_ESTORE;
+    if (!r->publishing) {
+        char address[KC_REDP2P_ADDRESS_MAX + 1];
+        rc = redp2p_role_address(r->registration.id, r->target.authority,
+            address);
+        if (!rc) rc = redp2p_role_guard_open(&r->management, r->directory,
+            REDP2P_STORE_CONSUMER, address);
+    }
+    return rc;
 }
 
 /**
@@ -1234,7 +1264,16 @@ static runtime *allocate(void) {
  * @return Status.
  */
 static int publisher_start(runtime *r) {
-    int rc = redp2p_direct_open(&r->direct, r->pub.bind_host,
+    void *guard = NULL;
+    int rc = redp2p_publisher_guard(r->directory, &guard);
+    if (!rc && r->registration.id[0]) {
+        char address[KC_REDP2P_ADDRESS_MAX + 1];
+        rc = redp2p_role_address(r->registration.id, r->target.authority,
+            address);
+        if (!rc) rc = redp2p_role_guard_open(&r->management, r->directory,
+            REDP2P_STORE_PUBLISHER, address);
+    }
+    if (!rc) rc = redp2p_direct_open(&r->direct, r->pub.bind_host,
         r->pub.bind_port, NULL, 0);
     if (!rc) rc = redp2p_candidates_collect(r->direct, &r->registration);
     if (!rc) rc = redp2p_sessions_open(&r->sessions, r->direct,
@@ -1252,6 +1291,10 @@ static int publisher_start(runtime *r) {
                 rc = KC_REDP2P_EPROTO;
         }
     }
+    if (!rc && !r->management.holder)
+        rc = redp2p_role_guard_open(&r->management, r->directory,
+            REDP2P_STORE_PUBLISHER, r->address);
+    redp2p_owner_unlock(guard);
     return rc;
 }
 
@@ -1264,6 +1307,7 @@ static int consumer_open(runtime *r) {
     if (!c) return KC_REDP2P_ENOMEM;
     int rc = consumer_start(c);
     while (!rc) {
+        if (management_stop(r)) return KC_REDP2P_ECLOSED;
         rc = redp2p_connection_service(&c->connection);
         if (!rc) {
             r->registration.mode = c->connection.local.mode;

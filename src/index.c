@@ -20,7 +20,7 @@
 #include "libnetl.h"
 #include "libstun.h"
 #include "index-client.h"
-#include "ownership.h"
+#include "management.h"
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,7 +150,7 @@ struct kc_redp2p_index {
     atomic_int failed;
     kc_pact_t *trust;
     redp2p_owners *owners;
-    void *owner_lock;
+    redp2p_instance instance;
     uint64_t owner_sweep;
     resume_challenge resumes[256];
     grant *grants;
@@ -1855,7 +1855,7 @@ static void destroy(kc_redp2p_index_t *idx) {
     for (size_t i = 0; i < 256; ++i) kc_pow_free(idx->challenges[i].entity.bytes);
     redp2p_owners_close(idx->owners);
     kc_pact_close(idx->trust);
-    redp2p_owner_unlock(idx->owner_lock);
+    redp2p_instance_close(&idx->instance);
     erase(idx->password, sizeof(idx->password));
     if (idx->vips) erase(idx->vips, idx->vip_count * sizeof(*idx->vips));
     free(idx->vips);
@@ -1874,6 +1874,44 @@ static void destroy(kc_redp2p_index_t *idx) {
 #endif
 
 /**
+ * Retire every dependent grant and revoke the exact durable owner.
+ * @return Public status.
+ */
+static int delete_identity(const char *id, void *context) {
+    kc_redp2p_index_t *idx = context;
+    redp2p_contract owner;
+    int rc = redp2p_owners_find(idx->owners, id, &owner);
+    if (rc) return rc;
+    for (grant *g = idx->grants; g; g = g->next) {
+        if (strcmp(g->registration.id, id)) continue;
+        g->active = 0;
+        g->deadline = 0;
+        g->owner = NULL;
+        clear_challenge(idx, g);
+        clear_credential(idx, g);
+    }
+    for (size_t j = 0; j < 256; ++j)
+        if (!strcmp(idx->resumes[j].remote, owner.uid))
+            memset(&idx->resumes[j], 0, sizeof(idx->resumes[j]));
+    for (size_t j = 0; j < 64; ++j)
+        if (!strcmp(idx->cache[j].remote, owner.uid))
+            evict(idx, &idx->cache[j]);
+    rc = redp2p_owners_revoke(idx->owners, owner.uid);
+    if (rc) return rc;
+    grant **link = &idx->grants;
+    while (*link) {
+        grant *g = *link;
+        if (!strcmp(g->registration.id, id)) {
+            if (g->managed) g->confirmed = 1;
+            if (remove_grant(idx, link)) continue;
+            rc = KC_REDP2P_ESTORE;
+        }
+        link = &g->next;
+    }
+    return rc;
+}
+
+/**
  * Expire idle state even when no requests arrive.
  * @return Zero at shutdown.
  */
@@ -1882,6 +1920,11 @@ static WORKER_RESULT maintain(void *context) {
     while (!atomic_load(&idx->stopping)) {
         lock(idx);
         prune(idx, now_ms());
+        if (atomic_load(&idx->ready) && !atomic_load(&idx->failed)) {
+            int rc = redp2p_instance_service(&idx->instance, idx->owners,
+                owner_live, delete_identity, idx);
+            if (rc) atomic_store(&idx->error_status, rc);
+        }
         unlock(idx);
         int error = atomic_exchange(&idx->error_status, 0);
         if (error && idx->error) idx->error(error, idx->userdata);
@@ -1972,10 +2015,13 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     kc_redp2p_index_options_t transport = *options;
     transport.error = on_error;
     transport.userdata = idx;
-    if (!rc && kc_pact_init_scoped(&idx->trust, "redp2p-index"))
-        rc = KC_REDP2P_ESTORE;
-    if (!rc) rc = redp2p_owner_lock(&idx->owner_lock);
-    if (!rc) rc = redp2p_reservations_load(idx->owner_lock, &idx->vips,
+    char host[64];
+    if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
+        dispatch, idx);
+    if (!rc) rc = redp2p_listener_host(idx->listener, host);
+    if (!rc) rc = redp2p_instance_open(&idx->instance, &idx->trust,
+        host, idx->port);
+    if (!rc) rc = redp2p_reservations_load(idx->instance.owner, &idx->vips,
         &idx->vip_count, options->max_identities);
     kc_redp2p_vip_t *vips = NULL;
     if (!rc && idx->vip_count) {
@@ -1995,12 +2041,11 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
         options->identity_ttl_seconds : REDP2P_OWNER_RETENTION);
     free(vips);
     if (!rc) rc = redp2p_owners_expire(idx->owners, wall_time(), NULL, NULL);
-    if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
-        dispatch, idx);
     if (!rc) rc = stun_open(idx, options);
     if (!rc && atomic_load(&idx->failed)) rc = KC_REDP2P_ENET;
-    if (!rc) rc = redp2p_reservations_save(idx->owner_lock, idx->vips,
+    if (!rc) rc = redp2p_reservations_save(idx->instance.owner, idx->vips,
         idx->vip_count);
+    if (!rc) rc = redp2p_instance_ready(&idx->instance);
     if (!rc) {
 #ifdef _WIN32
         idx->worker = CreateThread(NULL, 0, maintain, idx, 0, &idx->worker_id);
