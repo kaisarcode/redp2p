@@ -1182,7 +1182,8 @@ static int configure(runtime *r, const char *index, const char *id,
     r->limit = limit ? limit : QUEUE_DEFAULT;
     r->timeout = timeout ? timeout : CONNECT_DEFAULT;
     if (r->timeout > CONNECT_DEFAULT) r->timeout = CONNECT_DEFAULT;
-    strcpy(r->registration.id, id);
+    if (redp2p_id_normalize(r->registration.id, id, strlen(id)))
+        return KC_REDP2P_EINVAL;
     r->registration.mode = (uint8_t)mode;
     r->registration.port = 1;
     int rc = redp2p_index_target_init(&r->target, index, r->timeout);

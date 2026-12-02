@@ -22,7 +22,7 @@ help option immediately after the command.
 
 | Value | Meaning |
 | --- | --- |
-| ID | 1 to 63 ASCII letters or digits, case-sensitive. |
+| ID | 1 to 63 ASCII letters or digits, case-insensitive. |
 | HOST[:PORT] | Index authority; default port 443. |
 | [IPv6]:PORT | Bracketed IPv6 address with an explicit port. |
 | ENDPOINT | Local PORT or HOST:PORT; a bare port selects loopback. |

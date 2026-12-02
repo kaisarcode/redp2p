@@ -228,7 +228,9 @@ snapshots must agree with the activated reflexive endpoint and role.
 A publisher proposes its routing information as an exact binary message.
 The six initial octets contain version (1), mode (TCP 1 or UDP 2), UDP port
 (two octets, big-endian), ID length and candidate count. The ID consists of
-1 to 63 ASCII letters or digits. Up to eight candidates follow in probe
+1 to 63 ASCII letters or digits. Publication IDs use canonical lowercase
+ASCII; incoming mixed-case IDs are normalized. Connection identifiers retain
+their exact spelling. Up to eight candidates follow in probe
 order. Each contains kind (host 1 or server-reflexive 2), family (4 or 6),
 nonzero big-endian UDP port and four or sixteen network-order address bytes.
 

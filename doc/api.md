@@ -59,7 +59,7 @@ Both `kc_redp2p_publisher_options_t` and
 | Field | Meaning |
 | --- | --- |
 | `index` | HTTPS URL with authority only, or bare authority with implicit HTTPS and port 443. |
-| `id` | Publication ID, 1 to 63 ASCII letters or digits. |
+| `id` | Publication ID, 1 to 63 ASCII letters or digits, case-insensitive. |
 | `protocol` | `KC_REDP2P_TCP` or `KC_REDP2P_UDP`; consumer zero selects the advertised mode. |
 | `bind_host`, `bind_port` | Direct UDP transport bind; NULL is wildcard, zero requests an assigned port. |
 | `max_queued_bytes` | Per-channel output bound; default 1 MiB, maximum 64 MiB. |

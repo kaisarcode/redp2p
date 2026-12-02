@@ -9,7 +9,7 @@
     interrupted enrollment and revocation, and unrelated relationship
     preservation. Pact's validated native/Wine suite covers storage
     concurrency, failed writes and unsafe paths. REDP2P integration
-    execution remains pending.
+    suite validated by the user at `a96a95c4` (native and Wine).
 - [ ] Separate persistent index ownership and VIP reservations from active
     publication leases. Implement index-assigned ordinary IDs, atomic
     admission, durable confirmed enrollment, replay-safe resume and

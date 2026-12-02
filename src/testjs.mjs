@@ -209,7 +209,7 @@ async function direct(redp2p, protocol) {
         const index = await redp2p.index();
         roles.push(index);
         const authority = "localhost:" + index.port;
-        const id = protocol === "tcp" ? "ScriptTcp" : "ScriptUdp";
+        const id = protocol === "tcp" ? "scripttcp" : "scriptudp";
         const publisher = await redp2p.publish({
             index: authority, id, protocol, maxQueuedBytes: 32,
 
@@ -325,11 +325,11 @@ async function bridges(redp2p) {
         roles.push(index);
         const authority = "localhost:" + index.port;
         const publisher = await redp2p.publish({
-            index: authority, id: "BridgeJs", tcp: service.address().port
+            index: authority, id: "bridgejs", tcp: service.address().port
         });
         roles.push(publisher);
         const consumer = await redp2p.consume({
-            index: authority, id: "BridgeJs", tcp: 0
+            index: authority, id: "bridgejs", tcp: 0
         });
         roles.push(consumer);
         assert(consumer.port > 0);

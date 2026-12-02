@@ -56,11 +56,13 @@ redp2p pub index.example.com --tcp 8080
 ```
 
 The index assigns an identifier using operating-system entropy. Use
-128 random bits encoded as lowercase hexadecimal with an r prefix.
-Reserve that grammar for generated IDs and reject it in VIP
-configuration. Check collision and capacity atomically against the
-persistent registry before issuing an invitation. An entropy failure
-fails closed.
+eight unbiased Base36 characters, canonical lowercase ASCII, without a
+prefix. All publication IDs, including VIP names, are case-insensitive.
+The generated namespace contains 2,821,109,907,456 possible IDs.
+Check collision and capacity atomically against both persistent
+ownership and configured VIP reservations before issuing an invitation.
+An entropy failure fails closed. Connection IDs and Pact UIDs retain
+their existing independent formats.
 
 A bare authority explicitly requests a new identity, even if other
 contracts exist locally for that authority. Multiple services may
@@ -75,13 +77,13 @@ ordinary identifier in any admission request.
 For example, a successful publisher may print:
 
 ```text
-r7f2a91c8b304e682a71d9c60f34e85a2@index.example.com
+a7k2xb9m@index.example.com
 ```
 
 Reopen that identity explicitly:
 
 ```sh
-redp2p pub r7f2a91c8b304e682a71d9c60f34e85a2@index.example.com --tcp 8080
+redp2p pub a7k2xb9m@index.example.com --tcp 8080
 ```
 
 Resume authenticates with the existing Pact contract. Do not reapply

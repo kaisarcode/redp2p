@@ -15,7 +15,8 @@ been replaced by typed metadata stored on Pact relationships. REDP2P
 now pins libpact v1.3.0 (tag commit
 `80256b4196f6f07e3f18606cc564dc1378169618`). The user validated the
 library and published that tag. Its native and Wine test suites both
-contain 18 cases. REDP2P's new tests have not yet run.
+contain 18 cases. The user confirmed the REDP2P first-task validation
+at `a96a95c4b3b7bd11a68ed730ce9c9cdc00d47bcf`.
 
 The private contract module supports bounded versioned records,
 canonical authorities, prepared/ready/revoking phases, role-filtered
@@ -34,6 +35,17 @@ Peer relationships are scoped to individual channels. The current CLI
 prints port=N for all three roles. The metadata module is available
 for subsequent runtime integration; existing public behavior is unchanged.
 
+## Identifier policy
+
+Generated publication IDs now use an eight-character Base36 candidate
+generator and a shared ASCII canonicalization policy. Publication
+identifiers are case-insensitive and normalized to lowercase, including
+VIP reservations, wire registration, authenticated control and persisted
+metadata. Connection IDs and Pact UIDs retain their existing formats.
+The generator is tested independently; allocation against durable
+ownership and VIP reservations is part of the still-open second task.
+The identifier changes await local validation.
+
 ## Next increment
 
 Implement the second task: separate index ownership from active leases
@@ -46,9 +58,10 @@ ownership. Preserve the private STUN admission requirements.
 
 ## Validation
 
-The libpact release is published and its tag is verified. The REDP2P
-KCS validator, native/Wine integration tests and full build matrix
-remain pending. No REDP2P release metadata or tags have changed.
+The libpact release is published and its tag is verified. The first
+REDP2P task has been locally validated by the user. KCS, native/Wine
+tests and the build matrix for the identifier policy change remain
+pending. No REDP2P release metadata or tags have changed.
 
 ```sh
 git pull --ff-only origin slave

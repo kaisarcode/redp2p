@@ -248,6 +248,8 @@ int redp2p_publication_open(redp2p_publication *pub,
     pub->direct = direct;
     pub->password = password;
     pub->registration = *registration;
+    if (redp2p_id_normalize(pub->registration.id, registration->id,
+        strlen(registration->id))) return KC_REDP2P_EINVAL;
     rc = activate(pub);
     if (rc) {
         int cleanup = redp2p_publication_close(pub);
@@ -267,7 +269,7 @@ int redp2p_publication_update(redp2p_publication *pub,
     if (pub->terminal) return pub->terminal;
     int rc = validate(registration);
     if (rc) return rc;
-    if (strcmp(pub->registration.id, registration->id) ||
+    if (!redp2p_id_equal(pub->registration.id, registration->id) ||
         pub->registration.mode != registration->mode ||
         pub->registration.port != registration->port) return KC_REDP2P_EINVAL;
     redp2p_registration current = pub->registration;
@@ -287,6 +289,8 @@ int redp2p_publication_update(redp2p_publication *pub,
     }
     if (matched != 1 || reflexive != 1) return KC_REDP2P_EAUTH;
     pub->registration = *registration;
+    if (redp2p_id_normalize(pub->registration.id, registration->id,
+        strlen(registration->id))) return KC_REDP2P_EINVAL;
     pub->dirty = 1;
     return KC_REDP2P_OK;
 }

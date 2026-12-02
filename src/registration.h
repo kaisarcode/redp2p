@@ -15,6 +15,7 @@
 #define REDP2P_HOST 1
 #define REDP2P_REFLEXIVE 2
 #define REDP2P_CANDIDATES 8
+#define REDP2P_ASSIGNED_ID_SIZE 8
 #define REDP2P_INTENT_MAX (6 + KC_REDP2P_ID_MAX + REDP2P_CANDIDATES * 20)
 
 typedef struct {
@@ -31,6 +32,27 @@ typedef struct {
     size_t count;
     redp2p_candidate candidates[REDP2P_CANDIDATES];
 } redp2p_registration;
+
+/**
+ * Validate and normalize one bounded ASCII publication identifier.
+ * Input and output may overlap. Empty identifiers are invalid.
+ * @return Public status; output is written only on success.
+ */
+int redp2p_id_normalize(char out[KC_REDP2P_ID_MAX + 1],
+    const char *id, size_t length);
+
+/**
+ * Compare publication identifiers without locale-dependent case folding.
+ * @return Nonzero for equal valid identifiers.
+ */
+int redp2p_id_equal(const char *a, const char *b);
+
+/**
+ * Generate one unbiased lowercase eight-character Base36 candidate.
+ * The owning registry must check allocation and reservation collisions.
+ * @return Public status; output is written only on success.
+ */
+int redp2p_id_generate(char out[REDP2P_ASSIGNED_ID_SIZE + 1]);
 
 /**
  * Check one numeric candidate using the registration wire policy.

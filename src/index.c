@@ -631,7 +631,8 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     if (n != 2 || !layout(f, n, 1) || !identifier(f[0].value, f[0].size) ||
         !identifier(f[1].value, f[1].size) || f[1].size < 32)
         return KC_REDP2P_EPROTO;
-    memcpy(id, f[0].value, f[0].size);
+    if (redp2p_id_normalize(id, (const char *)f[0].value, f[0].size))
+        return KC_REDP2P_EPROTO;
     memcpy(conn, f[1].value, f[1].size);
     grant *pub = find_grant(idx, id, "");
     if (!eligible(pub, now_ms())) return KC_REDP2P_NOT_FOUND;
@@ -1250,7 +1251,8 @@ static int discover(kc_redp2p_index_t *idx, uint8_t op, const redp2p_field *f,
         if (n != 1 || !layout(f, n, 1) || !identifier(f->value, f->size))
             return KC_REDP2P_EPROTO;
         char id[KC_REDP2P_ID_MAX + 1] = {0};
-        memcpy(id, f->value, f->size);
+        if (redp2p_id_normalize(id, (const char *)f->value, f->size))
+            return KC_REDP2P_EPROTO;
         grant *g = find_grant(idx, id, "");
         if (!eligible(g, now)) return KC_REDP2P_NOT_FOUND;
         uint8_t wire[REDP2P_INTENT_MAX];
@@ -1689,9 +1691,11 @@ static int configure(kc_redp2p_index_t *idx, const kc_redp2p_index_options_t *o)
         if (!v->id || !identifier((const uint8_t *)v->id, strlen(v->id)) ||
             !v->pass || !*v->pass || strlen(v->pass) > PASSWORD_LIMIT)
             return KC_REDP2P_EINVAL;
+        if (redp2p_id_normalize(idx->vips[i].id, v->id, strlen(v->id)))
+            return KC_REDP2P_EINVAL;
         for (size_t j = 0; j < i; ++j)
-            if (!strcmp(idx->vips[j].id, v->id)) return KC_REDP2P_EINVAL;
-        strcpy(idx->vips[i].id, v->id);
+            if (!strcmp(idx->vips[j].id, idx->vips[i].id))
+                return KC_REDP2P_EINVAL;
         strcpy(idx->vips[i].pass, v->pass);
     }
     return KC_REDP2P_OK;

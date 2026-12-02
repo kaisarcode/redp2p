@@ -441,7 +441,7 @@ static int encode_signal(const redp2p_registration *local,
     *size = 0;
     if (!local || !publication ||
         !memchr(local->id, 0, sizeof(local->id)) ||
-        strcmp(local->id, publication)) return KC_REDP2P_EINVAL;
+        !redp2p_id_equal(local->id, publication)) return KC_REDP2P_EINVAL;
     size_t length;
     int status = redp2p_registration_encode(local, wire + 1,
         REDP2P_INTENT_MAX, &length);
@@ -464,7 +464,7 @@ static int decode_signal(redp2p_registration *remote,
         wire[0] != CANDIDATE_SIGNAL) return KC_REDP2P_EPROTO;
     redp2p_registration next;
     if (redp2p_registration_decode(&next, wire + 1, length - 1) ||
-        strcmp(next.id, publication) || next.mode != mode)
+        !redp2p_id_equal(next.id, publication) || next.mode != mode)
         return KC_REDP2P_EPROTO;
     *remote = next;
     return KC_REDP2P_OK;

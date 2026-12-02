@@ -8,20 +8,65 @@
  */
 
 #include "registration.h"
+#include "entropy.h"
 #include <string.h>
 
 /**
- * Check the identifier against the native alphanumeric grammar.
- * @return Nonzero for one valid publisher identifier.
+ * Validate one identifier and copy its canonical ASCII representation.
+ * @return Public status.
  */
-static int valid_id(const char *id, size_t length) {
-    if (!length || length > KC_REDP2P_ID_MAX) return 0;
+int redp2p_id_normalize(char out[KC_REDP2P_ID_MAX + 1],
+    const char *id, size_t length) {
+    char canonical[KC_REDP2P_ID_MAX + 1];
+    if (!out || !id || !length || length > KC_REDP2P_ID_MAX)
+        return KC_REDP2P_EINVAL;
     for (size_t i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)id[i];
-        if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') &&
-            (c < '0' || c > '9')) return 0;
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if ((c < 'a' || c > 'z') && (c < '0' || c > '9'))
+            return KC_REDP2P_EINVAL;
+        canonical[i] = (char)c;
     }
-    return 1;
+    canonical[length] = 0;
+    memcpy(out, canonical, length + 1);
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Compare two valid publication identifiers in their canonical form.
+ * @return Nonzero when they identify the same publication.
+ */
+int redp2p_id_equal(const char *a, const char *b) {
+    char first[KC_REDP2P_ID_MAX + 1], second[KC_REDP2P_ID_MAX + 1];
+    return a && b && !redp2p_id_normalize(first, a, strlen(a)) &&
+        !redp2p_id_normalize(second, b, strlen(b)) &&
+        !strcmp(first, second);
+}
+
+/**
+ * Generate a bounded, unbiased Base36 identifier from system entropy.
+ * @return Public status.
+ */
+int redp2p_id_generate(char out[REDP2P_ASSIGNED_ID_SIZE + 1]) {
+    static const char alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    char id[REDP2P_ASSIGNED_ID_SIZE + 1];
+    uint8_t bytes[16];
+    size_t count = 0;
+    if (!out) return KC_REDP2P_EINVAL;
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        int rc = redp2p_stun_random(bytes, sizeof(bytes));
+        if (rc) return rc;
+        for (size_t i = 0; i < sizeof(bytes); ++i) {
+            if (bytes[i] >= 252) continue;
+            id[count++] = alphabet[bytes[i] % 36];
+            if (count == REDP2P_ASSIGNED_ID_SIZE) {
+                id[count] = 0;
+                memcpy(out, id, sizeof(id));
+                return KC_REDP2P_OK;
+            }
+        }
+    }
+    return KC_REDP2P_ENET;
 }
 
 /**
@@ -72,8 +117,10 @@ int redp2p_registration_encode(const redp2p_registration *r, uint8_t *out,
     if (!r || !out || !r->port || (r->mode != KC_REDP2P_TCP &&
         r->mode != KC_REDP2P_UDP) || r->count > REDP2P_CANDIDATES)
         return KC_REDP2P_EINVAL;
+    char canonical[KC_REDP2P_ID_MAX + 1];
     while (n < sizeof(r->id) && r->id[n]) ++n;
-    if (!valid_id(r->id, n)) return KC_REDP2P_EINVAL;
+    if (redp2p_id_normalize(canonical, r->id, n))
+        return KC_REDP2P_EINVAL;
     size_t required = 6 + n;
     for (size_t i = 0; i < r->count; ++i) {
         if (!unique_candidate(r, i)) return KC_REDP2P_EINVAL;
@@ -86,7 +133,7 @@ int redp2p_registration_encode(const redp2p_registration *r, uint8_t *out,
     out[3] = (uint8_t)r->port;
     out[4] = (uint8_t)n;
     out[5] = (uint8_t)r->count;
-    memcpy(out + 6, r->id, n);
+    memcpy(out + 6, canonical, n);
     size_t pos = 6 + n;
     for (size_t i = 0; i < r->count; ++i) {
         const redp2p_candidate *c = &r->candidates[i];
@@ -113,12 +160,11 @@ int redp2p_registration_decode(redp2p_registration *out,
     if (size < 6 || size > REDP2P_INTENT_MAX || wire[0] != 1 ||
         (wire[1] != KC_REDP2P_TCP && wire[1] != KC_REDP2P_UDP) ||
         !(wire[2] | wire[3]) || wire[4] > size - 6 ||
-        !valid_id((const char *)wire + 6, wire[4]) ||
+        redp2p_id_normalize(r.id, (const char *)wire + 6, wire[4]) ||
         wire[5] > REDP2P_CANDIDATES) return KC_REDP2P_EPROTO;
     r.mode = wire[1];
     r.port = (uint16_t)((wire[2] << 8) | wire[3]);
     r.count = wire[5];
-    memcpy(r.id, wire + 6, wire[4]);
     size_t pos = 6 + wire[4];
     for (size_t i = 0; i < r.count; ++i) {
         redp2p_candidate *c = &r.candidates[i];

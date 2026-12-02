@@ -88,10 +88,13 @@ int redp2p_discover(const redp2p_index_target *target, const char *id,
     if (!target || !valid_id(id, 1) || (protocol &&
         protocol != KC_REDP2P_TCP && protocol != KC_REDP2P_UDP))
         return KC_REDP2P_EINVAL;
+    char canonical[KC_REDP2P_ID_MAX + 1];
+    if (redp2p_id_normalize(canonical, id, strlen(id)))
+        return KC_REDP2P_EINVAL;
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     if (!reply) return KC_REDP2P_ENOMEM;
-    redp2p_field query = {1, REDP2P_FIELD_BYTES, (const uint8_t *)id,
-        strlen(id)};
+    redp2p_field query = {1, REDP2P_FIELD_BYTES,
+        (const uint8_t *)canonical, strlen(canonical)};
     int rc = redp2p_index_request(target, REDP2P_OP_LOOKUP, 0, 1,
         &query, 1, reply);
     int status = KC_REDP2P_EPROTO;
@@ -105,7 +108,7 @@ int redp2p_discover(const redp2p_index_target *target, const char *id,
             &count) || count != 1 || field.id != 1 ||
             field.type != REDP2P_FIELD_BYTES ||
             redp2p_registration_decode(&found, field.value, field.size) ||
-            strcmp(found.id, id)) rc = KC_REDP2P_EPROTO;
+            strcmp(found.id, canonical)) rc = KC_REDP2P_EPROTO;
         else if (protocol && found.mode != protocol) rc = KC_REDP2P_EINVAL;
         else *publisher = found;
     }

@@ -614,7 +614,8 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
         return KC_REDP2P_EINVAL;
     memset(grant, 0, sizeof(*grant));
     grant->trust = trust;
-    strcpy(grant->publication, registration->id);
+    if (redp2p_id_normalize(grant->publication, registration->id,
+        strlen(registration->id))) return KC_REDP2P_EINVAL;
     if (connection) strcpy(grant->connection, connection);
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     if (!reply) return KC_REDP2P_ENOMEM;

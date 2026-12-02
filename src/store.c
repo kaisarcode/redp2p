@@ -32,20 +32,6 @@ static int role_valid(int role) {
 }
 
 /**
- * Validate a bounded alphanumeric publication identifier.
- * @return Nonzero for a valid identifier.
- */
-static int id_valid(const char *id, size_t length) {
-    if (!length || length > KC_REDP2P_ID_MAX) return 0;
-    for (size_t i = 0; i < length; ++i) {
-        unsigned char c = (unsigned char)id[i];
-        if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') &&
-            (c < '0' || c > '9')) return 0;
-    }
-    return 1;
-}
-
-/**
  * Normalize the parsed authority while retaining nondefault ports.
  * @return Public status.
  */
@@ -85,12 +71,13 @@ int redp2p_store_authority(const char *address,
  * @return Nonzero for a portable contract record.
  */
 static int contract_valid(const redp2p_contract *c) {
+    char id[KC_REDP2P_ID_MAX + 1];
     if (!c || !role_valid(c->role) || c->vip > 1 ||
         c->phase < REDP2P_CONTRACT_PREPARED ||
         c->phase > REDP2P_CONTRACT_REVOKING ||
         !memchr(c->id, 0, sizeof(c->id)) ||
         !memchr(c->authority, 0, sizeof(c->authority)) ||
-        !id_valid(c->id, strlen(c->id))) return 0;
+        redp2p_id_normalize(id, c->id, strlen(c->id))) return 0;
     if (c->role == REDP2P_STORE_INDEX)
         return c->kind == REDP2P_CONTRACT_OWNER && !c->authority[0];
     if (c->role == REDP2P_STORE_CONSUMER &&
@@ -111,6 +98,9 @@ static int contract_valid(const redp2p_contract *c) {
 static int encode(const redp2p_contract *c, uint8_t *wire, size_t *size) {
     if (!contract_valid(c)) return KC_REDP2P_EINVAL;
     size_t id = strlen(c->id), authority = strlen(c->authority);
+    char canonical[KC_REDP2P_ID_MAX + 1];
+    if (redp2p_id_normalize(canonical, c->id, id))
+        return KC_REDP2P_EINVAL;
     memcpy(wire, "RDP1", 4);
     wire[4] = c->role;
     wire[5] = c->kind;
@@ -119,7 +109,7 @@ static int encode(const redp2p_contract *c, uint8_t *wire, size_t *size) {
     wire[8] = (uint8_t)id;
     wire[9] = (uint8_t)(authority >> 8);
     wire[10] = (uint8_t)authority;
-    memcpy(wire + STORE_HEADER, c->id, id);
+    memcpy(wire + STORE_HEADER, canonical, id);
     memcpy(wire + STORE_HEADER + id, c->authority, authority);
     *size = STORE_HEADER + id + authority;
     return KC_REDP2P_OK;
@@ -143,7 +133,8 @@ static int decode(const kc_pact_entry_t *entry, const uint8_t *wire,
     c.kind = wire[5];
     c.phase = wire[6];
     c.vip = wire[7];
-    memcpy(c.id, wire + STORE_HEADER, id);
+    if (redp2p_id_normalize(c.id, (const char *)wire + STORE_HEADER, id))
+        return KC_REDP2P_ESTORE;
     memcpy(c.authority, wire + STORE_HEADER + id, authority);
     memcpy(c.uid, entry->uid, sizeof(c.uid));
     memcpy(c.local, entry->local_uid, sizeof(c.local));

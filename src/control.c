@@ -8,6 +8,7 @@
  */
 
 #include "control.h"
+#include "registration.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,8 +46,10 @@ static size_t prefix(uint8_t *p, const redp2p_control *r) {
         strlen(r->recipient) != KC_PACT_UID_SIZE ||
         !redp2p_protocol_operation_valid(r->operation) ||
         (r->status && !redp2p_protocol_status_valid(r->status))) return 0;
+    char canonical[KC_REDP2P_ID_MAX + 1];
     size_t pub = strlen(r->publication), conn = strlen(r->connection);
-    if (!pub || pub > KC_REDP2P_ID_MAX || conn > KC_REDP2P_ID_MAX) return 0;
+    if (redp2p_id_normalize(canonical, r->publication, pub) ||
+        conn > KC_REDP2P_ID_MAX) return 0;
     size_t pos = sizeof(DOMAIN) - 1;
     memcpy(p, DOMAIN, pos);
     p[pos++] = r->operation;
@@ -59,7 +62,7 @@ static size_t prefix(uint8_t *p, const redp2p_control *r) {
     memcpy(p + pos, r->recipient, KC_PACT_UID_SIZE);
     pos += KC_PACT_UID_SIZE;
     p[pos++] = (uint8_t)pub;
-    memcpy(p + pos, r->publication, pub);
+    memcpy(p + pos, canonical, pub);
     pos += pub;
     p[pos++] = (uint8_t)conn;
     memcpy(p + pos, r->connection, conn);
