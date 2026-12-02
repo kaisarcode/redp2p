@@ -29,6 +29,23 @@ int redp2p_candidate_endpoint(const redp2p_candidate *candidate,
     redp2p_udp_endpoint *endpoint);
 
 /**
+ * Compare one numeric destination with a local interface prefix.
+ * @return One for a unicast match, zero outside, minus one for a
+ *         directed IPv4 broadcast or network address.
+ */
+int redp2p_candidate_prefix(const redp2p_candidate *candidate,
+    const uint8_t *address, unsigned prefix);
+
+/**
+ * Check numeric destination safety against the current bound socket,
+ * interface prefixes and operating system route. Private destinations
+ * require an on-link path; public destinations need separate provenance.
+ * @return Nonzero when eligible.
+ */
+int redp2p_candidate_destination(const redp2p_direct *direct,
+    const redp2p_udp_endpoint *endpoint);
+
+/**
  * Replace candidate data with a snapshot of the actual bound UDP socket.
  * Preserve the publication ID and mode. A pending or failed STUN mapping
  * is omitted; an eligible mapping reserves one slot before host collection.

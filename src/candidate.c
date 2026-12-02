@@ -28,10 +28,18 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#elif defined(__APPLE__)
+#include <net/route.h>
+#endif
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <sys/ioctl.h>
-#include <unistd.h>
 #endif
 #endif
 
@@ -93,6 +101,423 @@ int redp2p_candidate_endpoint(const redp2p_candidate *candidate,
 }
 
 /**
+ * Compare an interface prefix without trusting the remote candidate type.
+ * @return One for a match, zero outside, minus one for IPv4 subnet edges.
+ */
+int redp2p_candidate_prefix(const redp2p_candidate *candidate,
+    const uint8_t *address, unsigned prefix) {
+    if (!address || !redp2p_candidate_valid(candidate)) return 0;
+    unsigned bits = candidate->family == 4 ? 32 : 128;
+    if (!prefix || prefix > bits) return 0;
+    int first = 1, last = 1;
+    for (unsigned i = 0; i < bits; ++i) {
+        unsigned mask = 0x80u >> (i % 8);
+        unsigned bit = candidate->address[i / 8] & mask;
+        if (i < prefix) {
+            if (bit != (address[i / 8] & mask)) return 0;
+        } else {
+            if (bit) first = 0;
+            else last = 0;
+        }
+    }
+    if (candidate->family == 4 && prefix < 31 && (first || last))
+        return -1;
+    return 1;
+}
+
+#ifdef _WIN32
+/**
+ * Confirm that the selected system route uses the matching interface
+ * without a next-hop gateway.
+ * @return Nonzero for a direct route.
+ */
+static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
+    int wildcard, unsigned index) {
+    if (!index) return 0;
+    if (candidate->family == 4) {
+        DWORD destination, source = 0;
+        MIB_IPFORWARDROW row = {0};
+        memcpy(&destination, candidate->address, 4);
+        if (!wildcard) memcpy(&source, bound, 4);
+        return !GetBestRoute(destination, source, &row) &&
+            row.dwForwardIfIndex == index &&
+            row.dwForwardType == MIB_IPROUTE_TYPE_DIRECT;
+    }
+    SOCKADDR_INET destination = {0}, source = {0}, selected = {0};
+    MIB_IPFORWARD_ROW2 row = {0};
+    destination.si_family = source.si_family = AF_INET6;
+    memcpy(&destination.Ipv6.sin6_addr, candidate->address, 16);
+    memcpy(&source.Ipv6.sin6_addr, bound, 16);
+    static const uint8_t zero[16] = {0};
+    return !GetBestRoute2(NULL, 0, wildcard ? NULL : &source,
+        &destination, 0, &row, &selected) && row.InterfaceIndex == index &&
+        row.NextHop.si_family == AF_INET6 &&
+        !memcmp(&row.NextHop.Ipv6.sin6_addr, zero, 16);
+}
+#elif defined(__linux__)
+/**
+ * Append a bounded address attribute to the kernel route lookup.
+ * @return Nonzero on success.
+ */
+static int route_attribute(struct nlmsghdr *header, size_t capacity,
+    unsigned type, const uint8_t *address, size_t width) {
+    size_t offset = NLMSG_ALIGN(header->nlmsg_len);
+    size_t length = RTA_LENGTH(width);
+    if (offset + RTA_ALIGN(length) > capacity) return 0;
+    struct rtattr *attribute = (struct rtattr *)((uint8_t *)header + offset);
+    attribute->rta_type = (uint16_t)type;
+    attribute->rta_len = (uint16_t)length;
+    memcpy(RTA_DATA(attribute), address, width);
+    header->nlmsg_len = (uint32_t)(offset + RTA_ALIGN(length));
+    return 1;
+}
+
+/**
+ * Query the kernel-selected route, excluding gateway and multipath routes.
+ * @return Nonzero for a direct route through the matching interface.
+ */
+static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
+    int wildcard, unsigned index) {
+    if (!index) return 0;
+    struct {
+        struct nlmsghdr header;
+        struct rtmsg route;
+        uint8_t attributes[64];
+    } request = {0};
+    size_t width = candidate->family == 4 ? 4 : 16;
+    request.header.nlmsg_len = NLMSG_LENGTH(sizeof(request.route));
+    request.header.nlmsg_type = RTM_GETROUTE;
+    request.header.nlmsg_flags = NLM_F_REQUEST;
+    request.header.nlmsg_seq = 1;
+    request.route.rtm_family = candidate->family == 4 ? AF_INET : AF_INET6;
+    request.route.rtm_dst_len = (uint8_t)(width * 8);
+    if (!route_attribute(&request.header, sizeof(request), RTA_DST,
+        candidate->address, width)) return 0;
+    if (!wildcard) {
+        request.route.rtm_src_len = (uint8_t)(width * 8);
+        if (!route_attribute(&request.header, sizeof(request), RTA_SRC,
+            bound, width)) return 0;
+    }
+    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+    if (fd < 0) return 0;
+    struct timeval timeout = {0, 50000};
+    struct sockaddr_nl kernel = {0}, sender = {0};
+    kernel.nl_family = AF_NETLINK;
+    socklen_t length = sizeof(sender);
+    union {
+        struct nlmsghdr align;
+        uint8_t bytes[8192];
+    } reply;
+    int allowed = 0;
+    if (!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        sendto(fd, &request, request.header.nlmsg_len, 0,
+            (struct sockaddr *)&kernel, sizeof(kernel)) ==
+            (ssize_t)request.header.nlmsg_len) {
+        ssize_t n = recvfrom(fd, reply.bytes, sizeof(reply.bytes), 0,
+            (struct sockaddr *)&sender, &length);
+        if (n > 0 && length == sizeof(sender) && !sender.nl_pid) {
+            int remaining = (int)n;
+            for (struct nlmsghdr *h = (struct nlmsghdr *)reply.bytes;
+                NLMSG_OK(h, remaining); h = NLMSG_NEXT(h, remaining)) {
+                if (h->nlmsg_seq != 1 || h->nlmsg_type != RTM_NEWROUTE ||
+                    h->nlmsg_len < NLMSG_LENGTH(sizeof(struct rtmsg))) continue;
+                struct rtmsg *route = NLMSG_DATA(h);
+                if (route->rtm_family != request.route.rtm_family ||
+                    route->rtm_type != RTN_UNICAST) continue;
+                int left = RTM_PAYLOAD(h);
+                unsigned output = 0;
+                int gateway = 0;
+                for (struct rtattr *a = RTM_RTA(route); RTA_OK(a, left);
+                    a = RTA_NEXT(a, left)) {
+                    if (a->rta_type == RTA_OIF &&
+                        RTA_PAYLOAD(a) == sizeof(output))
+                        memcpy(&output, RTA_DATA(a), sizeof(output));
+                    if (a->rta_type == RTA_GATEWAY ||
+                        a->rta_type == RTA_MULTIPATH ||
+                        a->rta_type == RTA_VIA) gateway = 1;
+                }
+                allowed = !left && !gateway && output == index;
+                break;
+            }
+        }
+    }
+    close(fd);
+    return allowed;
+}
+#elif defined(__APPLE__)
+/**
+ * Query the selected Darwin route without transmitting a peer datagram.
+ * @return Nonzero for a direct route through the matching interface.
+ */
+static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
+    int wildcard, unsigned index) {
+    (void)bound;
+    (void)wildcard;
+    if (!index) return 0;
+    struct {
+        struct rt_msghdr header;
+        union {
+            struct sockaddr_in v4;
+            struct sockaddr_in6 v6;
+        } destination;
+    } request = {0};
+    size_t width;
+    if (candidate->family == 4) {
+        request.destination.v4.sin_len = sizeof(struct sockaddr_in);
+        request.destination.v4.sin_family = AF_INET;
+        memcpy(&request.destination.v4.sin_addr, candidate->address, 4);
+        width = sizeof(struct sockaddr_in);
+    } else {
+        request.destination.v6.sin6_len = sizeof(struct sockaddr_in6);
+        request.destination.v6.sin6_family = AF_INET6;
+        memcpy(&request.destination.v6.sin6_addr, candidate->address, 16);
+        width = sizeof(struct sockaddr_in6);
+    }
+    request.header.rtm_msglen = (unsigned short)(sizeof(request.header) + width);
+    request.header.rtm_version = RTM_VERSION;
+    request.header.rtm_type = RTM_GET;
+    request.header.rtm_addrs = RTA_DST;
+    request.header.rtm_pid = getpid();
+    request.header.rtm_seq = 1;
+    int fd = socket(PF_ROUTE, SOCK_RAW, 0);
+    if (fd < 0) return 0;
+    struct timeval timeout = {0, 50000};
+    union {
+        struct rt_msghdr align;
+        uint8_t bytes[4096];
+    } reply;
+    int allowed = 0;
+    if (!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
+        write(fd, &request, request.header.rtm_msglen) ==
+            (ssize_t)request.header.rtm_msglen) {
+        for (unsigned i = 0; i < 4; ++i) {
+            ssize_t n = read(fd, reply.bytes, sizeof(reply.bytes));
+            if (n < (ssize_t)sizeof(struct rt_msghdr)) break;
+            struct rt_msghdr *h = (struct rt_msghdr *)reply.bytes;
+            if (h->rtm_version != RTM_VERSION || h->rtm_type != RTM_GET ||
+                h->rtm_pid != request.header.rtm_pid || h->rtm_seq != 1)
+                continue;
+            allowed = h->rtm_msglen <= n && !h->rtm_errno &&
+                h->rtm_index == index && (h->rtm_flags & RTF_UP) &&
+                !(h->rtm_flags & (RTF_GATEWAY | RTF_REJECT | RTF_BLACKHOLE));
+            break;
+        }
+    }
+    close(fd);
+    return allowed;
+}
+#else
+/**
+ * Fail closed on systems without a supported route query.
+ * @return Zero.
+ */
+static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
+    int wildcard, unsigned index) {
+    (void)candidate;
+    (void)bound;
+    (void)wildcard;
+    (void)index;
+    return 0;
+}
+#endif
+
+typedef struct {
+    redp2p_candidate candidate;
+    uint8_t bound[16];
+    int wildcard;
+    int local;
+    int allowed;
+    int forbidden;
+} destination_policy;
+
+/**
+ * Check one interface without accepting an arbitrary routed private address.
+ * @return void.
+ */
+static void check_interface(destination_policy *policy,
+    const uint8_t *address, unsigned prefix, unsigned index) {
+    int match = redp2p_candidate_prefix(&policy->candidate, address, prefix);
+    if (match < 0) {
+        policy->forbidden = 1;
+        return;
+    }
+    size_t width = policy->candidate.family == 4 ? 4 : 16;
+    if (!match || !policy->local || policy->allowed ||
+        (!policy->wildcard && memcmp(policy->bound, address, width))) return;
+    if (!memcmp(policy->candidate.address, address, width) ||
+        on_link(&policy->candidate, policy->bound, policy->wildcard, index))
+        policy->allowed = 1;
+}
+
+#ifndef _WIN32
+/**
+ * Convert an interface netmask into a contiguous prefix length.
+ * @return Zero for an invalid or empty prefix.
+ */
+static unsigned mask_prefix(const uint8_t *mask, unsigned width) {
+    unsigned prefix = 0;
+    int end = 0;
+    for (unsigned i = 0; i < width * 8; ++i) {
+        if (mask[i / 8] & (0x80u >> (i % 8))) {
+            if (end) return 0;
+            ++prefix;
+        } else end = 1;
+    }
+    return prefix;
+}
+
+/**
+ * Borrow the numeric bytes of an interface address.
+ * @return Address bytes or NULL.
+ */
+static const uint8_t *interface_bytes(const struct sockaddr *address,
+    int family) {
+    if (!address || address->sa_family != family) return NULL;
+    if (family == AF_INET)
+        return (const uint8_t *)&((const struct sockaddr_in *)address)->sin_addr;
+    return (const uint8_t *)&((const struct sockaddr_in6 *)address)->sin6_addr;
+}
+#endif
+
+#ifdef __ANDROID__
+/**
+ * Inspect IPv4 interface prefixes on older Android without getifaddrs.
+ * @return Nonzero when enumeration succeeded.
+ */
+static int check_legacy(destination_policy *policy, int family) {
+    if (family != AF_INET) return 0;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    struct ifreq *entries = malloc(65536);
+    if (!entries) {
+        close(fd);
+        return 0;
+    }
+    struct ifconf config = {0};
+    config.ifc_len = 65536;
+    config.ifc_req = entries;
+    int ok = !ioctl(fd, SIOCGIFCONF, &config) && config.ifc_len >= 0 &&
+        config.ifc_len < 65536;
+    if (ok) {
+        size_t count = (size_t)config.ifc_len / sizeof(*entries);
+        for (size_t i = 0; i < count; ++i) {
+            struct ifreq flags = entries[i], mask = entries[i];
+            struct ifreq index = entries[i];
+            if (ioctl(fd, SIOCGIFFLAGS, &flags) ||
+                !(flags.ifr_flags & IFF_UP) ||
+                ioctl(fd, SIOCGIFNETMASK, &mask) ||
+                ioctl(fd, SIOCGIFINDEX, &index)) continue;
+            const uint8_t *a = interface_bytes(&entries[i].ifr_addr, family);
+            const uint8_t *m = interface_bytes(&mask.ifr_netmask, family);
+            if (a && m) check_interface(policy, a, mask_prefix(m, 4),
+                (unsigned)index.ifr_ifindex);
+        }
+    }
+    free(entries);
+    close(fd);
+    return ok;
+}
+#endif
+
+/**
+ * Evaluate the current local interface and route context for a destination.
+ * @return Nonzero for an eligible numeric destination.
+ */
+int redp2p_candidate_destination(const redp2p_direct *direct,
+    const redp2p_udp_endpoint *endpoint) {
+    destination_policy policy = {0};
+    redp2p_udp_endpoint local;
+    if (!endpoint || !memchr(endpoint->host, 0, sizeof(endpoint->host)) ||
+        redp2p_direct_local(direct, &local)) return 0;
+    int family = address_parse(endpoint->host, policy.candidate.address);
+    if (family == AF_UNSPEC ||
+        address_parse(local.host, policy.bound) != family) return 0;
+    policy.candidate.family = family == AF_INET ? 4 : 6;
+    policy.candidate.type = REDP2P_HOST;
+    policy.candidate.port = endpoint->port;
+    if (!redp2p_candidate_valid(&policy.candidate)) return 0;
+    static const uint8_t zero[16] = {0};
+    policy.wildcard = !memcmp(policy.bound, zero, sizeof(zero));
+    policy.local = redp2p_candidate_local(&policy.candidate);
+#ifdef _WIN32
+    ULONG size = 16384, status = ERROR_BUFFER_OVERFLOW;
+    IP_ADAPTER_ADDRESSES *adapters = NULL;
+    for (unsigned i = 0; i < 3 && size && size <= ADAPTER_LIMIT; ++i) {
+        adapters = malloc(size);
+        if (!adapters) return 0;
+        status = GetAdaptersAddresses((ULONG)family,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER, NULL, adapters, &size);
+        if (status != ERROR_BUFFER_OVERFLOW) break;
+        free(adapters);
+        adapters = NULL;
+    }
+    if (status != NO_ERROR || !adapters) {
+        free(adapters);
+        return 0;
+    }
+    for (IP_ADAPTER_ADDRESSES *a = adapters; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp) continue;
+        unsigned index = family == AF_INET ? a->IfIndex : a->Ipv6IfIndex;
+        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress;
+            u; u = u->Next) {
+            if (u->DadState != IpDadStatePreferred &&
+                u->DadState != IpDadStateDeprecated) continue;
+            const struct sockaddr *sa = u->Address.lpSockaddr;
+            if (!sa || sa->sa_family != family) continue;
+            const uint8_t *bytes = family == AF_INET ?
+                (const uint8_t *)&((const struct sockaddr_in *)sa)->sin_addr :
+                (const uint8_t *)&((const struct sockaddr_in6 *)sa)->sin6_addr;
+            check_interface(&policy, bytes, u->OnLinkPrefixLength, index);
+        }
+    }
+    free(adapters);
+#else
+    struct ifaddrs *addresses = NULL;
+#ifdef __ANDROID__
+    int (*get_addresses)(struct ifaddrs **) = NULL;
+    void (*free_addresses)(struct ifaddrs *) = NULL;
+    void *get_symbol = dlsym(RTLD_DEFAULT, "getifaddrs");
+    void *free_symbol = dlsym(RTLD_DEFAULT, "freeifaddrs");
+    if (get_symbol && free_symbol) {
+        memcpy(&get_addresses, &get_symbol, sizeof(get_addresses));
+        memcpy(&free_addresses, &free_symbol, sizeof(free_addresses));
+    }
+    if (!get_addresses || get_addresses(&addresses)) {
+        if (!check_legacy(&policy, family)) return 0;
+        return !policy.forbidden && (!policy.local || policy.allowed);
+    }
+#else
+    if (getifaddrs(&addresses)) return 0;
+#endif
+    for (struct ifaddrs *a = addresses; a; a = a->ifa_next) {
+        if (!(a->ifa_flags & IFF_UP)) continue;
+        const uint8_t *address = interface_bytes(a->ifa_addr, family);
+        const uint8_t *mask = interface_bytes(a->ifa_netmask, family);
+        if (!address || !mask) continue;
+        unsigned index = if_nametoindex(a->ifa_name);
+        check_interface(&policy, address,
+            mask_prefix(mask, family == AF_INET ? 4 : 16), index);
+        if (a->ifa_flags & IFF_POINTOPOINT) {
+            const uint8_t *peer = interface_bytes(a->ifa_dstaddr, family);
+            size_t width = family == AF_INET ? 4 : 16;
+            if (peer && policy.local && !memcmp(peer,
+                policy.candidate.address, width) &&
+                (policy.wildcard || !memcmp(policy.bound, address, width)) &&
+                on_link(&policy.candidate, policy.bound, policy.wildcard,
+                    index)) policy.allowed = 1;
+        }
+    }
+#ifdef __ANDROID__
+    free_addresses(addresses);
+#else
+    freeifaddrs(addresses);
+#endif
+#endif
+    return !policy.forbidden && (!policy.local || policy.allowed);
+}
+
+/**
  * Collect an interface address only when it matches the socket family.
  * @return void.
  */
@@ -109,7 +534,11 @@ static void append_address(redp2p_registration *registration,
     if (!inet_ntop(family, bytes, endpoint.host, sizeof(endpoint.host)))
         return;
     endpoint.port = registration->port;
-    (void)redp2p_candidate_add(registration, &endpoint, REDP2P_HOST);
+    size_t count = registration->count;
+    if (!redp2p_candidate_add(registration, &endpoint, REDP2P_HOST) &&
+        registration->count > count &&
+        !redp2p_candidate_local(&registration->candidates[count]))
+        registration->count = count;
 }
 
 #ifdef _WIN32

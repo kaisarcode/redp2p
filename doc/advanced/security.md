@@ -89,6 +89,11 @@ ID, independent counters and replay state. Invalid retained trust fails
 authentication rather than silently falling back to first enrollment.
 Candidate
 advertisements and provisional observations do not authorize payload.
+Public advertised endpoints must match index-observed STUN evidence;
+private candidates must match the receiving peer's current on-link
+interface and route policy. Raw public observations cannot introduce new
+endpoints, and protected observations cannot introduce a new public IP.
+An eligible local address still does not prove remote ownership.
 A protected challenge response must match the live token and its
 numeric UDP source before the route is selected.
 

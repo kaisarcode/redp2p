@@ -78,6 +78,9 @@ static int live(const redp2p_route *route) {
 static int send_record(redp2p_route *route,
     const redp2p_udp_endpoint *destination, uint8_t kind,
     const void *body, size_t length) {
+    if (!route->endpoint.port &&
+        !redp2p_candidate_destination(route->direct, destination))
+        return KC_REDP2P_EINVAL;
     void *wire = NULL;
     size_t size = 0;
     int rc = redp2p_record_seal(route->peer, kind, body, length,
@@ -115,6 +118,8 @@ int redp2p_route_probe(redp2p_route *route,
     redp2p_route_check next = {0};
     rc = canonical(route, destination, &next.endpoint);
     if (rc) return rc;
+    if (!redp2p_candidate_destination(route->direct, &next.endpoint))
+        return KC_REDP2P_EINVAL;
     size_t slot = REDP2P_ROUTE_LIMIT;
     for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i) {
         redp2p_route_check *check = &route->checks[i];
@@ -173,6 +178,9 @@ int redp2p_route_input(redp2p_route *route,
     rc = canonical(route, source, &endpoint);
     if (rc) return rc;
     if (route->endpoint.port && !same(&route->endpoint, &endpoint))
+        return KC_REDP2P_EAUTH;
+    if (!route->endpoint.port &&
+        !redp2p_candidate_destination(route->direct, &endpoint))
         return KC_REDP2P_EAUTH;
     uint64_t received = route->peer->received, replay = route->peer->replay;
     uint8_t type = 0;

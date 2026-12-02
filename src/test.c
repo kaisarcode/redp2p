@@ -6086,6 +6086,48 @@ static int candidate_add_case(void) {
 }
 
 /**
+ * Verify prefix boundaries, private destination filtering and family checks.
+ * @return Nonzero on success.
+ */
+static int destination_policy_case(void) {
+    redp2p_candidate c = {REDP2P_HOST, 4, 1234, {192, 168, 1, 42}};
+    const uint8_t lan[16] = {192, 168, 1, 7};
+    const uint8_t other[16] = {192, 168, 2, 7};
+    if (redp2p_candidate_prefix(&c, lan, 24) != 1 ||
+        redp2p_candidate_prefix(&c, other, 24) ||
+        redp2p_candidate_prefix(&c, lan, 0) ||
+        redp2p_candidate_prefix(&c, lan, 33)) return 0;
+    c.address[3] = 255;
+    if (redp2p_candidate_prefix(&c, lan, 24) != -1) return 0;
+    c.address[3] = 0;
+    if (redp2p_candidate_prefix(&c, lan, 24) != -1) return 0;
+    c.address[3] = 6;
+    if (redp2p_candidate_prefix(&c, lan, 31) != 1) return 0;
+    c = (redp2p_candidate){REDP2P_HOST, 6, 1234, {0xfd, 1, 2, 3}};
+    uint8_t v6[16] = {0xfd, 1, 2, 3};
+    v6[15] = 2;
+    if (redp2p_candidate_prefix(&c, v6, 64) != 1) return 0;
+    v6[3] = 4;
+    if (redp2p_candidate_prefix(&c, v6, 64) ||
+        redp2p_candidate_prefix(&c, v6, 129)) return 0;
+    redp2p_direct *direct = NULL;
+    redp2p_registration local = {"policy", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint endpoint;
+    redp2p_udp_endpoint loopback = {"127.0.0.1", 1234};
+    redp2p_udp_endpoint multicast = {"224.0.0.1", 1234};
+    redp2p_udp_endpoint wrong_family = {"fd00::1", 1234};
+    int ok = !redp2p_direct_open(&direct, NULL, 0, NULL, 0) &&
+        !redp2p_candidates_collect(direct, &local) && local.count &&
+        !redp2p_candidate_endpoint(&local.candidates[0], &endpoint) &&
+        redp2p_candidate_destination(direct, &endpoint) &&
+        !redp2p_candidate_destination(direct, &loopback) &&
+        !redp2p_candidate_destination(direct, &multicast) &&
+        !redp2p_candidate_destination(direct, &wrong_family);
+    redp2p_direct_close(direct);
+    return ok;
+}
+
+/**
  * Verify candidate snapshots use the actual socket and replace stale data.
  * @return Nonzero on success.
  */
@@ -6173,14 +6215,19 @@ static int session_dispatch_case(void) {
     redp2p_sessions *sessions = NULL;
     redp2p_registration remote = {"session", KC_REDP2P_UDP, 1234, 1,
         {{REDP2P_HOST, 4, 1234, {10, 1, 2, 3}}}};
-    redp2p_udp_endpoint source = {"10.1.2.4", 2345};
-    redp2p_udp_endpoint advertised = {"10.1.2.3", 1234};
+    redp2p_udp_endpoint source, advertised;
+    redp2p_udp_endpoint forged = {"198.51.100.99", 2345};
     redp2p_udp_endpoint route;
     redp2p_candidate_paths paths;
     int ok = 0;
     memcpy(wire + 4, first, 32);
     if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
-        redp2p_sessions_open(&sessions, direct,
+        redp2p_candidates_collect(direct, &remote) || !remote.count ||
+        redp2p_candidate_endpoint(&remote.candidates[0], &advertised))
+        goto done;
+    source = advertised;
+    source.port = advertised.port == 65535 ? 65534 : advertised.port + 1;
+    if (redp2p_sessions_open(&sessions, direct,
             REDP2P_SESSION_PUBLISHER, 1) ||
         redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 100)
             != KC_REDP2P_NOT_FOUND ||
@@ -6201,19 +6248,22 @@ static int session_dispatch_case(void) {
     if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101)
         != KC_REDP2P_NOT_FOUND) goto done;
     memcpy(wire + 4, first, 32);
-    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 102) ||
+    if (redp2p_sessions_input(sessions, &forged, wire, sizeof(wire), 102)
+            != KC_REDP2P_EAUTH ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 102) ||
         redp2p_sessions_route(sessions, first, 102, &route) ||
         route.port != source.port ||
         redp2p_sessions_input(sessions, &advertised, wire, sizeof(wire), 103) ||
         redp2p_sessions_route(sessions, first, 103, &route) ||
         strcmp(route.host, advertised.host) || route.port != advertised.port ||
         redp2p_sessions_paths(sessions, first, 103, &paths) ||
-        paths.observed_count != 2 || paths.advertised.count != 1 ||
+        paths.observed_count != 2 || paths.advertised.count != remote.count ||
         redp2p_sessions_update(sessions, first, &remote, 104) ||
         redp2p_sessions_route(sessions, first, 104, &route) ||
         route.port != advertised.port) goto done;
-    remote.port = 4321;
-    remote.candidates[0].port = remote.port;
+    remote.port = remote.port == 65535 ? 65534 : remote.port + 1;
+    for (size_t i = 0; i < remote.count; ++i)
+        remote.candidates[i].port = remote.port;
     if (redp2p_sessions_update(sessions, first, &remote, 105) ||
         redp2p_sessions_route(sessions, first, 105, &route)
             != KC_REDP2P_NOT_FOUND ||
@@ -9548,6 +9598,7 @@ int main(int argc, char **argv) {
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
         {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},
         {"candidates: numeric validation and capacity", candidate_add_case},
+        {"candidates: on-link destination policy", destination_policy_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},
         {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},

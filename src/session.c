@@ -124,6 +124,31 @@ redp2p_direct *redp2p_sessions_direct(redp2p_sessions *sessions) {
 }
 
 /**
+ * Authorize an observed source against the advertised mapping and the
+ * current local route policy. A protected source may use a different
+ * port on the verified public IP; a raw public observation cannot.
+ * @return Nonzero when eligible for pre-verification traffic.
+ */
+static int destination_allowed(const redp2p_sessions *sessions,
+    const pending_session *item, const redp2p_udp_endpoint *endpoint,
+    int protected) {
+    redp2p_registration address = {0};
+    if (redp2p_candidate_add(&address, endpoint, REDP2P_HOST) ||
+        !redp2p_candidate_destination(sessions->direct, endpoint)) return 0;
+    const redp2p_candidate *source = &address.candidates[0];
+    if (redp2p_candidate_local(source)) return 1;
+    const redp2p_registration *remote = &item->paths.advertised;
+    for (size_t i = 0; i < remote->count; ++i) {
+        const redp2p_candidate *candidate = &remote->candidates[i];
+        if (candidate->type == REDP2P_REFLEXIVE &&
+            candidate->family == source->family &&
+            !memcmp(candidate->address, source->address, 16) &&
+            (protected || candidate->port == source->port)) return 1;
+    }
+    return 0;
+}
+
+/**
  * Validate and prepare a snapshot without mutating an existing session.
  * @return Status.
  */
@@ -138,6 +163,9 @@ static int prepare(const redp2p_sessions *sessions,
     for (size_t i = 0; i < remote->count; ++i) {
         const redp2p_candidate *candidate = &remote->candidates[i];
         if (candidate->family != sessions->family) continue;
+        if (candidate->type == REDP2P_HOST &&
+            (!redp2p_candidate_local(candidate) ||
+                candidate->port != remote->port)) continue;
         status = redp2p_candidate_endpoint(candidate,
             &next->targets[next->count]);
         if (status) return status;
@@ -288,6 +316,8 @@ int redp2p_sessions_input(redp2p_sessions *sessions,
     if (!memchr(source->host, 0, sizeof(source->host)) ||
         (strchr(source->host, ':') ? 6 : 4) != sessions->family)
         return KC_REDP2P_EINVAL;
+    if (!destination_allowed(sessions, item, source, 0))
+        return KC_REDP2P_EAUTH;
     return redp2p_candidates_observe(&item->paths, source);
 }
 
@@ -306,6 +336,8 @@ static void receive_record(dispatch_context *dispatch,
     if (item->failure || !item->route.peer ||
         (!item->route.endpoint.port && dispatch->now >= item->expires))
         return;
+    if (!item->route.endpoint.port &&
+        !destination_allowed(sessions, item, source, 1)) return;
     uint8_t kind;
     void *body = NULL;
     size_t length = 0;
@@ -387,6 +419,14 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
         if (!count) continue;
         item->cursor %= count;
         ++sent;
+        const redp2p_udp_endpoint *destination = item->route.peer ?
+            &candidates[item->cursor] : &item->targets[item->cursor];
+        if (!destination_allowed(sessions, item, destination,
+            item->route.peer != NULL)) {
+            item->cursor = (item->cursor + 1) % count;
+            item->next = item->cursor ? now : deadline(now, PROBE_INTERVAL);
+            continue;
+        }
         if (item->route.peer) {
             status = redp2p_route_probe(&item->route,
                 &candidates[item->cursor], now);
@@ -443,14 +483,22 @@ int redp2p_sessions_route(const redp2p_sessions *sessions,
     if (!item->paths.observed_count) return KC_REDP2P_NOT_FOUND;
     for (size_t i = 0; i < item->count; ++i) {
         for (size_t j = 0; j < item->paths.observed_count; ++j) {
-            if (same_endpoint(&item->targets[i], &item->paths.observed[j])) {
+            if (same_endpoint(&item->targets[i], &item->paths.observed[j]) &&
+                destination_allowed(sessions, item, &item->paths.observed[j],
+                    item->route.peer != NULL)) {
                 *out = item->paths.observed[j];
                 return KC_REDP2P_OK;
             }
         }
     }
-    *out = item->paths.observed[0];
-    return KC_REDP2P_OK;
+    for (size_t i = 0; i < item->paths.observed_count; ++i) {
+        if (destination_allowed(sessions, item, &item->paths.observed[i],
+            item->route.peer != NULL)) {
+            *out = item->paths.observed[i];
+            return KC_REDP2P_OK;
+        }
+    }
+    return KC_REDP2P_NOT_FOUND;
 }
 
 /**

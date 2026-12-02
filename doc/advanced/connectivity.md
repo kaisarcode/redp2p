@@ -35,6 +35,18 @@ candidates require a successful Binding transaction. A TCP index source
 address and a declared UDP port are not proof of UDP reachability.
 Session authentication and direct candidate checks precede delivery.
 
+Host advertisements contain only private or shared local-network addresses
+and use the declared socket port. Public advertisements require the exact
+index-observed reflexive mapping. Before probing a local destination, the
+receiver checks its current active interface prefixes and selected on-link
+route, rejecting gateway routes and IPv4 subnet network/broadcast edges.
+The same policy applies to observed sources and challenge responses; raw
+public observations must match the verified endpoint, while authenticated
+observations may use another port on that verified IP. The sender checks
+eligibility again at each pre-verification transmission. A failed local
+route lookup denies the private destination rather than relaxing policy.
+LAN selection requires no configuration.
+
 ## Private STUN authorization and activation
 
 The index binds a separate UDP listener through libnetl and passes a borrowed
