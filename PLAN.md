@@ -1,0 +1,291 @@
+# Persistent identity and contract management
+
+## Objective
+
+Assign ordinary publication identifiers at the index and retain their
+Pact ownership independently of publication availability. Preserve
+explicitly configured VIP names. Reuse existing contracts across
+process restarts and provide uniform local contract management in the
+three existing CLI roles.
+
+This is the implementation plan. The current released interface remains
+documented in [CLI reference](doc/cli.md) until each change is implemented.
+
+## CLI contract
+
+```text
+redp2p idx [HOST:PORT] [options]
+redp2p idx -l|--list
+redp2p idx ID -d|--delete
+redp2p pub HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
+redp2p pub ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
+redp2p pub -l|--list
+redp2p pub ID@HOST[:PORT] -d|--delete
+redp2p con ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
+redp2p con -l|--list
+redp2p con ID@HOST[:PORT] -d|--delete
+```
+
+Retain only the verbs idx, pub and con. List and delete select the same
+semantic operation in the role's local contract store. Management calls
+do not require transport arguments or open a network listener. Reject
+mixed execution and management options. Retain existing global help and
+version behavior, role help and transport configuration.
+
+An index authority has implicit HTTPS and port 443. Canonicalize it
+consistently before indexing local contracts; keep different authorities
+and nondefault ports distinct. Use the existing alphanumeric ID grammar.
+Do not introduce local aliases, an identity option or a separate
+revocation verb.
+
+A publisher's successful readiness line is its complete usable
+ID@index address. Index and consumer readiness remain port=N. All
+addresses printed by the publisher are accepted directly by the consumer
+and by publisher resume and deletion. Diagnostics remain on stderr.
+
+Publisher and consumer list operations print one stored ID@index per
+line, in deterministic order, including offline contracts. Index list
+prints ID, online or offline, and public or vip, including unused VIP
+reservations. Empty listings succeed without output. Unknown contracts
+and storage failures return explicit failure statuses.
+
+## Ordinary publication
+
+```sh
+redp2p pub index.example.com --tcp 8080
+```
+
+The index assigns an identifier using operating-system entropy. Use
+128 random bits encoded as lowercase hexadecimal with an r prefix.
+Reserve that grammar for generated IDs and reject it in VIP
+configuration. Check collision and capacity atomically against the
+persistent registry before issuing an invitation. An entropy failure
+fails closed.
+
+A bare authority explicitly requests a new identity, even if other
+contracts exist locally for that authority. Multiple services may
+therefore use independent identities without extra naming options.
+
+The initial admission policy applies to new identities, including the
+configured global password and registration proof of work. Bind the
+assigned ID to the confirmed Pact relationship and commit the durable
+ownership before reporting readiness. Do not accept a caller-selected
+ordinary identifier in any admission request.
+
+For example, a successful publisher may print:
+
+```text
+r7f2a91c8b304e682a71d9c60f34e85a2@index.example.com
+```
+
+Reopen that identity explicitly:
+
+```sh
+redp2p pub r7f2a91c8b304e682a71d9c60f34e85a2@index.example.com --tcp 8080
+```
+
+Resume authenticates with the existing Pact contract. Do not reapply
+initial enrollment, generate a replacement ID or disclose credentials.
+An unknown, locally deleted or remotely revoked ordinary identity
+fails rather than becoming a new registration.
+
+## VIP publication
+
+Only the index administrator defines named VIP reservations:
+
+```sh
+redp2p idx 127.0.0.1:8002 --url https://index.example.com --vip storage:example-password
+```
+
+A publisher uses a reservation that already exists:
+
+```sh
+redp2p pub storage@index.example.com --tcp 8081 --pass example-password
+```
+
+The password authorizes use of that specific reserved name. It does
+not create the reservation. A global password cannot authorize a
+requested name. A confirmed existing owner resumes through Pact;
+neither a correct password nor a second process may displace an
+existing owner silently. Reservation and ownership are separate.
+
+Retain reservation definitions across index restarts. Reconcile
+explicit administrator configuration with durable reservations without
+silently changing ownership or replacing credentials. Remove a VIP
+reservation only through explicit index administration. Deleting its
+current owner contract leaves the reserved name available for
+subsequent authorized use. An offline reservation remains in the
+index listing.
+
+## Consumer contracts
+
+```sh
+redp2p con storage@index.example.com --tcp 9000
+redp2p con --list
+redp2p con storage@index.example.com --delete
+```
+
+On first successful peer enrollment, persist the relationship between
+the canonical publisher address and the peer Pact UIDs at both ends.
+The consumer retains one contract per publisher address. The publisher
+retains independent peer contracts; the consumer does not acquire a
+public publication ID merely by consuming.
+
+A subsequent connection uses the known peer contract, with a fresh
+authenticated channel context, rather than a new Pact invitation.
+The index's authenticated publisher ownership binds the address to the
+correct publisher during initial enrollment. A known but invalid peer
+contract must fail authentication without a silent trust reset. A
+consumer that explicitly deletes its local contract can perform a new
+first-use enrollment, subject to publisher admission policy.
+
+Persistent trust does not define application identity, authorization,
+user accounts or pairing UX. QR codes and application secrets belong
+to applications. Keep independent peer channel protection, transport
+and lifecycle behavior.
+
+## Lifetime and revocation
+
+Separate durable index ownership, local publisher identities, durable
+peer trust, live publication leases, pending rendezvous and live
+channels. Only explicit contract deletion revokes durable trust.
+Process close, index shutdown, network interruption, lease expiry,
+mapping expiry and channel close retire transient state only.
+
+Ordinary IDs remain allocated while offline. A resumed publication
+obtains new mapping evidence and STUN credentials and cannot be
+discovered until activated. Permit at most one active publication
+per identity. Existing transient grants and channel states must not
+be reused across new sessions.
+
+Deletion is scoped to the local role and exact contract:
+- Index: revoke the selected publisher ownership, immediately remove
+    its active publication and pending rendezvous, and preserve a VIP
+    reservation if one exists.
+- Publisher: revoke its selected local publisher contract and retire
+    dependent live local publication and peer state.
+- Consumer: revoke its selected local peer contract and close dependent
+    local connections.
+
+The other endpoint may retain a stale contract after unilateral
+deletion. It cannot authenticate against a revoked Pact relationship.
+A local publisher deletion does not free the index's persistent
+allocation; the index administrator can remove that orphan explicitly.
+Direct channels already established at other endpoints are independent
+of the index; index revocation immediately prevents new signaling.
+
+When a role is running, serialize management mutations through the
+local owner and reflect them in live state. Use protected local IPC
+or an equivalent owner-mediated mechanism. Do not expose management
+over the public signaling endpoint. Offline management uses the same
+persistent store and exclusive mutation discipline. Index list must
+report current availability from the live owner, or offline when no
+owner exists, rather than persisting a stale online flag.
+
+## Persistence and composition
+
+Use the existing role-scoped Pact stores for cryptographic material.
+Maintain REDP2P address-to-relationship metadata beside each role's
+store, using the same secure scope and effective override rules.
+Do not read Pact's private file formats or expose dependency types in
+the public API.
+
+Use the pinned libkv public API for bounded metadata representation
+and snapshots. It provides in-memory collections and serialization,
+not filesystem transactions. REDP2P owns secure portable persistence,
+exclusive ownership, cross-process coordination and crash recovery.
+Reuse existing dependencies unchanged. If an independent missing
+capability requires a dependency change, obtain separate approval.
+
+Persist role, canonical index authority where applicable, ID, Pact
+UIDs, and relationship type and state. Never store raw admission
+passwords in contract listings or duplicate Pact key material.
+Preserve VIP policy securely as administrator-owned configuration.
+Validate format version, sizes, ownership and every record on restore.
+
+Commit metadata and Pact changes with recoverable intermediate states.
+An interrupted enrollment must not become a confirmed owner or leak
+unbounded reservations. A confirmed owner must survive a lost reply.
+Use durable revocation markers before removing keys so a crash cannot
+resurrect revoked authority. Reconcile incomplete records and orphaned
+credentials without removing valid unrelated contracts. Fail closed
+on corrupt, unsafe or inaccessible storage. Do not silently create
+a new identity when a previously known contract cannot be restored.
+
+Apply platform-correct private permissions, no symlink traversal,
+bounded allocations, atomic replacement and durable writes. Concurrent
+writers and process crashes must not lose unrelated contracts. Use
+separate role scopes and reject conflicting live index owners using
+the same index store.
+
+## Signaling and security
+
+Split registration admission and persistent ownership from transient
+grant admission. Extend the private protocol coherently on both sides.
+An assigned ID is bound to the exact Pact confirmation. Resume uses a
+fresh index challenge and a new authenticated session context bound to
+the persistent owner, requested publication and protocol.
+
+Bind every subsequent protected control exchange to that context.
+Do not reuse old sequences, cached replies, STUN generations or peer
+replay windows across sessions or index restarts. Preserve exact retries
+within one context and use bounded recoverable initial enrollment and
+resume operations. Prove UDP reachability through the existing private
+STUN policy before discovery or rendezvous admission.
+
+Peer resume similarly proves both persistent Pact endpoints against a
+fresh context and the current authenticated rendezvous. Retain fresh
+channel IDs and independent replay protection. An untrusted consumer
+cannot access another peer contract or pending slot. Verify existing
+relationships before admitting application traffic.
+
+Enforce separate limits for persistent identities, active publications,
+pending connections, challenges, caches and peer contracts. Proposed
+initial index identity limit: 4096. Retain the existing 512 publication
+and 4096 pending defaults. Reserve appropriate capacity for VIP owners.
+New identity admission must not exhaust resume capacity or allow
+unbounded offline allocations; apply bounded admission and storage
+budgets. Never expire a durable identity solely because it is offline.
+
+## Public API projection
+
+Keep the C library responsible for creation, reuse, listing and deletion.
+CLI and JavaScript delegate to these operations. Expose an immutable
+publication address from the successful publisher and publishing bridge
+handles. Retain existing open, close, send and callback semantics.
+Specify owned listing snapshots and explicit release in C.
+
+The JavaScript projection of the intended contract is:
+
+```javascript
+const first = await redp2p.publish({
+    index: "index.example.com",
+    protocol: "tcp"
+});
+const address = first.address;
+await first.close();
+const [id, index] = address.split("@");
+const publisher = await redp2p.publish({index, id, protocol: "tcp"});
+await publisher.close();
+const contracts = await redp2p.publisher.list();
+await redp2p.publisher.delete(address);
+const peers = await redp2p.consumer.list();
+await redp2p.consumer.delete(address);
+const identities = await redp2p.index.list();
+await redp2p.index.delete(id);
+```
+
+The administrative namespace spelling in the projection is provisional:
+preserve callable index, publish and consume entrypoints and use
+consistent list and delete semantics for every role. Management must
+work without opening a live transport handle. Preserve the distinction
+between local contract listings and the existing active discovery list.
+
+## Implementation sequence
+
+Implement in the order recorded in [TASKS.md](TASKS.md). Keep each
+increment coherent and test its real native behavior. Update reader
+documentation only with implemented interfaces. Validate the complete
+native and Wine matrices, JavaScript projections and distribution builds
+before accepting the feature. Retain the separate external STUN item
+in [TODO.md](TODO.md) without implementing it here.
