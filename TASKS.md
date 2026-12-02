@@ -10,6 +10,8 @@
     preservation. Pact's validated native/Wine suite covers storage
     concurrency, failed writes and unsafe paths. REDP2P integration
     suite validated by the user at `a96a95c4` (native and Wine).
+    The Base36 and case-insensitive identifier changes at `78d0763d`
+    were subsequently validated by the user.
 - [ ] Separate persistent index ownership and VIP reservations from active
     publication leases. Implement index-assigned ordinary IDs, atomic
     admission, durable confirmed enrollment, replay-safe resume and
@@ -21,6 +23,10 @@
     after revocation, and indefinite VIP retention. Test expiration
     boundaries, renewal, restart, disabled policy, clock rollback,
     failed revocation and rejection of expired ownership.
+    The private ownership registry and versioned activity metadata are
+    implemented with real Pact storage tests. Index wire admission,
+    lease integration, exclusive process ownership and resume remain
+    pending; do not mark this task complete yet.
 - [ ] Implement persistent publisher contracts, explicit resume by
     address and immutable address queries for publisher and bridge
     handles. Test multiple identities, close, restart, lost lease,

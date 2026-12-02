@@ -222,8 +222,8 @@ Store role, canonical index authority where applicable, ID, relationship
 kind, VIP flag and lifecycle phase in an exact bounded versioned binary
 record. Index ownership metadata also retains the last qualifying lease
 activity timestamp. Preserve compatibility with the metadata codec's
-existing record version or explicitly migrate it. Derive local and remote UIDs and cryptographic state from the
-Pact public inspection API. Never duplicate keys or store passwords
+existing record version or explicitly migrate it. Derive local and
+remote UIDs and cryptographic state from the Pact public inspection API. Never duplicate keys or store passwords
 in relationship metadata. Preserve VIP policy separately as
 administrator-owned configuration.
 

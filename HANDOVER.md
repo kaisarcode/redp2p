@@ -44,7 +44,7 @@ VIP reservations, wire registration, authenticated control and persisted
 metadata. Connection IDs and Pact UIDs retain their existing formats.
 The generator is tested independently; allocation against durable
 ownership and VIP reservations is part of the still-open second task.
-The identifier changes await local validation.
+The user confirmed local validation of `78d0763d`.
 
 ## Next increment
 
@@ -64,14 +64,24 @@ ownership. Startup and periodic maintenance reclaim expired ordinary
 IDs only after successful Pact revocation. VIP ownership and
 reservations remain indefinite. Expired contracts must fail resume
 without silent replacement. See the lifetime section in PLAN.md.
-This policy is planned, not yet implemented.
+The private ownership registry in src/ownership.c and src/ownership.h
+implements bounded allocations, reserved VIP names, prepared and
+confirmed ownership, durable activity, expiry sweeps and namespace
+release after successful Pact revocation. The RDP2 metadata codec
+stores UTC activity and reads legacy RDP1 records using Pact timestamps
+for index owners. Tests use real Pact relationships and explicit clock
+values. This module requires an exclusive role owner and serialized
+operations. Its integration into index admission, authenticated lease
+renewal, restart cleanup and the resume protocol is still pending.
+Do not expose the retention option before wiring its behavior.
 
 ## Validation
 
 The libpact release is published and its tag is verified. The first
-REDP2P task has been locally validated by the user. KCS, native/Wine
-tests and the build matrix for the identifier policy change remain
-pending. No REDP2P release metadata or tags have changed.
+REDP2P task and the identifier policy change have been locally
+validated by the user. The ownership registry and retention tests
+await KCS, builds and native/Wine execution. No REDP2P release
+metadata or tags have changed.
 
 ```sh
 git pull --ff-only origin slave

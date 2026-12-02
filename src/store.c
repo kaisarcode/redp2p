@@ -18,7 +18,8 @@
 #include <arpa/inet.h>
 #endif
 
-#define STORE_HEADER 11u
+#define STORE_HEADER_V1 11u
+#define STORE_HEADER 19u
 #define STORE_WIRE_MAX (STORE_HEADER + KC_REDP2P_ID_MAX + \
     REDP2P_STORE_AUTHORITY - 1u)
 
@@ -80,6 +81,7 @@ static int contract_valid(const redp2p_contract *c) {
         redp2p_id_normalize(id, c->id, strlen(c->id))) return 0;
     if (c->role == REDP2P_STORE_INDEX)
         return c->kind == REDP2P_CONTRACT_OWNER && !c->authority[0];
+    if (c->last_activity) return 0;
     if (c->role == REDP2P_STORE_CONSUMER &&
         c->kind != REDP2P_CONTRACT_PEER) return 0;
     if (c->role == REDP2P_STORE_PUBLISHER &&
@@ -101,7 +103,7 @@ static int encode(const redp2p_contract *c, uint8_t *wire, size_t *size) {
     char canonical[KC_REDP2P_ID_MAX + 1];
     if (redp2p_id_normalize(canonical, c->id, id))
         return KC_REDP2P_EINVAL;
-    memcpy(wire, "RDP1", 4);
+    memcpy(wire, "RDP2", 4);
     wire[4] = c->role;
     wire[5] = c->kind;
     wire[6] = c->phase;
@@ -109,6 +111,8 @@ static int encode(const redp2p_contract *c, uint8_t *wire, size_t *size) {
     wire[8] = (uint8_t)id;
     wire[9] = (uint8_t)(authority >> 8);
     wire[10] = (uint8_t)authority;
+    for (size_t i = 0; i < 8; ++i)
+        wire[11 + i] = (uint8_t)(c->last_activity >> (56 - 8 * i));
     memcpy(wire + STORE_HEADER, canonical, id);
     memcpy(wire + STORE_HEADER + id, c->authority, authority);
     *size = STORE_HEADER + id + authority;
@@ -121,21 +125,31 @@ static int encode(const redp2p_contract *c, uint8_t *wire, size_t *size) {
  */
 static int decode(const kc_pact_entry_t *entry, const uint8_t *wire,
     size_t size, redp2p_contract *out) {
-    if (size < STORE_HEADER || size > STORE_WIRE_MAX ||
-        memcmp(wire, "RDP1", 4)) return KC_REDP2P_ESTORE;
+    if (size < STORE_HEADER_V1 || size > STORE_WIRE_MAX)
+        return KC_REDP2P_ESTORE;
+    size_t header;
+    if (!memcmp(wire, "RDP1", 4)) header = STORE_HEADER_V1;
+    else if (!memcmp(wire, "RDP2", 4)) header = STORE_HEADER;
+    else return KC_REDP2P_ESTORE;
     size_t id = wire[8], authority = ((size_t)wire[9] << 8) | wire[10];
     if (id > KC_REDP2P_ID_MAX || authority >= REDP2P_STORE_AUTHORITY ||
-        size != STORE_HEADER + id + authority ||
-        memchr(wire + STORE_HEADER, 0, id + authority))
+        size != header + id + authority ||
+        memchr(wire + header, 0, id + authority))
         return KC_REDP2P_ESTORE;
     redp2p_contract c = {0};
     c.role = wire[4];
     c.kind = wire[5];
     c.phase = wire[6];
     c.vip = wire[7];
-    if (redp2p_id_normalize(c.id, (const char *)wire + STORE_HEADER, id))
+    if (header == STORE_HEADER) {
+        for (size_t i = 0; i < 8; ++i)
+            c.last_activity = (c.last_activity << 8) | wire[11 + i];
+    } else if (c.role == REDP2P_STORE_INDEX) {
+        c.last_activity = entry->timestamp;
+    }
+    if (redp2p_id_normalize(c.id, (const char *)wire + header, id))
         return KC_REDP2P_ESTORE;
-    memcpy(c.authority, wire + STORE_HEADER + id, authority);
+    memcpy(c.authority, wire + header + id, authority);
     memcpy(c.uid, entry->uid, sizeof(c.uid));
     memcpy(c.local, entry->local_uid, sizeof(c.local));
     c.pact_state = entry->state;
@@ -276,6 +290,54 @@ int redp2p_store_commit(kc_pact_t *trust, int role, const char *uid) {
     if (c.phase == REDP2P_CONTRACT_READY) return KC_REDP2P_OK;
     c.phase = REDP2P_CONTRACT_READY;
     return write_contract(trust, &c);
+}
+
+/**
+ * Commit a confirmed index owner with a durable inactivity baseline.
+ * @return Public status.
+ */
+int redp2p_store_owner_commit(kc_pact_t *trust, const char *uid,
+    uint64_t now) {
+    if (!now) return KC_REDP2P_EINVAL;
+    redp2p_contract c;
+    int rc = redp2p_store_get(trust, REDP2P_STORE_INDEX, uid, &c);
+    if (rc) return rc;
+    if (c.pact_state != KC_PACT_CONFIRMED ||
+        c.phase == REDP2P_CONTRACT_REVOKING) return KC_REDP2P_EAUTH;
+    if (c.phase == REDP2P_CONTRACT_READY && c.last_activity)
+        return KC_REDP2P_OK;
+    c.phase = REDP2P_CONTRACT_READY;
+    c.last_activity = now > c.last_activity ? now : c.last_activity;
+    return write_contract(trust, &c);
+}
+
+/**
+ * Persist the newest successful lease activity without shortening retention.
+ * @return Public status.
+ */
+int redp2p_store_owner_touch(kc_pact_t *trust, const char *uid,
+    uint64_t now) {
+    if (!now) return KC_REDP2P_EINVAL;
+    redp2p_contract c;
+    int rc = redp2p_store_get(trust, REDP2P_STORE_INDEX, uid, &c);
+    if (rc) return rc;
+    if (c.phase != REDP2P_CONTRACT_READY ||
+        c.pact_state != KC_PACT_CONFIRMED) return KC_REDP2P_EAUTH;
+    if (now <= c.last_activity) return KC_REDP2P_OK;
+    c.last_activity = now;
+    return write_contract(trust, &c);
+}
+
+/**
+ * Compare durable activity against the configured inactivity interval.
+ * @return Nonzero for an expired ordinary ready contract.
+ */
+int redp2p_store_owner_expired(const redp2p_contract *c,
+    uint64_t now, uint64_t retention) {
+    return c && c->role == REDP2P_STORE_INDEX && !c->vip &&
+        c->phase == REDP2P_CONTRACT_READY && retention &&
+        c->last_activity && now >= c->last_activity &&
+        now - c->last_activity >= retention;
 }
 
 /**

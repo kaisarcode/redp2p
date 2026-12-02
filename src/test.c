@@ -20,6 +20,7 @@
 #include "rate.h"
 #include "entropy.h"
 #include "store.h"
+#include "ownership.h"
 #include "session.h"
 #include "enrollment.h"
 #include "record.h"
@@ -610,6 +611,125 @@ done:
 }
 
 /**
+ * Join and confirm a real Pact invitation for registry tests.
+ * @return Public status.
+ */
+static int ownership_confirm(kc_pact_t *a, kc_pact_t *b,
+    const char *uid, const char *code) {
+    char *remote = NULL, *confirmation = NULL;
+    int rc = kc_pact_join(b, code, &remote, &confirmation);
+    if (!rc) rc = kc_pact_confirm(a, uid, confirmation);
+    if (remote) kc_pact_revoke(b, remote);
+    kc_pact_free(remote);
+    kc_pact_free(confirmation);
+    return rc ? KC_REDP2P_EAUTH : KC_REDP2P_OK;
+}
+
+/**
+ * Retain one named owner during an offline expiration sweep.
+ * @return Nonzero for the active fixture publication.
+ */
+static int ownership_live(const char *id, void *context) {
+    return !strcmp(id, (const char *)context);
+}
+
+/**
+ * Exercise bounded allocation and durable ordinary identity retention.
+ * @return Nonzero on success.
+ */
+static int ownership_case(void) {
+    kc_pact_t *a = NULL, *b = NULL;
+    redp2p_owners *owners = NULL;
+    const kc_redp2p_vip_t vips[] = {{"Storage", "fixture"}};
+    const kc_redp2p_vip_t duplicate[] = {
+        {"Storage", "fixture"}, {"STORAGE", "fixture"}};
+    char *uid = NULL, *code = NULL, *vip = NULL, *vip_code = NULL;
+    char *other = NULL, *other_code = NULL;
+    redp2p_contract ordinary = {0}, named = {0}, found;
+    uint64_t start = 100000, retention = REDP2P_OWNER_RETENTION;
+    int ok = 0;
+    if (!use_store("ownership-a") || kc_pact_init(&a) ||
+        !use_store("ownership-b") || kc_pact_init(&b) ||
+        redp2p_owners_open(&owners, a, duplicate, 2, 3, retention) !=
+            KC_REDP2P_EINVAL || owners ||
+        redp2p_owners_open(&owners, a, vips, 1, 2, retention) ||
+        kc_pact_invite(a, &uid, &code) ||
+        kc_pact_invite(a, &vip, &vip_code) ||
+        kc_pact_invite(a, &other, &other_code)) goto done;
+    if (redp2p_owners_prepare(owners, uid, "chosen", &found) !=
+            KC_REDP2P_EAUTH ||
+        redp2p_owners_prepare(owners, uid, NULL, &ordinary) ||
+        strlen(ordinary.id) != REDP2P_ASSIGNED_ID_SIZE || ordinary.vip ||
+        redp2p_owners_get(owners, ordinary.id, start, &found) !=
+            KC_REDP2P_NOT_FOUND ||
+        redp2p_owners_commit(owners, uid, start) != KC_REDP2P_EAUTH ||
+        redp2p_owners_prepare(owners, other, NULL, &found) !=
+            KC_REDP2P_EFULL ||
+        redp2p_owners_prepare(owners, vip, "STORAGE", &named) ||
+        !named.vip || strcmp(named.id, "storage") ||
+        redp2p_owners_prepare(owners, other, "Storage", &found) !=
+            KC_REDP2P_EEXIST ||
+        ownership_confirm(a, b, uid, code) ||
+        ownership_confirm(a, b, vip, vip_code) ||
+        redp2p_owners_commit(owners, uid, start) ||
+        redp2p_owners_commit(owners, vip, start) ||
+        redp2p_owners_commit(owners, uid, start + 500) ||
+        redp2p_owners_get(owners, ordinary.id, start, &found) ||
+        found.last_activity != start ||
+        redp2p_owners_touch(owners, uid, start + 10) ||
+        redp2p_owners_touch(owners, uid, start - 1)) goto done;
+    redp2p_owners_close(owners);
+    owners = NULL;
+    kc_pact_close(a);
+    a = NULL;
+    if (!use_store("ownership-a") || kc_pact_init(&a) ||
+        redp2p_owners_open(&owners, a, vips, 1, 2, retention) ||
+        redp2p_owners_get(owners, ordinary.id, start + retention + 9,
+            &found) || found.last_activity != start + 10 ||
+        redp2p_owners_get(owners, ordinary.id, start + retention + 10,
+            &found) != KC_REDP2P_NOT_FOUND ||
+        redp2p_owners_expire(owners, start + retention + 10,
+            ownership_live, ordinary.id) ||
+        kc_pact_get(a, uid, &(kc_pact_entry_t){0}) ||
+        redp2p_owners_touch(owners, uid, start + retention + 10) ||
+        redp2p_owners_get(owners, ordinary.id, start - 10, &found) ||
+        found.last_activity != start + retention + 10) goto done;
+    redp2p_owners_close(owners);
+    owners = NULL;
+    uint64_t expired = start + 2 * retention + 10;
+    if (redp2p_owners_open(&owners, a, vips, 1, 2, 0) ||
+        redp2p_owners_expire(owners, expired, NULL, NULL) ||
+        redp2p_owners_get(owners, ordinary.id, expired, &found)) goto done;
+    redp2p_owners_close(owners);
+    owners = NULL;
+    if (redp2p_owners_open(&owners, a, vips, 1, 2, retention) ||
+        redp2p_owners_expire(owners, expired, NULL, NULL) ||
+        kc_pact_get(a, uid, &(kc_pact_entry_t){0}) != KC_PACT_NOT_FOUND ||
+        redp2p_owners_get(owners, ordinary.id, expired, &found) !=
+            KC_REDP2P_NOT_FOUND ||
+        redp2p_owners_get(owners, "STORAGE", expired, &found) ||
+        !found.vip || strcmp(found.uid, vip) ||
+        redp2p_owners_prepare(owners, other, NULL, &found) ||
+        redp2p_owners_revoke(owners, other) ||
+        redp2p_owners_revoke(owners, vip)) goto done;
+    ok = 1;
+done:
+    redp2p_owners_close(owners);
+    if (a && uid) kc_pact_revoke(a, uid);
+    if (a && vip) kc_pact_revoke(a, vip);
+    if (a && other) kc_pact_revoke(a, other);
+    kc_pact_free(uid);
+    kc_pact_free(code);
+    kc_pact_free(vip);
+    kc_pact_free(vip_code);
+    kc_pact_free(other);
+    kc_pact_free(other_code);
+    kc_pact_close(a);
+    kc_pact_close(b);
+    return use_store("index") && ok;
+}
+
+/**
  * Select input supervision for subsequently launched CLI processes.
  * @return Nonzero on success.
  */
@@ -650,7 +770,8 @@ static int setup(void) {
  */
 static int cleanup(void) {
     const char *sides[] = {"index", "client", "publisher", "consumer",
-        "metadata-a", "metadata-b", "cli-index", "cli-publisher",
+        "metadata-a", "metadata-b", "ownership-a", "ownership-b",
+        "cli-index", "cli-publisher",
         "cli-consumer-a", "cli-consumer-b",
         "redp2p-index/pact", "redp2p-publisher/pact", "redp2p-consumer/pact"};
     const char *dirs[] = {"pending", "peers", "local", "metadata"};
@@ -7684,6 +7805,7 @@ int main(int argc, char **argv) {
         {"status: backpressure and oversized sends are distinct", status_case},
         {"storage: local initialization failures are distinct", store_error_case},
         {"storage: persistent Pact contracts and recovery", metadata_store_case},
+        {"storage: bounded ownership and inactivity retention", ownership_case},
         {"protocol: exact request and response envelope", protocol_envelope_case},
         {"protocol: private STUN envelopes and control flag", stun_protocol_case},
         {"protocol: operation and status validation", protocol_validation_case},

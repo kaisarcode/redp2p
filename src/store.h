@@ -36,6 +36,7 @@ typedef struct {
     uint8_t phase;
     uint8_t vip;
     uint32_t pact_state;
+    uint64_t last_activity;
 } redp2p_contract;
 
 /**
@@ -73,6 +74,30 @@ int redp2p_store_list(kc_pact_t *trust, int role,
  * @return Public status.
  */
 int redp2p_store_commit(kc_pact_t *trust, int role, const char *uid);
+
+/**
+ * Commit confirmed index ownership with its initial inactivity timestamp.
+ * Repeating a ready commit preserves the existing activity timestamp.
+ * @return Public status.
+ */
+int redp2p_store_owner_commit(kc_pact_t *trust, const char *uid,
+    uint64_t now);
+
+/**
+ * Persist successful lease activity for confirmed index ownership.
+ * A backward clock movement never moves the timestamp backward.
+ * @return Public status.
+ */
+int redp2p_store_owner_touch(kc_pact_t *trust, const char *uid,
+    uint64_t now);
+
+/**
+ * Determine ordinary identity expiration independently of live leases.
+ * Zero retention disables expiration. All times are UTC seconds.
+ * @return Nonzero when the retained ordinary identity is expired.
+ */
+int redp2p_store_owner_expired(const redp2p_contract *contract,
+    uint64_t now, uint64_t retention);
 
 /**
  * Mark a contract revoking and remove its local Pact relationship.
