@@ -396,7 +396,7 @@ test-wine:
 	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
 		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) \
-		-o "$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
+		-o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
 	fixture="$(BUILD_DIR)/test-wine/redp2p-cli.exe"; \

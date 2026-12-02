@@ -233,3 +233,11 @@ The Wine recipe now uses a temporary name ending in .exe. Temporary
 TLS trace wrappers were removed after the successful native run;
 fixture phase and status diagnostics remain. The final matrix on
 this revision is pending.
+
+At `142a7586774984522579d82468a8d40186ce2486`, KCS and all 86 native
+cases passed again. Wine staging still failed because the compiler
+output argument used a single dollar before the shell variable tmp.
+Make expanded it before invoking the shell. The corrected recipe uses
+the escaped shell variable consistently. No production code changed.
+The successful cross-build and native results stand; only Wine,
+JavaScript, Wine JavaScript and distribution validation remain.
