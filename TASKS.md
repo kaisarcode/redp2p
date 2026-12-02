@@ -69,13 +69,20 @@
     simultaneous indexes, restart isolation, equal VIP IDs, offline
     deletion, cross-process operations, stale registrations and unsafe
     administrative records. Native and Wine validation remain pending.
-- [ ] Implement local close by index endpoint and publisher/consumer
+- [x] Implement local close by index endpoint and publisher/consumer
     address, preserving persistent state. Implement full index instance
     deletion, distinct from deletion of a publisher ID within an index.
     Coordinate shutdown, startup, deletion and concurrent administration
     using stable private locks and recoverable deletion intent. Test
     online and offline close/delete, restart with preserved contracts,
     complete index removal, fresh initialization and isolation.
+    Public C close-local operations preserve retained trust. Full index
+    deletion serializes through an endpoint gate outside the removable
+    directory and persists deletion intent before shutdown. Recovery
+    completes interrupted removal before fresh startup. The index worker
+    retires its resources while retaining the caller-owned handle.
+    Added cross-process lifecycle and interrupted deletion cases;
+    native and Wine validation remain pending.
 - [ ] Integrate nonblocking CLI startup and readiness output, all list,
     close and delete forms, C ownership and errors, and the JavaScript
     host projection. Detach only CLI owners after a bounded successful

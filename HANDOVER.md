@@ -101,8 +101,22 @@ gain address-qualified -c/--close preserving persistent contracts.
 Index endpoint-only -d/--delete removes the entire selected instance,
 including VIP reservations; endpoint plus publisher ID deletion retains
 the existing per-owner semantics. PLAN.md specifies the updated forms.
-TASKS.md adds a lifecycle increment before CLI and JavaScript projection.
-These new lifecycle requirements are planned, not implemented.
+The local lifecycle increment is implemented. Public C functions
+kc_redp2p_index_close_local, kc_redp2p_index_delete_instance,
+kc_redp2p_publisher_close_local and kc_redp2p_consumer_close_local
+implement address-qualified operations independently of the CLI.
+The index worker stops network and registry resources before releasing
+its runtime lock, retaining the caller-owned handle until handle close.
+A stable private endpoint gate in the parent serializes startup and
+management; a durable parent marker commits full instance deletion
+before shutdown. Restart or administration completes interrupted
+removal before exposing the endpoint. Close requests are separate from
+revocation requests and preserve persistent trust. Tests exercise
+cross-process close, preserved peer identity, offline and online
+deletion, fresh initialization, concurrent purge and recovery.
+Local build and test validation remains pending. The next increment
+projects these C operations through CLI and JavaScript, and implements
+detached CLI startup.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes

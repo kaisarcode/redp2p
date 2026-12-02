@@ -372,8 +372,8 @@ inactivity policy or explicit deletion, independently of lease expiry.
 
 ## Public API projection
 
-Keep the C library responsible for creation, reuse, listing and deletion.
-CLI and JavaScript delegate to these operations. Expose an immutable
+Keep the C library responsible for creation, reuse, listing, local
+close and deletion. CLI and JavaScript delegate to these operations. Expose an immutable
 publication address from the successful publisher and publishing bridge
 handles. Retain existing open, close, send and callback semantics.
 Specify owned listing snapshots and explicit release in C.

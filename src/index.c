@@ -1529,6 +1529,11 @@ static int dispatch(void *context, const char *source, int protected_path,
     int rc = redp2p_payload_decode(fields, 8, req->payload, req->payload_size, &n);
     if (rc) return KC_REDP2P_EPROTO;
     lock(idx);
+    if (!atomic_load(&idx->ready) || atomic_load(&idx->failed) ||
+        atomic_load(&idx->stopping)) {
+        unlock(idx);
+        return KC_REDP2P_ECLOSED;
+    }
     prune(idx, now_ms());
     if (req->flags == REDP2P_FLAG_CONTROL)
         rc = protected_path ?
