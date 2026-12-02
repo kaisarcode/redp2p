@@ -1,12 +1,5 @@
 # TODO
 
-## Persistent identities and contract management
-
-- [ ] Assign ordinary IDs at the index, preserve Pact contracts across
-    restarts, retain administrator-defined VIP reservations and provide
-    uniform role-local list and delete operations. See [PLAN.md](PLAN.md)
-    and [TASKS.md](TASKS.md).
-
 ## Optional external STUN
 
 - [ ] Support peer-configured external STUN servers for publishers and
