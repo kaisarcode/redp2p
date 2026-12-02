@@ -16,7 +16,8 @@ documented in [CLI reference](doc/cli.md) until each change is implemented.
 ```text
 redp2p idx [HOST:PORT] [options]
 redp2p idx -l|--list
-redp2p idx ID -d|--delete
+redp2p idx HOST:PORT -l|--list
+redp2p idx HOST:PORT ID -d|--delete
 redp2p pub HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p pub ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p pub -l|--list
@@ -26,11 +27,13 @@ redp2p con -l|--list
 redp2p con ID@HOST[:PORT] -d|--delete
 ```
 
-Retain only the verbs idx, pub and con. List and delete select the same
-semantic operation in the role's local contract store. Management calls
-do not require transport arguments or open a network listener. Reject
-mixed execution and management options. Retain existing global help and
-version behavior, role help and transport configuration.
+Retain only the verbs idx, pub and con. Index management without an
+endpoint lists running local index instances. Index contract management
+requires an explicit local listening endpoint. Publisher and consumer
+management selects the role's local contract store. Management calls
+do not open a network listener or require bridge transport arguments.
+Reject mixed execution and management options. Retain existing global
+help and version behavior, role help and transport configuration.
 
 An index authority has implicit HTTPS and port 443. Canonicalize it
 consistently before indexing local contracts; keep different authorities
@@ -45,9 +48,41 @@ and by publisher resume and deletion. Diagnostics remain on stderr.
 
 Publisher and consumer list operations print one stored ID@index per
 line, in deterministic order, including offline contracts. Index list
-prints ID, online or offline, and public or vip, including unused VIP
-reservations. Empty listings succeed without output. Unknown contracts
-and storage failures return explicit failure statuses.
+without an endpoint prints one running local index listening endpoint
+per line, in deterministic order. Index list with an endpoint prints
+ID, online or offline, and public or vip, including unused VIP
+reservations belonging to that instance. Empty listings succeed without
+output. Unknown endpoints, unknown contracts and storage failures return
+explicit failure statuses.
+
+## Independent local index instances
+
+Permit multiple concurrent index instances under the same local account.
+Each instance owns a distinct persistent Pact scope, ownership registry,
+VIP configuration, runtime lock, transient state and local administration
+endpoint. The canonical local listening endpoint identifies the instance,
+independently of its externally advertised HTTPS URL. Wildcard and
+specific bind addresses remain distinct. Normalize equivalent endpoint
+spellings and use the actual assigned port when an ephemeral port is
+requested. The same endpoint restores its own contracts and reservations
+after restart. A second owner of the same instance is rejected.
+
+```sh
+redp2p idx --list
+redp2p idx 0.0.0.0:8001 --list
+redp2p idx 0.0.0.0:8002 --list
+redp2p idx 0.0.0.0:8001 storage --delete
+redp2p idx 0.0.0.0:8002 storage --delete
+```
+
+Discover running instances through protected local runtime registration.
+Verify liveness and exclude stale registrations after shutdown or crash.
+The endpoint-qualified operations address only the selected instance,
+including its offline persistent contracts when the instance is stopped.
+Never create a new instance store merely to list or delete an unknown
+endpoint. Do not discover instances by probing arbitrary network ports.
+Keep per-instance management local and authorized by the operating
+system's local account boundary.
 
 ## Ordinary publication
 
@@ -185,9 +220,10 @@ per identity. Existing transient grants and channel states must not
 be reused across new sessions.
 
 Deletion is scoped to the local role and exact contract:
-- Index: revoke the selected publisher ownership, immediately remove
-    its active publication and pending rendezvous, and preserve a VIP
-    reservation if one exists.
+- Index: revoke the selected publisher ownership within the specified
+    local index instance, immediately remove its active publication and
+    pending rendezvous, and preserve its VIP reservation if one exists.
+    Equal publication IDs in other instances remain untouched.
 - Publisher: revoke its selected local publisher contract and retire
     dependent live local publication and peer state.
 - Consumer: revoke its selected local peer contract and close dependent
@@ -206,8 +242,9 @@ local owner and reflect them in live state. Use protected local IPC
 or an equivalent owner-mediated mechanism. Do not expose management
 over the public signaling endpoint. Offline management uses the same
 persistent store and exclusive mutation discipline. Index list must
-report current availability from the live owner, or offline when no
-owner exists, rather than persisting a stale online flag.
+report current availability from the selected live owner, or offline
+when that instance has no owner, rather than persisting a stale online
+flag. Instance discovery reports only running local owners.
 
 ## Persistence and composition
 
@@ -248,8 +285,8 @@ a new identity when a previously known contract cannot be restored.
 Pact owns private permissions, safe record access, atomic replacement
 and durable writes under the store lock. REDP2P bounds restored metadata
 and serializes compound transitions through the owning role. Use separate
-role scopes and reject conflicting live index owners using the same
-index store.
+role scopes and independent endpoint-scoped index stores. Reject
+conflicting live owners of the same index instance.
 
 ## Signaling and security
 
@@ -305,8 +342,9 @@ const contracts = await redp2p.publisher.list();
 await redp2p.publisher.delete(address);
 const peers = await redp2p.consumer.list();
 await redp2p.consumer.delete(address);
-const identities = await redp2p.index.list();
-await redp2p.index.delete(id);
+const indexes = await redp2p.index.list();
+const identities = await redp2p.index.list("0.0.0.0:8001");
+await redp2p.index.delete("0.0.0.0:8001", id);
 ```
 
 The administrative namespace spelling in the projection is provisional:

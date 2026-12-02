@@ -51,11 +51,17 @@
     and rendezvous ID. A consumer-store lock serializes first-use
     selection; completed and uncertain confirmed relationships survive
     channel closure. Added native artifact tests; validation pending.
-- [ ] Implement local list and delete operations in each role, including
-    running-index administration, local authorization, deterministic
-    snapshots and coordinated deletion of active resources. Test offline
-    and online listings, revocation, VIP reservation retention, role
-    isolation, unknown IDs and cross-process concurrency.
+- [ ] Implement independent local index instances keyed by canonical
+    listening endpoint. Isolate Pact stores, ownership, VIP reservations,
+    runtime locks and administration channels. Discover running local
+    indexes without reporting stopped or stale registrations. Implement
+    endpoint-qualified index list and delete and local publisher and
+    consumer list and delete, including offline management, local
+    authorization, deterministic snapshots and coordinated deletion of
+    active resources. Test concurrent indexes, restart isolation, equal
+    publication IDs across indexes, offline and online listings,
+    revocation, VIP reservation retention, role isolation, unknown
+    endpoints and IDs, and cross-process concurrency.
 - [ ] Integrate CLI syntax and readiness output, C ownership and errors,
     and the JavaScript host projection. Verify all three roles, short
     and long management options, exact address reuse, malformed syntax,

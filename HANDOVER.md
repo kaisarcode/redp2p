@@ -70,7 +70,13 @@ challenge, rendezvous ID, role and Pact UIDs. A captured consumer-store
 directory provides a nonblocking enrollment lock across processes.
 Ready contracts remain after channel close. Ambiguous confirmation
 retains prepared trust for authenticated recovery. The next task
-implements local role management.
+implements local role management and independent index instances.
+The user specified that an unqualified index list enumerates running
+local indexes, while contract list and delete require the selected
+local listening endpoint. Each index must have its own persistent
+store, reservations, runtime lock and local administration channel.
+See PLAN.md for the revised contract. This change is planned, not yet
+implemented.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
