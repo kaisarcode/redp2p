@@ -321,6 +321,11 @@ build-target: check-deps
 
 NATIVE_STATIC := $(BIN_DIR)/$(NATIVE_TARGET)/libredp2p.a
 TEST_TLS_FLAGS := -Wl,--wrap=kc_tls_open
+TEST_TRACE_FLAGS := -Wl,--wrap=kc_netl_open,--wrap=kc_tls_receive \
+    -Wl,--wrap=kc_tls_send,--wrap=kc_netl_peer_abort \
+    -Wl,--wrap=redp2p_index_enroll,--wrap=redp2p_candidates_activate \
+    -Wl,--wrap=redp2p_index_stun_authorize,--wrap=redp2p_direct_authorize \
+    -Wl,--wrap=redp2p_direct_service_mapping,--wrap=redp2p_index_activate
 TEST_CLI := $(BUILD_DIR)/test/redp2p-cli
 ifeq ($(NATIVE_PLATFORM),linux)
 TEST_ENTROPY_FLAGS := -DREDP2P_TEST_ENTROPY_WRAP \
@@ -341,7 +346,8 @@ $(BUILD_DIR)/test/redp2p-test: src/test.c src/libredp2p.h src/protocol.h \
 		$(NATIVE_STATIC)
 	@mkdir -p "$(BUILD_DIR)/test"
 	@$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(TEST_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$@" src/test.c \
+		$(TEST_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) $(TEST_TRACE_FLAGS) \
+		-o "$@" src/test.c \
 		$(NATIVE_STATIC) -pthread -ldl -lm
 
 $(TEST_CLI): src/redp2p.c src/test.c src/libredp2p.h $(NATIVE_STATIC)
@@ -394,7 +400,8 @@ test-wine:
 	tmp="$$out.tmp"; \
 	rm -f "$$tmp"; \
 	"$(WINE_X86_64_CC)" -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(DEP_INCLUDES) \
-		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) -o "$$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
+		$(WINE_ENTROPY_FLAGS) $(TEST_TLS_FLAGS) $(TEST_TRACE_FLAGS) \
+		-o "$tmp" src/test.c "$(CURDIR)/$(WINE_STATIC)" \
 		-lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -liphlpapi -lm; \
 	mv -f "$$tmp" "$$out"; \
 	fixture="$(BUILD_DIR)/test-wine/redp2p-cli.exe"; \

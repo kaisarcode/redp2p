@@ -209,3 +209,8 @@ opened private inode to be unlinked by concurrent atomic replacement,
 while still rejecting multiple hard links. The test reports individual
 startup statuses and snapshot mismatches. The precise cause of the
 reported failure remains unconfirmed; native revalidation is pending.
+
+The isolated native management case failed at second VIP publisher
+startup with ENET. Added test-only link wrappers to identify the failing
+network, TLS, enrollment or mapping stage without logging credentials
+or changing the production path. The network cause is still unverified.
