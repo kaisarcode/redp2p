@@ -3186,6 +3186,49 @@ done:
 }
 
 /**
+ * Verify recovery never replaces a missing local VIP contract.
+ * @return Nonzero on success.
+ */
+static int publication_stale_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *trust = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_registration reg = {"recovery", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_pending_batch batch;
+    uint16_t port;
+    char address[64], uid[KC_PACT_UID_SIZE + 1];
+    int ok = 0;
+    opt.tls = &identity;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 5000) ||
+        !use_store("client") || kc_pact_init(&trust) ||
+        fixture_publication_open(&pub, &target, trust, &reg, NULL))
+        goto done;
+    strcpy(uid, pub.grant.remote);
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    if (redp2p_store_revoke(trust, REDP2P_STORE_PUBLISHER, uid))
+        goto done;
+    opt.listen_port = port;
+    if (!use_store("index") || fixture_index_open(&idx, &opt)) goto done;
+    pub.renew_at = 0;
+    int rc = redp2p_publication_service(&pub, &batch);
+    ok = rc == KC_REDP2P_NOT_FOUND &&
+        pub.terminal == KC_REDP2P_NOT_FOUND && !pub.grant.remote &&
+        redp2p_publication_service(&pub, &batch) == KC_REDP2P_NOT_FOUND &&
+        !publication_visible(&target, &reg);
+done:
+    fixture_publication_close(&pub);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Recover a committed but lost rotation without rebinding the publisher.
  * @return Nonzero on success.
  */
@@ -6356,6 +6399,188 @@ static int public_index(kc_redp2p_index_t **idx, char address[64]) {
 }
 
 /**
+ * Check independent publisher contracts and immutable public addresses.
+ * @return Nonzero on success.
+ */
+static int publisher_contract_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_publisher_t *a = NULL, *b = NULL, *vip = NULL, *bad = NULL;
+    kc_redp2p_bridge_t *bridge = NULL, *listener = NULL;
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    kc_redp2p_bridge_options_t bo = {0};
+    kc_pact_t *trust = NULL, *server = NULL;
+    redp2p_contract *local = NULL, *remote = NULL;
+    redp2p_index_target target;
+    redp2p_registration first = {0}, second = {0};
+    const char *address = NULL;
+    char authority[64], mixed[64], saved_a[328], saved_b[328];
+    char id_a[KC_REDP2P_ID_MAX + 1], id_b[KC_REDP2P_ID_MAX + 1];
+    char uid_a[KC_PACT_UID_SIZE + 1] = {0};
+    char uid_vip[KC_PACT_UID_SIZE + 1] = {0};
+    uint16_t port;
+    size_t count = 0;
+    int ok = 0;
+    const char *phase = "initial identities";
+    opt.tls = &identity;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(authority, sizeof(authority), "localhost:%u", (unsigned)port);
+    snprintf(mixed, sizeof(mixed), "LOCALHOST:%u", (unsigned)port);
+    p.index = mixed;
+    p.protocol = KC_REDP2P_UDP;
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&a, &p) ||
+        kc_redp2p_publisher_address(a, &address) || !address ||
+        strlen(address) >= sizeof(saved_a)) goto done;
+    strcpy(saved_a, address);
+    char *at = strchr(saved_a, '@');
+    if (!at || at - saved_a != REDP2P_ASSIGNED_ID_SIZE ||
+        strcmp(at + 1, authority)) goto done;
+    memcpy(id_a, saved_a, REDP2P_ASSIGNED_ID_SIZE);
+    id_a[REDP2P_ASSIGNED_ID_SIZE] = 0;
+    p.id = "";
+    if (kc_redp2p_publisher_open(&b, &p) ||
+        kc_redp2p_publisher_address(b, &address) || !address ||
+        strlen(address) >= sizeof(saved_b) || !strcmp(address, saved_a))
+        goto done;
+    strcpy(saved_b, address);
+    at = strchr(saved_b, '@');
+    if (!at || at - saved_b != REDP2P_ASSIGNED_ID_SIZE ||
+        strcmp(at + 1, authority)) goto done;
+    memcpy(id_b, saved_b, REDP2P_ASSIGNED_ID_SIZE);
+    id_b[REDP2P_ASSIGNED_ID_SIZE] = 0;
+    p.id = "recovery";
+    p.password = "fixture";
+    if (kc_redp2p_publisher_open(&vip, &p) ||
+        kc_redp2p_publisher_address(vip, &address) ||
+        strncmp(address, "recovery@", 9) ||
+        redp2p_index_target_init(&target, authority, 5000) ||
+        redp2p_discover(&target, id_a, 0, &first)) goto done;
+    phase = "duplicate owner";
+    p.id = id_a;
+    p.password = NULL;
+    if (kc_redp2p_publisher_open(&bad, &p) != KC_REDP2P_EEXIST || bad ||
+        kc_redp2p_publisher_address(a, &address) ||
+        strcmp(address, saved_a)) goto done;
+    phase = "close and retain contracts";
+    kc_redp2p_publisher_close(a);
+    a = NULL;
+    kc_redp2p_publisher_close(b);
+    b = NULL;
+    kc_redp2p_publisher_close(vip);
+    vip = NULL;
+    if (kc_redp2p_publisher_address(NULL, &address) != KC_REDP2P_EINVAL ||
+        address || redp2p_discover(&target, id_a, 0, &second) !=
+            KC_REDP2P_NOT_FOUND ||
+        kc_pact_init(&trust) ||
+        redp2p_store_list(trust, REDP2P_STORE_PUBLISHER, &local, &count) ||
+        count != 3) goto done;
+    for (size_t i = 0; i < count; ++i) {
+        if (local[i].phase != REDP2P_CONTRACT_READY ||
+            local[i].kind != REDP2P_CONTRACT_PUBLICATION ||
+            strcmp(local[i].authority, authority)) goto done;
+        if (!strcmp(local[i].id, id_a)) strcpy(uid_a, local[i].uid);
+        if (!strcmp(local[i].id, "recovery")) strcpy(uid_vip, local[i].uid);
+    }
+    if (!uid_a[0] || !uid_vip[0]) goto done;
+    free(local);
+    local = NULL;
+    kc_pact_close(trust);
+    trust = NULL;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    opt.listen_port = port;
+    phase = "restart and new mapping";
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        !use_store("publisher")) goto done;
+    p.index = authority;
+    p.id = id_a;
+    bo.publisher = &p;
+    bo.port = 9;
+    if (kc_redp2p_bridge_open(&bridge, &bo) ||
+        kc_redp2p_bridge_address(bridge, &address) ||
+        strcmp(address, saved_a) ||
+        redp2p_discover(&target, id_a, 0, &second)) goto done;
+    p.id = id_b;
+    if (kc_redp2p_publisher_open(&b, &p) ||
+        kc_redp2p_publisher_address(b, &address) ||
+        strcmp(address, saved_b)) goto done;
+    p.id = "recovery";
+    if (kc_redp2p_publisher_open(&vip, &p)) goto done;
+    c.index = authority;
+    c.id = id_a;
+    c.protocol = KC_REDP2P_UDP;
+    bo.publisher = NULL;
+    bo.consumer = &c;
+    bo.port = 0;
+    if (!use_store("consumer") || kc_redp2p_bridge_open(&listener, &bo) ||
+        kc_redp2p_bridge_address(listener, &address) != KC_REDP2P_EINVAL ||
+        address) goto done;
+    kc_redp2p_bridge_close(listener);
+    listener = NULL;
+    kc_redp2p_bridge_close(bridge);
+    bridge = NULL;
+    kc_redp2p_publisher_close(vip);
+    vip = NULL;
+    kc_redp2p_publisher_close(b);
+    b = NULL;
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    phase = "remote revocation";
+    if (!use_store("index") || kc_pact_init(&server) ||
+        redp2p_store_list(server, REDP2P_STORE_INDEX, &remote, &count))
+        goto done;
+    size_t revoked = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(remote[i].id, id_a) &&
+            strcmp(remote[i].id, "recovery")) continue;
+        if (redp2p_store_revoke(server, REDP2P_STORE_INDEX, remote[i].uid))
+            goto done;
+        ++revoked;
+    }
+    if (revoked != 2) goto done;
+    kc_pact_close(server);
+    server = NULL;
+    if (fixture_index_open(&idx, &opt) || !use_store("publisher"))
+        goto done;
+    p.id = id_a;
+    if (kc_redp2p_publisher_open(&bad, &p) != KC_REDP2P_NOT_FOUND || bad)
+        goto done;
+    p.id = "recovery";
+    p.password = "fixture";
+    if (kc_redp2p_publisher_open(&bad, &p) != KC_REDP2P_NOT_FOUND || bad ||
+        kc_pact_init(&trust) ||
+        redp2p_store_list(trust, REDP2P_STORE_PUBLISHER, &local, &count) ||
+        count != 3) goto done;
+    redp2p_contract retained;
+    if (redp2p_store_get(trust, REDP2P_STORE_PUBLISHER, uid_a, &retained) ||
+        strcmp(retained.id, id_a) ||
+        redp2p_store_get(trust, REDP2P_STORE_PUBLISHER, uid_vip, &retained) ||
+        strcmp(retained.id, "recovery")) goto done;
+    p.id = id_b;
+    p.password = NULL;
+    if (kc_redp2p_publisher_open(&b, &p) ||
+        kc_redp2p_publisher_address(b, &address) ||
+        strcmp(address, saved_b)) goto done;
+    ok = 1;
+done:
+    if (!ok) fprintf(stderr, "publisher contracts: %s\n", phase);
+    free(local);
+    free(remote);
+    kc_pact_close(trust);
+    kc_pact_close(server);
+    kc_redp2p_bridge_close(listener);
+    kc_redp2p_bridge_close(bridge);
+    kc_redp2p_publisher_close(a);
+    kc_redp2p_publisher_close(b);
+    kc_redp2p_publisher_close(vip);
+    kc_redp2p_publisher_close(bad);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Exercise public concurrent channels, replacement, close and reconnect.
  * @return Nonzero on success.
  */
@@ -8120,6 +8345,8 @@ int main(int argc, char **argv) {
         {"client: exact retries after lost index responses", response_loss_case},
         {"publisher: lease renewal, candidates and pending work", publication_case},
         {"publisher: recover after restart and reject replacement", publication_recovery_case},
+        {"publisher: reject recovery after local contract loss",
+            publication_stale_case},
         {"publisher: STUN renewal and lost rotation recovery", publication_rotation_case},
         {"publisher: bounded pending work and STUN deregistration", publication_pending_case},
         {"consumer: discovery and isolated rendezvous signaling", consumer_rendezvous_case},
@@ -8148,6 +8375,8 @@ int main(int argc, char **argv) {
         {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},
         {"sessions: concurrent UDP probes on one publisher socket", session_punch_case},
         {"UDP: scheduled mapping renewal, withdrawal and recovery", mapping_maintenance_case},
+        {"public: persistent publisher and bridge addresses",
+            publisher_contract_case},
         {"public: default role stores, concurrent UDP channels and close", public_udp_case},
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},

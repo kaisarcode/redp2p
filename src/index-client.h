@@ -76,6 +76,13 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
     const char *password, redp2p_index_grant *grant);
 
 /**
+ * Resume an existing publisher contract without initial admission.
+ * @return Public status.
+ */
+int redp2p_index_resume(const redp2p_index_target *target, kc_pact_t *trust,
+    const redp2p_registration *registration, redp2p_index_grant *grant);
+
+/**
  * Send one sealed command, retrying the identical request on transport loss.
  * The caller serializes access to the grant. Free body with kc_pact_free.
  * @return Verified public status or local transport/authentication failure.
@@ -106,7 +113,7 @@ int redp2p_index_activate(const redp2p_index_target *target,
 void redp2p_index_stun_clear(redp2p_stun_credential *credential);
 
 /**
- * Revoke local relationship state without issuing a network request.
+ * Release local lease state; retain persistent publisher ownership.
  * @return Public status; a failed revocation leaves the grant for retry.
  */
 int redp2p_index_grant_close(redp2p_index_grant *grant);

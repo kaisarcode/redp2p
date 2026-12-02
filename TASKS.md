@@ -30,11 +30,15 @@
     resume were validated by the user at `ab74bda7`. Unclaimed VIP
     definitions persist separately from Pact ownership, with bounded
     restore, credential conflict rejection and atomic replacement.
-    The reservation restart test awaits local execution.
-- [ ] Implement persistent publisher contracts, explicit resume by
+    The user accepted the reservation increment at `3eb8acb6`.
+- [x] Implement persistent publisher contracts, explicit resume by
     address and immutable address queries for publisher and bridge
     handles. Test multiple identities, close, restart, lost lease,
     mapping changes, stale credentials and remote revocation.
+    Publisher ownership persists on close, ambiguous confirmation remains
+    recoverable, automatic recovery is resume-only, and publisher and
+    bridge handles expose immutable canonical addresses. New tests await
+    native and Wine execution.
 - [ ] Persist consumer and publisher peer relationships independently of
     rendezvous and channels. Implement authenticated peer resume with
     fresh channel context. Test TCP and UDP, restart on either endpoint,

@@ -309,6 +309,9 @@ typedef struct {
 /**
  * Publisher registration and channel callbacks. Initialize all fields to zero.
  * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
+ * A NULL or empty id requests a new ordinary identity. An explicit id resumes
+ * its saved contract, or claims an unowned configured VIP using its password.
+ * A revoked or invalid saved contract never falls back to initial admission.
  * A NULL bind_host uses the wildcard address and zero bind_port selects an
  * ephemeral port. The index supplies private STUN authorization and mapping
  * configuration implicitly. max_queued_bytes bounds each TCP output queue;
@@ -467,7 +470,21 @@ KC_REDP2P_API int kc_redp2p_publisher_open(
 );
 
 /**
+ * Return the immutable canonical ID@index address.
+ * The string is borrowed and remains valid until publisher close, including
+ * during lease loss, recovery and terminal errors. Never modify or free it.
+ * @param publisher Open publisher handle.
+ * @param address Destination borrowed address; NULL on failure.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_publisher_address(
+    kc_redp2p_publisher_t *publisher,
+    const char **address
+);
+
+/**
  * Stop publication, deregister when possible and release resources.
+ * The persistent publisher contract is retained for explicit resume.
  * NULL is a safe no-op. All clients of this publisher are closed and the
  * publisher handle is invalid after the call returns.
  * @param publisher Publisher handle, or NULL.
@@ -600,6 +617,19 @@ KC_REDP2P_API int kc_redp2p_bridge_open(
 );
 
 /**
+ * Return the immutable canonical ID@index address of a publishing bridge.
+ * The borrowed string remains valid until bridge close. Consumer bridges
+ * return KC_REDP2P_EINVAL.
+ * @param bridge Open publishing bridge handle.
+ * @param address Destination borrowed address; NULL on failure.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_bridge_address(
+    kc_redp2p_bridge_t *bridge,
+    const char **address
+);
+
+/**
  * Return the actual consumer bridge listener port.
  * @param bridge Consumer bridge.
  * @param port Destination numeric port.
@@ -612,6 +642,7 @@ KC_REDP2P_API int kc_redp2p_bridge_port(
 
 /**
  * Close all endpoint associations and the owned publication or listener.
+ * A publishing bridge retains its persistent contract for explicit resume.
  * @param bridge Bridge handle, or NULL.
  * @return void.
  */

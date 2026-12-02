@@ -14,6 +14,8 @@
 #include "connection.h"
 #include "stream.h"
 #include "libnetl.h"
+#include "store.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -96,6 +98,7 @@ struct runtime {
     redp2p_index_target target;
     redp2p_registration registration;
     redp2p_publication publication;
+    char address[KC_REDP2P_ID_MAX + 1 + REDP2P_STORE_AUTHORITY];
     kc_pact_t *trust;
     redp2p_direct *direct;
     redp2p_sessions *sessions;
@@ -969,7 +972,9 @@ static void release_runtime(runtime *r) {
         if (r->publication.grant.remote)
             rc = redp2p_publication_close(&r->publication);
         if (rc && rc != KC_REDP2P_EAUTH) report(r, rc);
-        kc_pact_free(r->publication.grant.remote);
+        if (r->publication.grant.resumed)
+            free(r->publication.grant.remote);
+        else kc_pact_free(r->publication.grant.remote);
         memset(&r->publication, 0, sizeof(r->publication));
     }
     redp2p_sessions_close(r->sessions);
@@ -1233,7 +1238,17 @@ static int publisher_start(runtime *r) {
         REDP2P_SESSION_PUBLISHER, r->capacity);
     if (!rc) rc = redp2p_publication_open(&r->publication, &r->target,
         r->trust, r->direct, &r->registration, r->password);
-    if (!rc) r->registration = r->publication.registration;
+    if (!rc) {
+        r->registration = r->publication.registration;
+        char authority[REDP2P_STORE_AUTHORITY];
+        rc = redp2p_store_authority(r->target.authority, authority);
+        if (!rc) {
+            int n = snprintf(r->address, sizeof(r->address), "%s@%s",
+                r->registration.id, authority);
+            if (n <= 0 || (size_t)n >= sizeof(r->address))
+                rc = KC_REDP2P_EPROTO;
+        }
+    }
     return rc;
 }
 
@@ -1309,6 +1324,20 @@ int kc_redp2p_publisher_open(kc_redp2p_publisher_t **out,
         destroy(r);
     }
     return rc;
+}
+
+/**
+ * Return the immutable canonical address of an opened publisher.
+ * @return Public status.
+ */
+int kc_redp2p_publisher_address(kc_redp2p_publisher_t *publisher,
+    const char **address) {
+    if (!address) return KC_REDP2P_EINVAL;
+    *address = NULL;
+    if (!publisher || !publisher->owner->address[0])
+        return KC_REDP2P_EINVAL;
+    *address = publisher->owner->address;
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -1509,6 +1538,20 @@ int kc_redp2p_bridge_open(kc_redp2p_bridge_t **out,
         destroy(r);
     }
     return rc;
+}
+
+/**
+ * Return the immutable canonical address of a publishing bridge.
+ * @return Public status.
+ */
+int kc_redp2p_bridge_address(kc_redp2p_bridge_t *bridge,
+    const char **address) {
+    if (!address) return KC_REDP2P_EINVAL;
+    *address = NULL;
+    if (!bridge || !bridge->owner->publishing || !bridge->owner->address[0])
+        return KC_REDP2P_EINVAL;
+    *address = bridge->owner->address;
+    return KC_REDP2P_OK;
 }
 
 /**

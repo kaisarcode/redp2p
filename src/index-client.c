@@ -611,8 +611,6 @@ static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
         strcpy(contract.id, grant->publication);
         rc = redp2p_store_authority(target->authority, contract.authority);
         if (!rc) rc = redp2p_store_prepare(grant->trust, &contract);
-        if (!rc) rc = redp2p_store_commit(grant->trust,
-            contract.role, contract.uid);
         if (!rc) grant->persistent = 1;
     }
     if (!rc) rc = redp2p_control_seal(grant->trust, &bind, "bind", 4, &sealed, &n);
@@ -623,6 +621,8 @@ static int confirm(const redp2p_index_target *target, redp2p_index_grant *grant,
         rc = request_retry(target, op, 0, 3, f, 4, 1, reply);
         if (!rc) rc = reply_status(reply);
         if (!rc && reply->size) rc = KC_REDP2P_EPROTO;
+        if (!rc && publisher) rc = redp2p_store_commit(grant->trust,
+            REDP2P_STORE_PUBLISHER, grant->remote);
     }
     kc_pact_free(sealed);
     kc_pact_free(confirmation);
@@ -647,7 +647,9 @@ static int owner_contract(const redp2p_index_target *target, kc_pact_t *trust,
         redp2p_contract *c = &items[i];
         if (c->kind != REDP2P_CONTRACT_PUBLICATION ||
             strcmp(c->id, id) || strcmp(c->authority, authority)) continue;
-        if (rc != KC_REDP2P_NOT_FOUND || c->phase != REDP2P_CONTRACT_READY ||
+        if (rc != KC_REDP2P_NOT_FOUND ||
+            (c->phase != REDP2P_CONTRACT_READY &&
+                c->phase != REDP2P_CONTRACT_PREPARED) ||
             c->pact_state != KC_PACT_CONFIRMED) {
             rc = KC_REDP2P_ESTORE;
             break;
@@ -717,16 +719,17 @@ static int resume_owner(const redp2p_index_target *target,
     strcpy(grant->remote, owner->uid);
     strcpy(grant->local, owner->local);
     grant->resumed = grant->persistent = 1;
-    return KC_REDP2P_OK;
+    return redp2p_store_commit(grant->trust, REDP2P_STORE_PUBLISHER,
+        owner->uid);
 }
 
 /**
  * Establish one index relationship without activating its remote grant.
  * @return Public status.
  */
-int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
+static int enroll(const redp2p_index_target *target, kc_pact_t *trust,
     const redp2p_registration *registration, const char *connection,
-    const char *password, redp2p_index_grant *grant) {
+    const char *password, redp2p_index_grant *grant, int resume_only) {
     if (!target || !trust || !registration || !grant || grant->remote ||
         (registration->id[0] && !identifier(registration->id, 1)) ||
         (connection && *connection &&
@@ -748,7 +751,7 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
         owner_contract(target, trust, grant->publication, &owner) :
         KC_REDP2P_NOT_FOUND;
     if (!rc) rc = resume_owner(target, grant, &intent, &owner, reply);
-    else if (rc == KC_REDP2P_NOT_FOUND) {
+    else if (rc == KC_REDP2P_NOT_FOUND && !resume_only) {
         rc = consumer ? punch_request(target, grant->publication,
             grant->connection, reply) : register_request(target, &intent,
             password, reply);
@@ -761,6 +764,27 @@ int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
         if (cleanup) return cleanup;
     }
     return rc;
+}
+
+/**
+ * Enroll a new identity or resume an explicitly selected contract.
+ * @return Public status.
+ */
+int redp2p_index_enroll(const redp2p_index_target *target, kc_pact_t *trust,
+    const redp2p_registration *registration, const char *connection,
+    const char *password, redp2p_index_grant *grant) {
+    return enroll(target, trust, registration, connection, password,
+        grant, 0);
+}
+
+/**
+ * Resume only a saved publisher contract.
+ * @return Public status; absence never initiates registration.
+ */
+int redp2p_index_resume(const redp2p_index_target *target, kc_pact_t *trust,
+    const redp2p_registration *registration, redp2p_index_grant *grant) {
+    if (!registration || !registration->id[0]) return KC_REDP2P_EINVAL;
+    return enroll(target, trust, registration, "", NULL, grant, 1);
 }
 
 /**

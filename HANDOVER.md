@@ -32,8 +32,9 @@ The index allocates ordinary IDs and retains confirmed Pact owners
 independently of active grants. Named registration requires configured
 VIP credentials. Explicit addresses resume persistent ownership through
 a fresh challenge and session-bound control. Peer relationships remain
-scoped to individual channels. The CLI still prints port=N; public
-address and management projection remain separate tasks.
+scoped to individual channels. C publisher and publishing bridge
+handles expose immutable canonical addresses. CLI readiness and
+management projection remain separate tasks.
 
 ## Identifier policy
 
@@ -54,7 +55,14 @@ runtime ownership and session-bound resume. Administrator VIP policy
 is stored in a private versioned configuration, independently of
 Pact ownership. Startup adds new explicit reservations and rejects
 conflicting passwords. Omitted reservations remain configured.
-The next task completes publisher-side persistence and address queries.
+The third task is implemented. Publisher ownership survives close.
+New admission prepares local metadata before confirmation and commits
+it after confirmation. Authenticated resume promotes a prepared local
+Pact after an ambiguous confirmation response. Automatic recovery is
+resume-only, including after local credential loss, and never reuses a
+VIP password. Canonical addresses remain immutable until handle close.
+The C queries are kc_redp2p_publisher_address and kc_redp2p_bridge_address.
+The next task persists peer relationships.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
@@ -84,8 +92,9 @@ REDP2P task and the identifier policy change have been locally
 validated by the user. The user confirmed KCS, builds and native/Wine validation of the
 ownership registry and retention tests at `06316975`. The user
 confirmed the integrated index protocol and recovery suite at
-`ab74bda7`. The new reservation persistence test awaits local
-execution. No REDP2P release metadata or tags have changed.
+`ab74bda7`. The user accepted `3eb8acb6` and proceeded to the third
+task. Publisher persistence and address tests await local execution.
+No REDP2P release metadata or tags have changed.
 
 ```sh
 git pull --ff-only origin slave

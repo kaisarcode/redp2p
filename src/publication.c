@@ -91,11 +91,15 @@ static int heartbeat(redp2p_publication *pub) {
  * Enroll and map a fresh relationship before the first heartbeat.
  * @return Public status.
  */
-static int activate(redp2p_publication *pub) {
+static int activate(redp2p_publication *pub, int resume_only) {
     uint64_t deadline = now_ms() + pub->target->timeout;
     int rc = redp2p_candidates_collect(pub->direct, &pub->registration);
-    if (!rc) rc = redp2p_index_enroll(pub->target, pub->trust,
-        &pub->registration, "", pub->password, &pub->grant);
+    if (!rc) {
+        if (resume_only) rc = redp2p_index_resume(pub->target, pub->trust,
+            &pub->registration, &pub->grant);
+        else rc = redp2p_index_enroll(pub->target, pub->trust,
+            &pub->registration, "", pub->password, &pub->grant);
+    }
     if (!rc) strcpy(pub->registration.id, pub->grant.publication);
     unsigned duration;
     if (!rc) rc = redp2p_candidates_activate(pub->target, &pub->grant,
@@ -173,8 +177,13 @@ static int recover(redp2p_publication *pub, int lost) {
     if (rc) return rc;
     rc = lookup(pub);
     if (!rc) rc = KC_REDP2P_EEXIST;
-    else if (rc == KC_REDP2P_NOT_FOUND) rc = activate(pub);
-    if (rc == KC_REDP2P_EEXIST) pub->terminal = rc;
+    else if (rc == KC_REDP2P_NOT_FOUND) {
+        rc = activate(pub, 1);
+        if (rc == KC_REDP2P_NOT_FOUND || rc == KC_REDP2P_EAUTH ||
+            rc == KC_REDP2P_ESTORE) pub->terminal = rc;
+    }
+    if (rc == KC_REDP2P_EEXIST || rc == KC_REDP2P_EVERIFY ||
+        rc == KC_REDP2P_EPROTO) pub->terminal = rc;
     if (rc) {
         pub->suspended = 1;
         pub->recover_at = now_ms() + RETRY_MS;
@@ -256,7 +265,8 @@ int redp2p_publication_open(redp2p_publication *pub,
     pub->registration = *registration;
     if (registration->id[0] && redp2p_id_normalize(pub->registration.id,
         registration->id, strlen(registration->id))) return KC_REDP2P_EINVAL;
-    rc = activate(pub);
+    rc = activate(pub, 0);
+    pub->password = NULL;
     if (rc) {
         int cleanup = redp2p_publication_close(pub);
         if (cleanup && pub->grant.remote) return cleanup;
@@ -451,7 +461,7 @@ int redp2p_publication_service(redp2p_publication *pub,
 }
 
 /**
- * Retire the publication and revoke its local Pact credential.
+ * Retire the live publication while retaining persistent ownership.
  * @return Public status.
  */
 int redp2p_publication_close(redp2p_publication *pub) {

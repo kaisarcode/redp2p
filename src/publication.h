@@ -44,8 +44,8 @@ typedef struct {
 
 /**
  * Register and activate a publication using already bound UDP candidates.
- * Target, password, trust and direct remain borrowed until close. Serialize all
- * calls from the owning runtime. Initialize the publication to zero.
+ * Target, trust and direct remain borrowed until close. Password is used only
+ * during open. Serialize calls from the owning runtime. Initialize to zero.
  * @return Public status; close also releases partially opened state.
  */
 int redp2p_publication_open(redp2p_publication *pub,
