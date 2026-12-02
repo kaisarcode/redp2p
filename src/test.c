@@ -2309,32 +2309,42 @@ static int persistent_index_case(void) {
     redp2p_index_grant first = {0}, resumed = {0}, rejected = {0};
     redp2p_registration reg = {"", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_direct *direct = NULL;
+    redp2p_udp_endpoint mapping;
     char address[64], uid[KC_PACT_UID_SIZE + 1];
     uint16_t port;
     void *body = NULL, *stale = NULL;
     size_t length = 0, stale_size = 0;
     unsigned duration;
     int ok = 0;
+    const char *phase = "private STUN endpoint";
     opt.tls = &identity;
     opt.stun_pow_effort = 2;
     opt.max_identities = 2;
+    if (fixture_socket(&direct, &reg) ||
+        redp2p_candidates_collect(direct, &reg) || !reg.count ||
+        redp2p_candidate_endpoint(&reg.candidates[0], &mapping)) goto done;
+    opt.stun_bind_host = opt.stun_public_host = mapping.host;
+    phase = "exclusive index ownership";
     if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
         kc_redp2p_index_open(&duplicate, &opt) != KC_REDP2P_EBUSY ||
         duplicate || kc_redp2p_index_port(idx, &port) ||
-        !use_store("client") || kc_pact_init(&trust) ||
-        fixture_socket(&direct, &reg)) goto done;
+        !use_store("client") || kc_pact_init(&trust)) goto done;
     snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
     if (redp2p_index_target_init(&target, address, 5000)) goto done;
+    phase = "reject arbitrary ID";
     strcpy(reg.id, "chosen");
     if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &rejected) !=
         KC_REDP2P_EAUTH) goto done;
+    phase = "assigned ownership";
     reg.id[0] = 0;
     if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &first) ||
         strlen(first.publication) != REDP2P_ASSIGNED_ID_SIZE) goto done;
     strcpy(reg.id, first.publication);
     strcpy(uid, first.remote);
+    phase = "first lease activation";
     if (redp2p_candidates_activate(&target, &first, direct, &reg,
         fixture_now() + 15000, &duration)) goto done;
+    phase = "close initial lease";
     redp2p_control record = {first.local, first.remote, reg.id, "",
         UINT32_MAX - 1u, 123, 99, REDP2P_OP_HEARTBEAT, 0};
     if (redp2p_control_seal(trust, &record, NULL, 0, &stale, &stale_size) ||
@@ -2346,11 +2356,14 @@ static int persistent_index_case(void) {
     kc_redp2p_index_close(idx);
     idx = NULL;
     opt.listen_port = port;
+    phase = "restart and resume";
     if (!use_store("index") || kc_redp2p_index_open(&idx, &opt) ||
         redp2p_index_enroll(&target, trust, &reg, "", NULL, &resumed) ||
-        !resumed.resumed || strcmp(resumed.remote, uid) ||
-        redp2p_candidates_activate(&target, &resumed, direct, &reg,
+        !resumed.resumed || strcmp(resumed.remote, uid)) goto done;
+    phase = "resumed lease activation";
+    if (redp2p_candidates_activate(&target, &resumed, direct, &reg,
             fixture_now() + 15000, &duration)) goto done;
+    phase = "reject stale session";
     redp2p_field fields[] = {bytes(1, resumed.local, KC_PACT_UID_SIZE),
         bytes(2, resumed.remote, KC_PACT_UID_SIZE), bytes(3, "", 0),
         bytes(4, stale, stale_size)};
@@ -2365,12 +2378,14 @@ static int persistent_index_case(void) {
             NULL, 0, &body, &length) || length != 4) goto done;
     kc_pact_free(body);
     body = NULL;
+    phase = "reject concurrent owner";
     if (redp2p_index_enroll(&target, trust, &reg, "", NULL, &rejected) !=
         KC_REDP2P_EEXIST ||
         redp2p_index_command(&target, &resumed, REDP2P_OP_DEREGISTER, "",
             NULL, 0, &body, &length)) goto done;
     ok = 1;
 done:
+    if (!ok) fprintf(stderr, "persistent index failure: %s\n", phase);
     kc_pact_free(body);
     kc_pact_free(stale);
     redp2p_index_grant_close(&first);
@@ -3178,7 +3193,7 @@ static int publication_rotation_case(void) {
     pub.stun_retry_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count ||
         pub.suspended || pub.grant.stun_generation != 1 ||
-        !strcmp(pub.grant.remote, original) ||
+        strcmp(pub.grant.remote, original) || !pub.grant.resumed ||
         redp2p_direct_local(pub.direct, &after) || local.port != after.port ||
         redp2p_discover(&target, reg.id, 0, &found) ||
         !redp2p_candidates_equal(&pub.registration, &found) ||
@@ -4184,7 +4199,8 @@ static int connection_check(int scenario, int mode) {
         redp2p_sessions_open(&ps, dp, REDP2P_SESSION_PUBLISHER, 2) ||
         redp2p_sessions_open(&cs, dc, REDP2P_SESSION_CONSUMER, 1) ||
         !use_store("publisher") || kc_pact_init(&publisher) ||
-        redp2p_publication_open(&pub, &target, publisher, dp, &rp, NULL) ||
+        redp2p_publication_open(&pub, &target, publisher, dp, &rp,
+            "fixture") ||
         !use_store("consumer") || kc_pact_init(&consumer)) goto done;
     rp = pub.registration;
     rc.mode = 0;
