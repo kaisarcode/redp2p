@@ -1,6 +1,6 @@
 /**
  * enrollment.h - Scoped peer Pact enrollment.
- * Summary: Manage one connection's expiring peer relationship.
+ * Summary: Authenticate durable peer trust for one fresh channel.
  *
  * Author: KaisarCode
  * Website: https://kaisarcode.com
@@ -12,6 +12,8 @@
 
 #include "rendezvous.h"
 
+#define REDP2P_PEER_CONTEXT 16u
+
 typedef struct {
     redp2p_index_target target;
     redp2p_index_grant *grant;
@@ -20,6 +22,12 @@ typedef struct {
     char connection[33];
     char local[KC_PACT_UID_SIZE + 1];
     char *remote;
+    char authority[264];
+    const char *directory;
+    void *guard;
+    uint8_t context[REDP2P_PEER_CONTEXT];
+    int resumed;
+    int persistent;
     uint64_t expires_at;
     unsigned phase;
     unsigned role;
@@ -34,6 +42,7 @@ typedef struct {
 /**
  * Start one authorized enrollment after both candidate mailboxes drain.
  * Borrow trust for the peer lifetime and the grant until enrollment ends.
+ * Consumer directory is captured at store initialization; publisher uses NULL.
  * The owner serializes access to each grant and enrollment.
  * Supply the original absolute monotonic deadline, never a renewed one.
  * Zero-initialize state and close it even if initialization fails.
@@ -41,7 +50,7 @@ typedef struct {
  */
 int redp2p_enrollment_open(redp2p_enrollment *peer,
     const redp2p_index_target *target, redp2p_index_grant *grant,
-    const char *connection, uint64_t deadline);
+    const char *connection, uint64_t deadline, const char *directory);
 
 /**
  * Drive one scoped mailbox operation and its local transition.
@@ -58,8 +67,8 @@ int redp2p_enrollment_service(redp2p_enrollment *peer);
 int redp2p_enrollment_ready(const redp2p_enrollment *peer);
 
 /**
- * Revoke only this enrollment's owned relationship and wipe its buffers.
- * Keep the state on local revocation failure so cleanup can be retried.
+ * Release channel state while retaining confirmed or uncertain durable trust.
+ * Revoke only an unfinished invitation that cannot have been confirmed.
  * The owner separately retires the index rendezvous.
  * @return Status.
  */

@@ -103,6 +103,19 @@ int redp2p_owners_expire(redp2p_owners *owners, uint64_t now,
 void redp2p_owners_close(redp2p_owners *owners);
 
 /**
+ * Resolve the initialized role directory using the pinned Pact policy.
+ * @return Public status.
+ */
+int redp2p_store_directory(const char *scope, char *out, size_t size);
+
+/**
+ * Acquire a nonblocking enrollment lock in the captured consumer directory.
+ * Release with redp2p_owner_unlock.
+ * @return Public status.
+ */
+int redp2p_peer_lock(const char *directory, void **out);
+
+/**
  * Acquire exclusive runtime ownership of the initialized index store.
  * @return Public status; output is NULL on failure.
  */

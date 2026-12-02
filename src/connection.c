@@ -147,14 +147,17 @@ static int validate(const redp2p_registration *registration) {
  */
 int redp2p_connection_consumer_open(redp2p_connection *connection,
     redp2p_sessions *sessions, const redp2p_index_target *target,
-    kc_pact_t *trust, const redp2p_registration *local) {
+    kc_pact_t *trust, const redp2p_registration *local,
+    const char *directory) {
     if (!connection || connection->phase || connection->sessions ||
-        !sessions || !target || !trust || !local) return KC_REDP2P_EINVAL;
+        !sessions || !target || !trust || !local || !directory ||
+        !*directory) return KC_REDP2P_EINVAL;
     redp2p_registration snapshot = *local;
     if (!snapshot.mode) snapshot.mode = KC_REDP2P_UDP;
     int rc = validate(&snapshot);
     if (rc) return rc;
     connection->sessions = sessions;
+    connection->directory = directory;
     rc = redp2p_rendezvous_open(&connection->pending, target, trust,
         redp2p_sessions_direct(sessions), local->id, local->mode);
     if (rc) return fail(connection, rc);
@@ -222,7 +225,7 @@ static int enroll(redp2p_connection *connection,
     redp2p_index_grant *grant = connection->publication ?
         &connection->publication->grant : &connection->pending.grant;
     int rc = redp2p_enrollment_open(&connection->peer, target, grant,
-        connection->id, connection->expires_at);
+        connection->id, connection->expires_at, connection->directory);
     if (!rc) connection->phase = ENROLL;
     return rc;
 }

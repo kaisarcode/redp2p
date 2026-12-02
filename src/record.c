@@ -12,9 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DOMAIN "REDP2P-RECORD-v1"
+#define DOMAIN "REDP2P-RECORD-v2"
 #define PREFIX_MAX (sizeof(DOMAIN) + REDP2P_RECORD_HEADER + 2u + \
-    KC_REDP2P_ID_MAX + 2u * KC_PACT_UID_SIZE)
+    KC_REDP2P_ID_MAX + 2u * KC_PACT_UID_SIZE + REDP2P_PEER_CONTEXT)
 #define RECORD_FIELDS 13u
 
 /**
@@ -59,6 +59,8 @@ static size_t prefix(const redp2p_enrollment *peer, int incoming,
     memcpy(out, DOMAIN, n);
     header(peer, out + n);
     n += REDP2P_RECORD_HEADER;
+    memcpy(out + n, peer->context, sizeof(peer->context));
+    n += sizeof(peer->context);
     out[n++] = (uint8_t)(incoming ? 3u - peer->role : peer->role);
     size_t publication = strlen(peer->publication);
     out[n++] = (uint8_t)publication;

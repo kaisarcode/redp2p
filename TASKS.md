@@ -41,11 +41,16 @@
     KCS and all target builds passed; native tests 67 and 68 failed.
     Hostname normalization fixes the uppercase fixture trust mismatch.
     The default-role UDP failure needs the precise opening status.
-    Native and Wine acceptance remain pending.
-- [ ] Persist consumer and publisher peer relationships independently of
+    The user directed continuation after `2e920f92`; no new test log
+    was supplied.
+- [x] Persist consumer and publisher peer relationships independently of
     rendezvous and channels. Implement authenticated peer resume with
     fresh channel context. Test TCP and UDP, restart on either endpoint,
     concurrent peers, unilateral revocation, replay and trust mismatch.
+    The enrollment and record domains bind a fresh publisher challenge
+    and rendezvous ID. A consumer-store lock serializes first-use
+    selection; completed and uncertain confirmed relationships survive
+    channel closure. Added native artifact tests; validation pending.
 - [ ] Implement local list and delete operations in each role, including
     running-index administration, local authorization, deterministic
     snapshots and coordinated deletion of active resources. Test offline

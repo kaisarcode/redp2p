@@ -289,7 +289,8 @@ typedef struct {
  * Resolve the role directory using the pinned Pact scope policy.
  * @return Public status.
  */
-static int owner_path(char *out, size_t size) {
+int redp2p_store_directory(const char *scope, char *out, size_t size) {
+    if (!scope || !out || !size) return KC_REDP2P_EINVAL;
     const char *base = getenv("KC_PACT_DIR");
     int n;
     if (base && *base) n = snprintf(out, size, "%s", base);
@@ -298,21 +299,21 @@ static int owner_path(char *out, size_t size) {
         base = getenv("LOCALAPPDATA");
         if (!base || !*base) base = getenv("APPDATA");
         if (!base || !*base) return KC_REDP2P_ESTORE;
-        n = snprintf(out, size, "%s\\redp2p-index\\pact", base);
+        n = snprintf(out, size, "%s\\%s\\pact", base, scope);
     }
 #else
     else {
         base = getenv("XDG_DATA_HOME");
         if (base && *base)
-            n = snprintf(out, size, "%s/redp2p-index/pact", base);
+            n = snprintf(out, size, "%s/%s/pact", base, scope);
         else {
             base = getenv("HOME");
             if (!base || !*base) return KC_REDP2P_ESTORE;
 #ifdef __APPLE__
             n = snprintf(out, size,
-                "%s/Library/Application Support/redp2p-index/pact", base);
+                "%s/Library/Application Support/%s/pact", base, scope);
 #else
-            n = snprintf(out, size, "%s/.local/share/redp2p-index/pact", base);
+            n = snprintf(out, size, "%s/.local/share/%s/pact", base, scope);
 #endif
         }
     }
@@ -321,24 +322,23 @@ static int owner_path(char *out, size_t size) {
 }
 
 /**
- * Hold a role-owned file lock for the complete index runtime.
+ * Acquire a nonblocking role-store lock on an independent lock inode.
  * @return Public status.
  */
-int redp2p_owner_lock(void **out) {
+static int store_lock(const char *directory, const char *name, void **out) {
     if (!out) return KC_REDP2P_EINVAL;
     *out = NULL;
-    char path[4096];
-    int rc = owner_path(path, sizeof(path));
-    if (rc) return rc;
+    if (!directory || !*directory || strlen(directory) >= 4096)
+        return KC_REDP2P_EINVAL;
+    int rc = KC_REDP2P_OK;
     owner_lock *owner = calloc(1, sizeof(*owner));
     if (!owner) return KC_REDP2P_ENOMEM;
 #ifdef _WIN32
-    strcpy(owner->directory, path);
-    size_t n = strlen(path);
-    const char suffix[] = "\\.index-owner.lock";
-    if (n + sizeof(suffix) > sizeof(path)) rc = KC_REDP2P_ESTORE;
+    strcpy(owner->directory, directory);
+    char path[4096];
+    int n = snprintf(path, sizeof(path), "%s\\%s", directory, name);
+    if (n <= 0 || (size_t)n >= sizeof(path)) rc = KC_REDP2P_ESTORE;
     if (!rc) {
-        memcpy(path + n, suffix, sizeof(suffix));
         owner->file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE,
             0, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (owner->file == INVALID_HANDLE_VALUE)
@@ -355,9 +355,9 @@ int redp2p_owner_lock(void **out) {
         }
     }
 #else
-    int dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int dir = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     owner->directory = dir;
-    owner->file = dir < 0 ? -1 : openat(dir, ".index-owner.lock",
+    owner->file = dir < 0 ? -1 : openat(dir, name,
         O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     struct stat st;
     if (owner->file < 0 || fstat(owner->file, &st) ||
@@ -372,6 +372,27 @@ int redp2p_owner_lock(void **out) {
     if (rc) free(owner);
     else *out = owner;
     return rc;
+}
+
+/**
+ * Hold exclusive index-store ownership for the runtime lifetime.
+ * @return Public status.
+ */
+int redp2p_owner_lock(void **out) {
+    if (!out) return KC_REDP2P_EINVAL;
+    *out = NULL;
+    char directory[4096];
+    int rc = redp2p_store_directory("redp2p-index", directory,
+        sizeof(directory));
+    return rc ? rc : store_lock(directory, ".index-owner.lock", out);
+}
+
+/**
+ * Serialize first-use enrollment in the selected consumer store.
+ * @return Public status.
+ */
+int redp2p_peer_lock(const char *directory, void **out) {
+    return store_lock(directory, ".peer-enrollment.lock", out);
 }
 
 /**

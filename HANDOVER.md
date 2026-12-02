@@ -62,7 +62,15 @@ Pact after an ambiguous confirmation response. Automatic recovery is
 resume-only, including after local credential loss, and never reuses a
 VIP password. Canonical addresses remain immutable until handle close.
 The C queries are kc_redp2p_publisher_address and kc_redp2p_bridge_address.
-The next task persists peer relationships.
+The fourth task implements durable peer trust and authenticated resume.
+The consumer selects its canonical address contract before first use;
+the publisher resolves the supplied remote UID within the publication
+scope. Both initial and resumed enrollment bind a fresh publisher
+challenge, rendezvous ID, role and Pact UIDs. A captured consumer-store
+directory provides a nonblocking enrollment lock across processes.
+Ready contracts remain after channel close. Ambiguous confirmation
+retains prepared trust for authenticated recovery. The next task
+implements local role management.
 
 The agreed ordinary identity inactivity policy defaults to 180 days.
 It is configurable and explicitly disableable. Enrollment initializes
@@ -99,7 +107,9 @@ default-role UDP channels. Wine did not run. The uppercase localhost
 authority bypassed the TLS fixture root selection; the index target now
 normalizes ASCII hostname case before TLS. Opening failures in the two
 tests report their specific stage and status. The UDP failure remains
-unresolved pending the targeted rerun.
+unresolved in the supplied test log; the user directed continuation
+after `2e920f92` without supplying a new log. Peer persistence and
+resume tests now await local execution.
 No REDP2P release metadata or tags have changed.
 
 ```sh

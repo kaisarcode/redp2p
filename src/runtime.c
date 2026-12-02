@@ -14,7 +14,7 @@
 #include "connection.h"
 #include "stream.h"
 #include "libnetl.h"
-#include "store.h"
+#include "ownership.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +100,7 @@ struct runtime {
     redp2p_publication publication;
     char address[KC_REDP2P_ID_MAX + 1 + REDP2P_STORE_AUTHORITY];
     kc_pact_t *trust;
+    char directory[4096];
     redp2p_direct *direct;
     redp2p_sessions *sessions;
     kc_netl_t *listener;
@@ -542,7 +543,7 @@ static int consumer_start(kc_redp2p_client_t *c) {
     if (!rc) rc = redp2p_sessions_open(&c->sessions, c->direct,
         REDP2P_SESSION_CONSUMER, 1);
     if (!rc) rc = redp2p_connection_consumer_open(&c->connection,
-        c->sessions, &r->target, r->trust, &local);
+        c->sessions, &r->target, r->trust, &local, r->directory);
     if (!rc) c->started = 1;
     return rc;
 }
@@ -1201,6 +1202,8 @@ static int configure(runtime *r, const char *index, const char *id,
         memcpy(r->password, password, n);
     }
     const char *scope = r->publishing ? "redp2p-publisher" : "redp2p-consumer";
+    rc = redp2p_store_directory(scope, r->directory, sizeof(r->directory));
+    if (rc) return rc;
     return kc_pact_init_scoped(&r->trust, scope) ?
         KC_REDP2P_ESTORE : KC_REDP2P_OK;
 }

@@ -20,6 +20,7 @@ typedef struct {
     redp2p_enrollment peer;
     redp2p_registration local;
     redp2p_candidate_state mapping;
+    const char *directory;
     char id[33];
     char grant_uid[KC_PACT_UID_SIZE + 1];
     uint64_t expires_at;
@@ -38,7 +39,8 @@ typedef struct {
  */
 int redp2p_connection_consumer_open(redp2p_connection *connection,
     redp2p_sessions *sessions, const redp2p_index_target *target,
-    kc_pact_t *trust, const redp2p_registration *local);
+    kc_pact_t *trust, const redp2p_registration *local,
+    const char *directory);
 
 /**
  * Reserve a publisher slot for an authorized ID returned by polling.
@@ -85,7 +87,7 @@ int redp2p_connection_send(redp2p_connection *connection, uint8_t kind,
     const void *body, size_t length);
 
 /**
- * Remove the session and revoke owned peer and index credentials.
+ * Remove the session and transient index credentials, retaining peer trust.
  * Retry close if a failed local revocation retains state.
  * Does not close the borrowed table, publication or transport.
  * @return Status.

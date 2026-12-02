@@ -819,6 +819,9 @@ static int cleanup(void) {
         snprintf(path, sizeof(path), "%s/%s/.index-owner.lock", test_root,
             sides[i]);
         remove(path);
+        snprintf(path, sizeof(path), "%s/%s/.peer-enrollment.lock", test_root,
+            sides[i]);
+        remove(path);
         snprintf(path, sizeof(path), "%s/%s/.lock", test_root, sides[i]);
         remove(path);
         snprintf(path, sizeof(path), "%s/%s", test_root, sides[i]);
@@ -4284,7 +4287,7 @@ static int connection_check(int scenario, int mode) {
     redp2p_pending_batch batch;
     redp2p_udp_endpoint host, pe, ce;
     secure_result received = {0};
-    char address[64];
+    char address[64], directory[4096];
     uint16_t port;
     const uint8_t payload[] = {1, 0, 2};
     int ok = 0, ready = 0;
@@ -4307,7 +4310,10 @@ static int connection_check(int scenario, int mode) {
         !use_store("consumer") || kc_pact_init(&consumer)) goto done;
     rp = pub.registration;
     rc.mode = 0;
-    if (redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc) ||
+    if (redp2p_store_directory("redp2p-consumer", directory,
+            sizeof(directory)) ||
+        redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc,
+            directory) ||
         c.local.mode != mode || redp2p_connection_ready(&c))
         goto done;
     rc = c.local;
@@ -4343,6 +4349,7 @@ static int connection_check(int scenario, int mode) {
             redp2p_sessions_service(cs, now, NULL, NULL) ||
             received.count) goto done;
         if (scenario && p.peer.remote && c.peer.remote &&
+            !p.peer.persistent && !c.peer.persistent &&
             !redp2p_connection_ready(&p) && !redp2p_connection_ready(&c)) {
             strcpy(retired, p.peer.remote);
             char consumer_peer[KC_PACT_UID_SIZE + 1];
@@ -4587,7 +4594,7 @@ done:
 static int enrollment_case(int scenario) {
     kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
-    kc_pact_t *publisher = NULL, *consumer = NULL;
+    kc_pact_t *publisher = NULL, *consumer = NULL, *other = NULL;
     redp2p_index_target target;
     redp2p_publication pub = {0};
     redp2p_rendezvous a = {0}, b = {0};
@@ -4597,6 +4604,7 @@ static int enrollment_case(int scenario) {
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], retired[KC_PACT_UID_SIZE + 1] = {0};
+    char directory[4096], other_directory[4096];
     void *body = NULL;
     size_t length = 0;
     int ok = 0;
@@ -4609,7 +4617,12 @@ static int enrollment_case(int scenario) {
         fixture_publication_open(&pub, &target, publisher, &reg, NULL) ||
         !use_store("consumer") || kc_pact_init(&consumer) ||
         fixture_rendezvous_open(&a, &target, consumer, reg.id, 0) ||
-        fixture_rendezvous_open(&b, &target, consumer, reg.id, 0))
+        redp2p_store_directory("redp2p-consumer", directory,
+            sizeof(directory)) ||
+        !use_store("client") || kc_pact_init(&other) ||
+        redp2p_store_directory("redp2p-consumer", other_directory,
+            sizeof(other_directory)) ||
+        fixture_rendezvous_open(&b, &target, other, reg.id, 0))
         goto done;
     if (scenario == 5) {
         redp2p_registration remote;
@@ -4631,23 +4644,21 @@ static int enrollment_case(int scenario) {
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
         redp2p_enrollment_open(&pa, &target, &pub.grant, a.connection,
-            a.expires_at) ||
+            a.expires_at, NULL) ||
         redp2p_enrollment_open(&pb, &target, &pub.grant, b.connection,
-            b.expires_at) ||
+            b.expires_at, NULL) ||
         redp2p_enrollment_open(&ca, &target, &a.grant, a.connection,
-            a.expires_at) ||
+            a.expires_at, directory) ||
         redp2p_enrollment_open(&cb, &target, &b.grant, b.connection,
-            b.expires_at) ||
-        pa.expires_at != a.expires_at || ca.expires_at != a.expires_at ||
-        !strcmp(pa.remote, pb.remote) ||
-        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&pa) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&pb) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&cb) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&ca) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&cb) != KC_REDP2P_NOT_FOUND)
+            b.expires_at, other_directory) ||
+        pa.expires_at != a.expires_at || ca.expires_at != a.expires_at)
         goto done;
+    redp2p_enrollment *steps[] = {&pa, &ca, &ca, &pa, &pa, &ca, &ca,
+        &pb, &cb, &cb, &pb, &pb, &cb, &cb};
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
+        if (redp2p_enrollment_service(steps[i]) != KC_REDP2P_NOT_FOUND)
+            goto done;
+    if (!pa.remote || !pb.remote || !strcmp(pa.remote, pb.remote)) goto done;
     if (scenario == 1) {
         if (redp2p_signal_take(&target, &pub.grant, a.connection,
             &body, &length) || length <= 2 + strlen(reg.id) + 32)
@@ -4698,8 +4709,15 @@ static int enrollment_case(int scenario) {
             !records_check(&pa, &ca, &cb)) goto done;
     }
     if (!scenario) {
+        char p_uid[KC_PACT_UID_SIZE + 1], c_uid[KC_PACT_UID_SIZE + 1];
+        strcpy(p_uid, pb.remote);
+        strcpy(c_uid, cb.remote);
         if (redp2p_enrollment_close(&pb) ||
             redp2p_enrollment_close(&cb) ||
+            redp2p_store_get(publisher, REDP2P_STORE_PUBLISHER, p_uid,
+                &(redp2p_contract){0}) ||
+            redp2p_store_get(other, REDP2P_STORE_CONSUMER, c_uid,
+                &(redp2p_contract){0}) ||
             !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
     }
     ok = 1;
@@ -4714,12 +4732,13 @@ done:
     if (fixture_publication_close(&pub)) ok = 0;
     kc_pact_close(publisher);
     kc_pact_close(consumer);
+    kc_pact_close(other);
     kc_redp2p_index_close(idx);
     return ok;
 }
 
 /**
- * Verify concurrent peer relationships and independent revocation.
+ * Verify concurrent peer relationships and independent channel close.
  * @return Nonzero on success.
  */
 static int enrollment_success_case(void) {
@@ -6768,6 +6787,133 @@ static int public_tcp_case(void) {
     return public_channels_check(KC_REDP2P_TCP, 0);
 }
 
+/**
+ * Retrieve exactly one peer contract for the publication in this role.
+ * @return Nonzero on success.
+ */
+static int saved_peer(const char *side, int role, const char *id,
+    redp2p_contract *out) {
+    kc_pact_t *trust = NULL;
+    redp2p_contract *items = NULL;
+    size_t count = 0, found = 0;
+    int ok = use_store(side) && !kc_pact_init(&trust) &&
+        !redp2p_store_list(trust, role, &items, &count);
+    for (size_t i = 0; ok && i < count; ++i) {
+        if (items[i].kind != REDP2P_CONTRACT_PEER ||
+            strcmp(items[i].id, id)) continue;
+        if (items[i].phase != REDP2P_CONTRACT_READY) ok = 0;
+        *out = items[i];
+        ++found;
+    }
+    free(items);
+    kc_pact_close(trust);
+    return ok && found == 1;
+}
+
+/**
+ * Verify fresh channels reuse trust across both endpoint restarts.
+ * @return Nonzero on success.
+ */
+static int persistent_peer_check(int mode) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_consumer_t *con = NULL;
+    kc_pact_t *trust = NULL;
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    public_publisher_result publisher = {0};
+    public_consumer_result result = {0};
+    redp2p_contract original = {0}, remote = {0}, current = {0};
+    char address[64];
+    int ok = 0;
+    if (public_index(&idx, address)) goto done;
+    p.index = c.index = address;
+    p.id = c.id = "public";
+    p.password = "fixture";
+    p.protocol = c.protocol = mode;
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.userdata = &publisher;
+    c.receive = public_receive;
+    c.userdata = &result;
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p))
+        goto done;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 2) {
+            kc_redp2p_publisher_close(pub);
+            pub = NULL;
+            p.password = NULL;
+            if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p))
+                goto done;
+        }
+        atomic_store(&result.size, 0);
+        if (!use_store("consumer") || kc_redp2p_consumer_open(&con, &c) ||
+            !public_count(&publisher.connected, i + 1) ||
+            kc_redp2p_consumer_send(con, "peer", 4) ||
+            !public_bytes(&result, "peer")) goto done;
+        kc_redp2p_consumer_close(con);
+        con = NULL;
+        if (!i) {
+            if (!saved_peer("consumer", REDP2P_STORE_CONSUMER, c.id,
+                    &original) ||
+                !saved_peer("publisher", REDP2P_STORE_PUBLISHER, p.id,
+                    &remote) ||
+                strcmp(original.local, remote.uid) ||
+                strcmp(original.uid, remote.local)) goto done;
+        } else if (!saved_peer("consumer", REDP2P_STORE_CONSUMER, c.id,
+                &current) || strcmp(current.uid, original.uid) ||
+            strcmp(current.local, original.local) ||
+            !saved_peer("publisher", REDP2P_STORE_PUBLISHER, p.id,
+                &current) || strcmp(current.uid, remote.uid)) goto done;
+    }
+    kc_redp2p_publisher_close(pub);
+    pub = NULL;
+    if (!use_store("publisher") || kc_pact_init(&trust) ||
+        redp2p_store_revoke(trust, REDP2P_STORE_PUBLISHER, remote.uid))
+        goto done;
+    kc_pact_close(trust);
+    trust = NULL;
+    if (kc_redp2p_publisher_open(&pub, &p) || !use_store("consumer"))
+        goto done;
+    if (!kc_redp2p_consumer_open(&con, &c) || con ||
+        !saved_peer("consumer", REDP2P_STORE_CONSUMER, c.id, &current) ||
+        strcmp(current.uid, original.uid)) goto done;
+    if (kc_pact_init(&trust) ||
+        redp2p_store_revoke(trust, REDP2P_STORE_CONSUMER, original.uid))
+        goto done;
+    kc_pact_close(trust);
+    trust = NULL;
+    atomic_store(&result.size, 0);
+    if (kc_redp2p_consumer_open(&con, &c) ||
+        kc_redp2p_consumer_send(con, "new", 3) ||
+        !public_bytes(&result, "new") ||
+        !saved_peer("consumer", REDP2P_STORE_CONSUMER, c.id, &current) ||
+        !strcmp(current.uid, original.uid)) goto done;
+    ok = 1;
+done:
+    kc_redp2p_consumer_close(con);
+    kc_redp2p_publisher_close(pub);
+    kc_pact_close(trust);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Exercise persistent peer trust over TCP.
+ * @return Nonzero on success.
+ */
+static int persistent_peer_tcp_case(void) {
+    return persistent_peer_check(KC_REDP2P_TCP);
+}
+
+/**
+ * Exercise persistent peer trust over UDP.
+ * @return Nonzero on success.
+ */
+static int persistent_peer_udp_case(void) {
+    return persistent_peer_check(KC_REDP2P_UDP);
+}
+
 #define HOLD_WAIT_MS 4000u
 #define HOLD_REPLY_MS 4500u
 #define HOLD_IO_MS 2000u
@@ -8404,6 +8550,8 @@ int main(int argc, char **argv) {
             publisher_contract_case},
         {"public: default role stores, concurrent UDP channels and close", public_udp_case},
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
+        {"public: persistent peer trust and restart over TCP", persistent_peer_tcp_case},
+        {"public: persistent peer trust and restart over UDP", persistent_peer_udp_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
