@@ -2,8 +2,8 @@
 
 REDP2P makes local services available across networks through direct,
 encrypted peer-to-peer connections. Publish a TCP or UDP service under
-a name and let independent consumers access it through their own local
-endpoints.
+a persistent address and let independent consumers access it through
+their own local endpoints.
 
 ![redp2p logo](assets/logo.svg)
 
@@ -11,7 +11,8 @@ endpoints.
 
 - Publish and consume existing TCP and UDP services.
 - Connect multiple consumers to one publication independently.
-- Host your own index with integrated private STUN.
+- Host independent indexes with integrated private STUN.
+- Retain identities and peer trust across restarts.
 - Embed direct channels or endpoint bridges in C and JavaScript applications.
 - Build for Linux, Windows, macOS, Android and iOS targets.
 
@@ -21,17 +22,19 @@ With a running HTTPS index at `index.example.com` and a web service on
 port 8080, publish the service:
 
 ```sh
-redp2p pub web@index.example.com --tcp 8080
+redp2p pub index.example.com --tcp 8080
 ```
 
-On another machine, consume it:
+The command prints its assigned address and returns. On another
+machine, use the actual returned address, for example:
 
 ```sh
-redp2p con web@index.example.com --tcp 9000
+redp2p con a1b2c3d4@index.example.com --tcp 9000
 ```
 
 Open [http://127.0.0.1:9000](http://127.0.0.1:9000) on the consumer
-machine to access the published service.
+machine to access the published service. CLI owners continue in the
+background. Use local list, close and delete commands to manage them.
 
 ## Build
 

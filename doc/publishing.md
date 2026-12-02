@@ -1,67 +1,71 @@
 # Publish services
 
-A publisher makes a local TCP or UDP service available under an identifier.
-It stays available while independent consumers connect and disconnect.
+A publisher makes a TCP or UDP service available under a persistent
+address. Independent consumers use that address.
 
-## Choose an address
+## Create a publication
 
-Use `ID@HOST[:PORT]`, where the ID contains 1 to 63 ASCII letters or
-digits. The host identifies the HTTPS index, with port 443 by default.
-
-## Publish TCP
-
-Start a service on the publisher's loopback port 8080:
+For an existing TCP service on loopback port 8080:
 
 ```sh
-redp2p pub web@index.example.com --tcp 8080
+redp2p pub index.example.com --tcp 8080
 ```
 
-The publication is active when the command prints `port=8080`. Each
-remote channel opens a separate local service connection. TCP bytes
-are delivered in order, including directional end of stream.
+The index assigns an eight-character lowercase Base36 ID. The command
+prints a complete address, such as `a1b2c3d4@index.example.com`, and
+returns. Save the actual address. The background owner opens a separate
+local service connection per remote channel.
 
-To publish a service reachable on another address from the publisher:
+For a UDP service at another address:
 
 ```sh
-redp2p pub web@index.example.com --tcp 192.168.1.20:8080
+redp2p pub index.example.com --udp 192.168.1.20:5353
 ```
 
-The target address is local to the publisher's network. Consumers use
-the publication ID rather than that private service address.
+UDP preserves datagram boundaries without guaranteeing delivery or
+order. Each remote association has an independent service endpoint.
 
-## Publish UDP
+## Publish a VIP
 
-For an existing UDP service listening on port 5353:
+If the index operator reserved the ID `web` with a VIP credential:
 
 ```sh
-redp2p pub datagrams@index.example.com --udp 5353
+redp2p pub web@index.example.com --tcp 8080 --pass examplepassword
 ```
 
-Each remote association has an independent local service endpoint.
-Datagram boundaries are preserved. UDP does not guarantee delivery or
-ordering.
+Replace the password with the configured credential. Ordinary
+publication uses the global index password when required.
 
-Choose a different ID for each service. The consumer transport must
-match the publication.
+## Resume a retained address
 
-## Admission and operation
+```sh
+redp2p pub --list
+redp2p pub a1b2c3d4@index.example.com --tcp 8080
+```
 
-Supply `--pass` with the index authentication password (global or named
-VIP credential) when required for registration.
-Registration and private STUN authorization renew automatically.
+Use the actual address returned by the first start. A valid saved
+contract authenticates resume without the initial password. The local
+service target may change. Lost or revoked ownership cannot reclaim
+an ordinary ID.
 
-Mapping or authorization loss can temporarily suspend discovery and new
-connections. Established channels have independent peer state.
+Leases and private STUN authorization renew automatically. Mapping
+loss can suspend discovery and new connections while established
+channels retain their independent peer state.
 
-A ready publication does not establish a connection to its service
-until a consumer arrives. Verify that the local service is listening.
+## Close or delete
 
-Stop the publisher with Ctrl+C or an orderly supervisor shutdown.
-REDP2P closes the associations and attempts deregistration. If the
-index is unreachable, the remaining registration expires.
+```sh
+redp2p pub a1b2c3d4@index.example.com --close
+```
 
-Index authentication credentials do not authenticate consumers to the service.
-See [security](advanced/security.md) for the trust model.
+Close stops the publisher and its channels, retaining local trust.
+If deregistration fails, the active lease expires at the index.
+Use `--delete` instead to revoke the local publication contract and
+dependent peer trust. Revoking retained index ownership is a separate
+index administration operation.
+
+Index passwords control publication admission. Applications remain
+responsible for consumer admission. See [security](advanced/security.md).
 
 ## Next step
 

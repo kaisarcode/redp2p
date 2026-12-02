@@ -23,24 +23,25 @@ On the publisher machine, verify that the service responds:
 curl http://127.0.0.1:8080/
 ```
 
-Start the publisher in a separate terminal:
+Start the publisher:
 
 ```sh
-redp2p pub web@index.example.com --tcp 8080
+redp2p pub index.example.com --tcp 8080
 ```
 
-Wait for `port=8080`. The publication named `web` is active. Keep the
-process running.
+The command prints a complete address, such as
+`a1b2c3d4@index.example.com`, and returns. The owner remains active
+in the background. Save the actual output.
 
 If the index requires authentication, add `--pass` with the appropriate
 index authentication password to the publisher command.
 
 ## Consume the service
 
-On the other machine:
+On the other machine, substitute the address printed by the publisher:
 
 ```sh
-redp2p con web@index.example.com --tcp 9000
+redp2p con a1b2c3d4@index.example.com --tcp 9000
 ```
 
 Wait for `port=9000`. The consumer has discovered the publication and
@@ -59,8 +60,21 @@ remains available to independent clients.
 
 ## Finish
 
-Stop the consumer with Ctrl+C. The publisher remains available.
-Stop the publisher when you want to withdraw the service.
+On the consumer machine, run:
+
+```sh
+redp2p con a1b2c3d4@index.example.com --close
+```
+
+On the publisher machine, run:
+
+```sh
+redp2p pub a1b2c3d4@index.example.com --close
+```
+
+Both preserve their retained contracts. Start the publisher with its
+complete address to resume the identity. Use `--delete` to revoke
+local trust instead.
 
 If the remote request fails, see [troubleshooting](troubleshooting.md).
 

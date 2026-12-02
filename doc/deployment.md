@@ -80,40 +80,45 @@ No credential directory configuration is required.
 | Other POSIX | `$HOME/.local/share` |
 | Windows | `%LOCALAPPDATA%`, falling back to `%APPDATA%`. |
 
-The index uses `redp2p-index/pact`, publishers use
-`redp2p-publisher/pact`, and consumers use `redp2p-consumer/pact`,
-relative to the default base. Role separation allows local peers and the
-index to run under the same account without sharing opposing trust
-records.
+The index uses `redp2p-index/pact` as a private parent. Each canonical
+numeric listening endpoint has its own `instance-<hex-encoded-endpoint>`
+child store. Publishers use `redp2p-publisher/pact` and consumers use
+`redp2p-consumer/pact`, relative to the base. Stable endpoint locks
+and deletion markers live outside the removable instance store.
 
 The base directory must satisfy the Pact storage security rules.
 On POSIX, writable non-sticky ancestors and symbolic links are rejected.
-Windows inherits the user profile ACLs. The library creates missing
+Windows administrative state uses account-private ACLs and protected
+file creation descriptors. The library creates missing
 directories automatically. A failure to initialize the store reports
 `cannot initialize credential store`.
 
 `KC_PACT_DIR` remains an optional advanced libpact override of the complete
 store path, intended for controlled deployments and tests. If explicitly
-used, assign separate paths to opposing roles. Existing stores are not
-imported automatically. The index registry remains in memory; normal
-enrollment establishes new scoped relationships after restart.
+used, assign separate absolute paths to opposing roles. For indexes
+this selects the parent of endpoint-specific stores. Existing
+unqualified index stores are not imported automatically. Retained
+ownership, VIPs and peer trust survive close; leases, mappings and
+rendezvous state do not.
 
 Protect the stores and backups; records are not encrypted at rest.
 Do not remove a live store. See the
-[libpact integration guide](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.2.0/doc/integration.md)
+[libpact integration guide](https://gitlab.com/kaisarcode/libpact.c/-/blob/v1.4.0/doc/integration.md)
 for storage restrictions.
 
 ## Operate and supervise
 
-Monitor the readiness line, error output and exit status. Keep the index
-running while accepting new publications. Restarting it invalidates
-its in-memory grants; live publishers attempt recovery when their ID
-is available. Established peer channels have independent credentials.
+CLI starts return after readiness. Use `redp2p idx --list` for
+running indexes and an endpoint-qualified list for retained ownership.
+Restart the same listening endpoint to restore its identity registry.
+Live publishers attempt authenticated resume. Established peer
+channels remain independent of the index.
 
-Use the platform's orderly shutdown signals to stop the process.
-Allow it to release local resources and attempt authenticated
-deregistration. Forced termination cannot perform that cleanup;
-lease expiry bounds residual index state.
+Use local `--close` for orderly shutdown and `--delete` for
+revocation. Index endpoint-only deletion removes the entire store,
+including VIPs. Forced termination leaves durable state intact;
+lease expiry bounds residual remote activity. See the
+[CLI reference](cli.md#local-management).
 
 ## Verify the deployment
 

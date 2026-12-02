@@ -35,7 +35,6 @@ static void failure(int status, void *context) {
 int main(void) {
     kc_redp2p_publisher_options_t publisher = {0};
     publisher.index = "index.example.com";
-    publisher.id = "web";
     publisher.protocol = KC_REDP2P_TCP;
     publisher.error = failure;
 
@@ -50,9 +49,14 @@ int main(void) {
         return 1;
     }
 
-    getchar();
+    const char *address = NULL;
+    rc = kc_redp2p_bridge_address(bridge, &address);
+    if (!rc) {
+        puts(address);
+        getchar();
+    }
     kc_redp2p_bridge_close(bridge);
-    return 0;
+    return rc ? 1 : 0;
 }
 ```
 
@@ -62,12 +66,13 @@ Index HTTPS verification is handled automatically by the library.
 For a consumer bridge, use a `kc_redp2p_consumer_options_t` in
 `options.consumer` instead of `options.publisher`. Set the desired
 local listener port, or zero for an assigned port. The following fragment
-shows the consumer configuration and port query:
+shows the consumer configuration and port query. Substitute the ID
+and authority returned by the publisher:
 
 ```c
 kc_redp2p_consumer_options_t consumer = {0};
 consumer.index = "index.example.com";
-consumer.id = "web";
+consumer.id = "a1b2c3d4";
 consumer.protocol = KC_REDP2P_TCP;
 
 kc_redp2p_bridge_options_t options = {0};
@@ -161,6 +166,23 @@ certificate and key bytes or use an explicitly trusted HTTPS proxy.
 The index owns both its listeners. Query the actual signaling port
 using `kc_redp2p_index_port`. Local publication snapshots returned by
 `kc_redp2p_index_list` are released with `kc_redp2p_free`.
+
+## Manage local contracts
+
+```c
+kc_redp2p_contract_entry_t *entries = NULL;
+size_t count = 0;
+int rc = kc_redp2p_publisher_list(&entries, &count);
+if (!rc) {
+    for (size_t i = 0; i < count; ++i) puts(entries[i].address);
+}
+kc_redp2p_free(entries);
+```
+
+Use the address-qualified close and delete operations from the
+[API reference](api.md#local-administration) to manage retained
+contracts without opening a handle. Handle owners still release their
+handles explicitly. C does not detach processes.
 
 ## Next step
 

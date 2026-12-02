@@ -5,10 +5,10 @@ Existing applications connect using their normal TCP or UDP protocol.
 
 ## Connect to a publication
 
-For a TCP publication named `web`:
+Use the exact publisher address, for example:
 
 ```sh
-redp2p con web@index.example.com --tcp 9000
+redp2p con a1b2c3d4@index.example.com --tcp 9000
 ```
 
 Wait for `port=9000`, then connect the local application. For an HTTP
@@ -21,7 +21,7 @@ channel. The listener remains active when a connection ends.
 ## Consume UDP
 
 ```sh
-redp2p con datagrams@index.example.com --udp 9001
+redp2p con e5f6g7h8@index.example.com --udp 9001
 ```
 
 Send datagrams to local port 9001 using a client for the published
@@ -35,7 +35,7 @@ A bare port binds loopback. Choose a specific local address when another
 application on the network needs access:
 
 ```sh
-redp2p con web@index.example.com --tcp 192.168.1.30:9000
+redp2p con a1b2c3d4@index.example.com --tcp 192.168.1.30:9000
 ```
 
 The address must belong to the consumer machine. Applications able to
@@ -44,7 +44,7 @@ reach this listener can use it.
 Use port zero to select an available port:
 
 ```sh
-redp2p con web@index.example.com --tcp 0
+redp2p con a1b2c3d4@index.example.com --tcp 0
 ```
 
 Read the actual port from the readiness line.
@@ -57,9 +57,17 @@ mode matching the publisher.
 
 ## Close
 
-Stop the local application to end its connection. Stop REDP2P with
-Ctrl+C to close the listener and all its associations. The publisher
-and other consumers remain independent.
+Stop the local application to end its connection. To stop all local
+consumers of the selected address:
+
+```sh
+redp2p con a1b2c3d4@index.example.com --close
+```
+
+Use `con --list` to list retained peer contracts, including offline
+ones. A listener without an established peer may have no contract.
+Close preserves trust; `--delete` revokes it. The publisher and other
+addresses remain independent.
 
 For discovery or connection failures, see
 [troubleshooting](troubleshooting.md). For the complete command syntax,

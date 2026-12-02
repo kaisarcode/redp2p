@@ -29,7 +29,7 @@ before `port=9876` is printed.
 Peers use the authority `index.example.com:9876`:
 
 ```sh
-redp2p pub web@index.example.com:9876 --tcp 8080
+redp2p pub index.example.com:9876 --tcp 8080
 ```
 
 A local development index started with just `redp2p idx` opens HTTP
@@ -39,11 +39,12 @@ native HTTPS or a trusted HTTPS terminator.
 
 ## Restrict publication
 
-Without an index authentication password, ordinary publishers can claim available
-identifiers within the configured capacity. A new registration cannot
-replace an occupied ID.
+Without a global registration password, ordinary publishers receive
+index-assigned IDs within capacity. Retained ownership cannot be
+replaced by a different owner.
 
-Use a global index authentication password to restrict registration:
+To restrict registration, close an existing instance before starting
+it with a global authentication password:
 
 ```sh
 redp2p idx 0.0.0.0:9876 --url https://index.example.com:9876 --cert cert.pem --key key.pem --pass examplepassword
@@ -58,6 +59,19 @@ See the [CLI reference](cli.md) for configuration and limits.
 
 The index authentication password controls publication, not access to application
 data. The published service remains responsible for consumer admission.
+
+## Manage instances
+
+```sh
+redp2p idx --list
+redp2p idx 0.0.0.0:9876 --list
+redp2p idx 0.0.0.0:9876 --close
+```
+
+Restart the same listening endpoint to restore its retained ownership
+and VIP definitions. Each endpoint has independent state. Use
+`--delete` to remove the complete instance, or supply a publisher ID
+before `--delete` to revoke only that identity.
 
 ## Verify
 

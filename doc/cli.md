@@ -8,8 +8,20 @@ options.
 
 ```text
 redp2p idx [HOST:PORT] [options]
+redp2p idx -l|--list
+redp2p idx HOST:PORT -l|--list
+redp2p idx HOST:PORT -c|--close
+redp2p idx HOST:PORT -d|--delete
+redp2p idx HOST:PORT PUBLISHER_ID -d|--delete
+redp2p pub HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
 redp2p pub ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
+redp2p pub -l|--list
+redp2p pub ID@HOST[:PORT] -c|--close
+redp2p pub ID@HOST[:PORT] -d|--delete
 redp2p con ID@HOST[:PORT] (--tcp ENDPOINT | --udp ENDPOINT) [options]
+redp2p con -l|--list
+redp2p con ID@HOST[:PORT] -c|--close
+redp2p con ID@HOST[:PORT] -d|--delete
 redp2p --help
 redp2p --version
 ```
@@ -27,8 +39,11 @@ help option immediately after the command.
 | [IPv6]:PORT | Bracketed IPv6 address with an explicit port. |
 | ENDPOINT | Local PORT or HOST:PORT; a bare port selects loopback. |
 
-Publisher and consumer addresses take an authority without a scheme
-or path. All index client requests use verified HTTPS. A service
+A new ordinary publisher supplies only the authority. The index assigns
+an eight-character lowercase Base36 ID. A complete address selects
+a retained publisher identity or a reserved VIP with its credential.
+Consumers always use a complete address. CLI authorities have no
+scheme or path. Canonical addresses omit the default HTTPS port. All index client requests use verified HTTPS. A service
 target requires a nonzero port. An index or consumer listener accepts
 zero to request an available port.
 
@@ -49,6 +64,8 @@ port.
 | `--vip ID:PASS` | Named publication credential; repeatable, with unique IDs. |
 | `--reserved N` | Seats reserved from ordinary admission; zero selects the VIP count. |
 | `--max-pub N` | Publication capacity; default 512, maximum 65536. |
+| `--max-ids N` | Persistent identity capacity; default 4096. |
+| `--id-ttl SECONDS` | Inactivity retention for ordinary identities; default 15552000 (180 days), zero disables expiry. |
 | `--max-pending N` | Global pending connection capacity; default 4096, maximum 65536. |
 | `--max-request N` | Maximum binary request size in bytes; default and maximum 65536. |
 | `--lease MS` | Publication lease; default 120000 milliseconds. |
@@ -89,24 +106,49 @@ The publisher's endpoint is the service target. The consumer's endpoint
 is the local listener. A publisher connects to its service per channel;
 a consumer establishes a channel per local peer.
 
+## Local management
+
+Management runs under the local account, independently of remote
+signaling. Do not mix management and transport options.
+
+| Command | Effect |
+| --- | --- |
+| `idx --list` | List running local listening endpoints. |
+| `idx HOST:PORT --list` | List retained identities and VIP reservations. |
+| `idx HOST:PORT --close` | Stop the index, preserving its store. |
+| `idx HOST:PORT --delete` | Stop and remove the complete instance store. |
+| `idx HOST:PORT ID --delete` | Revoke one publisher ownership, retaining the index and any VIP reservation. |
+| `pub --list`, `con --list` | List retained local addresses. |
+| `pub ADDRESS --close`, `con ADDRESS --close` | Stop matching local runtimes, retaining contracts. |
+| `pub ADDRESS --delete`, `con ADDRESS --delete` | Stop matching runtimes and revoke their local contracts. |
+
+The corresponding short options are `-l`, `-c` and `-d`. Lists
+are sorted and print one entry per line. Index identity entries
+contain ID, online/offline and public/vip, separated by spaces.
+Empty lists succeed without output. Select an index by its actual
+numeric listening endpoint, rather than its public HTTPS authority.
+Known offline targets can be closed; unknown targets fail. Closing
+a consumer address stops all matching local consumers. Deletion
+affects only the selected local store, not remote contracts.
+
 ## Process behavior
 
-Successful open prints one `port=N` readiness line on standard output.
+On desktop POSIX and Windows, startup returns after a bounded
+readiness and acknowledgement exchange. The owner remains active
+independently of the invoking terminal and standard streams. Native
+and JavaScript handles stay in their embedding process. Detached
+CLI startup is unavailable on iOS.
 
-| Role | Readiness |
+| Role | Standard output |
 | --- | --- |
-| idx | Signaling and private UDP listeners open; N is the TCP port. |
-| pub | Active publication; N is the configured local service port. |
-| con | Publication discovered and local listener bound; N is the actual local port. |
+| idx | `port=N`: both signaling and private UDP listeners ready. |
+| pub | Canonical `ID@HOST[:PORT]`: publication active. |
+| con | `port=N`: discovery and local listener ready. |
 
-Diagnostics go to standard error. Exit status 0 indicates successful
-help, version or orderly operation; 1 indicates an open or reported
-runtime failure; 2 indicates invalid arguments. Association errors can
-be reported while the bridge continues serving other connections.
-They contribute to its final exit status.
-
-POSIX supports SIGINT and SIGTERM; Windows supports console Ctrl+C and
-Ctrl+Break. These request orderly shutdown and resource cleanup.
+Exit status 0 denotes success, 1 operation failure and 2 invalid
+arguments. Startup and management diagnostics go to standard error.
+A successful startup does not report subsequent runtime health.
+Use local management commands for orderly shutdown.
 
 ## Environment
 

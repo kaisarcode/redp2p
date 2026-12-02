@@ -47,14 +47,14 @@ private STUN listeners. Port zero selects an available TCP port.
 
 ```js
 const publisher = await redp2p.publish({
-    id: "web",
     index: "index.example.com",
     tcp: 8080
 });
 
+const [id, authority] = publisher.address.split("@");
 const consumer = await redp2p.consume({
-    id: "web",
-    index: "index.example.com",
+    id,
+    index: authority,
     tcp: 9000
 });
 
@@ -74,7 +74,6 @@ one independent client object for each connected consumer.
 
 ```js
 const publisher = await redp2p.publish({
-    id: "echo",
     index: "index.example.com",
     protocol: "tcp",
     onConnect(client) {
@@ -86,9 +85,10 @@ const publisher = await redp2p.publish({
     }
 });
 
+const [id, authority] = publisher.address.split("@");
 const consumer = await redp2p.consume({
-    id: "echo",
-    index: "index.example.com",
+    id,
+    index: authority,
     protocol: "tcp",
     onReceive(data) {
         console.log(new TextDecoder().decode(data));
@@ -128,6 +128,36 @@ a concurrent write rejects with EBUSY. UDP capacity rejection is
 reported immediately. A permanently oversized write rejects with
 ETOOBIG. Await each send before issuing another write.
 
+## Retained addresses and local management
+
+Every publishing handle exposes its immutable `address`. Save it
+before closing. Reopen with the ID and authority from that address
+for authenticated resume. New ordinary publications omit `id`; VIP
+first enrollment supplies the reserved `id` and `password`.
+
+```js
+const addresses = await redp2p.publisher.list();
+const peers = await redp2p.consumer.list();
+const indexes = await redp2p.index.list();
+const identities = await redp2p.index.list("0.0.0.0:9876");
+```
+
+Role listings return address strings; index instance listings return
+endpoint strings. Index identity listings return `{id, online, vip}`
+objects. Handle `index.list()` remains an active-publication listing.
+
+```js
+await redp2p.publisher.close(address);
+await redp2p.consumer.close(address);
+await redp2p.index.close(endpoint);
+```
+
+These operations stop local runtimes, retaining trust. Replace
+`close` with `delete` to revoke the corresponding local contract
+or complete index store. `redp2p.index.delete(endpoint, id)` revokes
+only that publisher ownership. Management needs no open handle.
+Release any owned handles using their own `close()` afterward.
+
 ## Options
 
 The common peer options are `id`, `index`, `bindHost`, `bindPort`,
@@ -142,7 +172,8 @@ bridge's direct bind port must remain unset.
 
 Index options use `host`, `port`, `publicUrl`, `password`,
 `vips` (array of `{id, password}`), `reservedSeats`,
-`maxPublications`, `maxPending`, `maxRequestBytes`, `leaseMs`,
+`maxPublications`, `maxIdentities`, `identityTtlSeconds`,
+`identityTtlDisabled`, `maxPending`, `maxRequestBytes`, `leaseMs`,
 `powEffort`, `stunBindHost`, `stunBindPort`, `stunPublicHost`,
 `stunPublicPort`, `stunPowEffort`, `stunCredentialMs`,
 `trustedProxies`, `tls` and `onError`. Defaults and native bounds

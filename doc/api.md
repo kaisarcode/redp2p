@@ -14,15 +14,37 @@ A failed open leaves no owned handle. Close operations accept NULL.
 | Handle type suffix | Operations | Purpose |
 | --- | --- | --- |
 | `index_t` | `index_open`, `index_port`, `index_list`, `index_close` | Own an index, inspect its bound TCP port and list active IDs. |
-| `publisher_t` | `publisher_open`, `publisher_close` | Own an active publication and its clients. |
+| `publisher_t` | `publisher_open`, `publisher_address`, `publisher_close` | Own an active publication and its clients. |
 | `client_t` | `client_send`, `client_shutdown_write`, `client_close` | Operate on one borrowed publisher client. |
 | `consumer_t` | `consumer_open`, `consumer_send`, `consumer_shutdown_write`, `consumer_close` | Own one established direct channel. |
-| `bridge_t` | `bridge_open`, `bridge_port`, `bridge_close` | Own a publication or listener and its endpoint associations. |
+| `bridge_t` | `bridge_open`, `bridge_address`, `bridge_port`, `bridge_status`, `bridge_close` | Own a publication or listener and its endpoint associations. |
 
 `kc_redp2p_free` releases library-owned allocations returned to the
 caller, including the index listing. `kc_redp2p_strerror` returns a
 static status description; `kc_redp2p_version` returns a static
 manifest version string. Do not free these strings.
+
+## Local administration
+
+All operations use the `kc_redp2p_` prefix and require no live handle.
+
+| Operation | Effect |
+| --- | --- |
+| `index_instances(out, count)` | List running local endpoints. |
+| `index_contracts(endpoint, out, count)` | List retained identities with online and VIP flags. |
+| `index_close_local(endpoint)` | Stop the selected index, retaining its store. |
+| `index_delete_instance(endpoint)` | Stop and remove the complete index store. |
+| `index_delete(endpoint, id)` | Revoke one publisher ownership, preserving any VIP reservation. |
+| `publisher_list(out, count)`, `consumer_list(out, count)` | List retained local addresses. |
+| `publisher_close_local(address)`, `consumer_close_local(address)` | Stop matching local runtimes without revocation. |
+| `publisher_delete(address)`, `consumer_delete(address)` | Stop and revoke matching local contracts. |
+
+Snapshots use `kc_redp2p_instance_entry_t`, `kc_redp2p_identity_entry_t`
+or `kc_redp2p_contract_entry_t` and are sorted by endpoint, ID or
+address. Release them with `kc_redp2p_free`. Empty results are NULL
+with count zero. Local close preserves owned handles until their
+matching handle close. Do not invoke synchronous local management
+from a callback of a runtime it must stop.
 
 ## Index configuration
 
@@ -36,6 +58,8 @@ Initialize `kc_redp2p_index_options_t` to zero.
 | `vips`, `vip_count` | Array of `kc_redp2p_vip_t` ID/password entries and count. |
 | `reserved_seats` | Seats reserved from ordinary admission; zero uses VIP count. |
 | `max_publications`, `max_pending`, `max_request_bytes` | Bounded index capacities. |
+| `max_identities` | Retained identity capacity; zero selects default. |
+| `identity_ttl_seconds`, `identity_ttl_disabled` | Ordinary inactivity retention; zero seconds selects default unless disabled. |
 | `lease_ms`, `pow_effort` | Lease duration and registration HashWX effort. Zero effort disables only registration challenges. |
 | `stun_bind_host`, `stun_bind_port` | UDP bind; defaults to effective TCP bind host and port. |
 | `stun_public_host`, `stun_public_port` | Advertised UDP endpoint; defaults to public URL host or listen host and effective UDP port. |
@@ -59,7 +83,7 @@ Both `kc_redp2p_publisher_options_t` and
 | Field | Meaning |
 | --- | --- |
 | `index` | HTTPS URL with authority only, or bare authority with implicit HTTPS and port 443. |
-| `id` | Publication ID, 1 to 63 ASCII letters or digits, case-insensitive. |
+| `id` | Consumer target or publisher resume/VIP ID. NULL or empty selects a new ordinary publisher. IDs contain 1 to 63 ASCII letters or digits. |
 | `protocol` | `KC_REDP2P_TCP` or `KC_REDP2P_UDP`; consumer zero selects the advertised mode. |
 | `bind_host`, `bind_port` | Direct UDP transport bind; NULL is wildcard, zero requests an assigned port. |
 | `max_queued_bytes` | Per-channel output bound; default 1 MiB, maximum 64 MiB. |
@@ -70,6 +94,11 @@ The publisher adds `password` for index authentication, `max_clients` for concur
 clients (default 8, maximum 32) and `connect` for admission. The consumer
 structure also contains `password` at its existing ABI offset. This field
 is reserved and ignored; callers must leave it unset.
+
+Publisher and publishing bridge address queries return borrowed
+immutable canonical strings valid until handle close. Copy an address
+before releasing the handle. `bridge_status` returns OK while active,
+ECLOSED after shutdown or the terminal runtime error.
 
 ## Index TLS configuration
 
@@ -147,7 +176,7 @@ The names below have the prefix `KC_REDP2P_`.
 | Status | Value | Meaning |
 | --- | --- | --- |
 | OK | 0 | Success. |
-| NOT_FOUND | 1 | Publication not found. |
+| NOT_FOUND | 1 | Publication or selected local target not found. |
 | EINVAL | -1 | Invalid argument or incompatible mode. |
 | ENOMEM | -2 | Allocation failure. |
 | EAUTH | -3 | Authentication or authorization failure. |
@@ -155,15 +184,15 @@ The names below have the prefix `KC_REDP2P_`.
 | ETIMEOUT | -5 | Deadline expired. |
 | ENET | -6 | Network failure. |
 | EPROTO | -7 | Invalid protocol message. |
-| EBUSY | -8 | Temporary pressure; retry when ready. |
+| EBUSY | -8 | Temporary pressure or conflicting local ownership. |
 | ECLOSED | -9 | Channel closed or local writes ended. |
 | EEXIST | -10 | Publication already active or conflicting identity. |
 | ECANCELED | -11 | Operation canceled. |
 | EVERIFY | -12 | Certificate verification failed. |
 | ETOOBIG | -13 | Payload exceeds the allowed size. |
-| ESTORE | -14 | Local credential store initialization failed. |
+| ESTORE | -14 | Local credential store or persistence operation failed. |
 
-ESTORE is a local initialization status and has no wire encoding.
+ESTORE is a local storage status and has no wire encoding.
 
 Check for success with `rc == KC_REDP2P_OK`, rather than testing only
 for negative values: `NOT_FOUND` is positive.

@@ -105,9 +105,10 @@ make test wine
 ```
 
 The Linux and Wine runners exercise the same contract cases, including
-actual independent index, publisher and consumer processes, native and
+actual detached index, publisher and consumer processes, native and
 externally terminated HTTPS, TCP and UDP application traffic, resource
-bounds, callback lifetime, orderly shutdown and credential cleanup.
+bounds, callback lifetime, address reuse, local administration, orderly
+shutdown and credential cleanup.
 Tests use local fixtures and isolated Pact state; no external STUN
 server is required. Both runners exercise entropy failure with their
 configured test-only wrappers. Their HTTPS fixtures link a test-only
@@ -154,7 +155,8 @@ The output is `dist/redp2p-PLATFORM-ARCH.zip`. Each archive contains a
 the JavaScript ES module and native adapter header, plus the import
 archive on Windows. Apple mobile targets package the
 generated `redp2p.app` bundle; device installation requires the
-appropriate platform signing and deployment setup.
+appropriate platform signing and deployment setup. iOS supports
+in-process library handles, not detached CLI startup.
 
 Packaging uses existing artifacts and does not rebuild them. To remove
 generated binaries and intermediates, run `make clean`; dependency

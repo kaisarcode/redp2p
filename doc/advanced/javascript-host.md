@@ -39,14 +39,14 @@ zero indicates success. Nonzero statuses are native REDP2P values;
 include the text from `kc_redp2p_strerror` in `message` when available.
 `next` returns NOT_FOUND (1) for an empty event queue.
 
-For all operations except open and version, `args.handle` is the
+For session operations other than open, `args.handle` is the
 host's opaque string identifier. Client identifiers are unsigned
 32-bit tokens scoped to one publisher session; zero selects a
 direct consumer. They must never be converted to native addresses.
 
 | Method | Native operation and result |
 | --- | --- |
-| open | `kc_redp2p_js_open`, returns `{handle, port, protocol}`. |
+| open | `kc_redp2p_js_open`, returns `{handle, port, protocol, address}`; address is required only for publishing roles. |
 | list | `kc_redp2p_js_list`, returns an array of ID strings; free the native listing. |
 | next | `kc_redp2p_js_next`, returns `{type, client, status, data}`; copy data into a byte array and free it. |
 | send | `kc_redp2p_js_send`, accepts `client` and `data` byte array. |
@@ -72,6 +72,29 @@ metadata and `kc_redp2p_js_protocol` for the effective direct
 transport (1 TCP, 2 UDP). For roles where those values do not apply,
 return zero. If host-side registration or marshalling fails after
 native open, close the adapter before reporting failure.
+
+## Local management requests
+
+These requests do not accept a session handle. Authorize local
+administration separately from session ownership. Run the potentially
+blocking operations outside the UI thread.
+
+| Method and arguments | Public C dispatch |
+| --- | --- |
+| localList, role index, no endpoint | `kc_redp2p_index_instances` |
+| localList, role index, endpoint | `kc_redp2p_index_contracts` |
+| localList, role publisher or consumer | Corresponding role list. |
+| localClose, role, target | Corresponding role close_local. |
+| localDelete, role index, target | `kc_redp2p_index_delete_instance` |
+| localDelete, role index, target, id | `kc_redp2p_index_delete` |
+| localDelete, role publisher or consumer, target | Corresponding role delete. |
+
+Return endpoint or address strings, or index identity objects with
+`id`, boolean `online` and boolean `vip`. Copy snapshots and free
+them with `kc_redp2p_free`. Preserve the native status, including
+NOT_FOUND. For successful publisher open, use
+`kc_redp2p_js_address` and copy the borrowed string into the response.
+Local shutdown leaves session handles owned by the host until release.
 
 ## Events and lifetime
 

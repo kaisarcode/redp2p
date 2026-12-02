@@ -75,10 +75,11 @@ registration or temporarily suspended while mapping is renewed. Check
 that the publisher printed its readiness line and remains running.
 Verify the exact ID and index authority.
 
-An occupied ID cannot be replaced. Stop its owner normally or wait for
-the remaining lease to expire before registering it again. If the
-publisher is recovering after index restart, do not start another
-publisher with the same ID.
+An occupied ID cannot be replaced. Close or lease expiry withdraws
+the active publication but retains ownership. Resume with the saved
+address and local contract. Revoked ownership requires administrative
+resolution or a new ordinary publication. Invalid retained peer trust
+fails authentication instead of silently enrolling again.
 
 ## Capacity exhausted or deadline expired
 
@@ -100,7 +101,7 @@ available while an individual consumer attempt fails.
 3. Confirm the consumer's listener port and local bind address.
 4. Check whether the peer networks permit UDP exchange, including
     replies to the mapped addresses.
-5. Inspect both role diagnostics while opening a fresh local connection.
+5. Check the selected index's online listing and retained local addresses.
 
 A consumer readiness line confirms discovery and listener binding, not
 a completed remote channel. The first application connection initiates
@@ -123,10 +124,11 @@ establishment. See [API reference](api.md) and
 
 ## Process shutdown or store cleanup fails
 
-Request orderly shutdown using the platform's supported console signals.
-A forced stop may leave a
-publication until its lease expires. Inspect the process exit status and
-ensure no role is still using a credential directory before managing
-its contents.
+Use the matching local `--close` command and check its exit status.
+Use the actual bound index endpoint, not its public authority. If
+startup used a store override, use the same override for management.
+Close preserves contracts; delete revokes them. Full index deletion
+recovers interrupted cleanup without manual directory removal.
+A forced stop may leave an active publication until its lease expires.
 
 [Documentation](readme.md)
