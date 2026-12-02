@@ -79,8 +79,8 @@ Do not expose the retention option before wiring its behavior.
 
 The libpact release is published and its tag is verified. The first
 REDP2P task and the identifier policy change have been locally
-validated by the user. The ownership registry and retention tests
-await KCS, builds and native/Wine execution. No REDP2P release
+validated by the user. The user confirmed KCS, builds and native/Wine validation of the
+ownership registry and retention tests at `06316975`. No REDP2P release
 metadata or tags have changed.
 
 ```sh

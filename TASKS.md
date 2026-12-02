@@ -24,7 +24,8 @@
     boundaries, renewal, restart, disabled policy, clock rollback,
     failed revocation and rejection of expired ownership.
     The private ownership registry and versioned activity metadata are
-    implemented with real Pact storage tests. Index wire admission,
+    implemented with real Pact storage tests and locally validated by
+    the user at `06316975` (KCS, build, native and Wine). Index admission,
     lease integration, exclusive process ownership and resume remain
     pending; do not mark this task complete yet.
 - [ ] Implement persistent publisher contracts, explicit resume by
