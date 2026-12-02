@@ -389,6 +389,19 @@ int kc_redp2p_js_port(kc_redp2p_js_t *s, uint16_t *port) {
 }
 
 /**
+ * Return a borrowed immutable publisher address for the host.
+ * @return Public status.
+ */
+int kc_redp2p_js_address(kc_redp2p_js_t *s, const char **address) {
+    if (!address) return KC_REDP2P_EINVAL;
+    *address = NULL;
+    if (!s || s->stopped) return KC_REDP2P_EINVAL;
+    if (s->publisher) return kc_redp2p_publisher_address(s->publisher, address);
+    if (s->bridge) return kc_redp2p_bridge_address(s->bridge, address);
+    return KC_REDP2P_EINVAL;
+}
+
+/**
  * Return the selected channel mode.
  * @return Protocol or zero.
  */

@@ -70,6 +70,13 @@ KC_REDP2P_API int kc_redp2p_js_open(kc_redp2p_js_t **out,
 KC_REDP2P_API int kc_redp2p_js_port(kc_redp2p_js_t *session, uint16_t *port);
 
 /**
+ * Read a publishing session's immutable borrowed canonical address.
+ * @return Public status.
+ */
+KC_REDP2P_API int kc_redp2p_js_address(kc_redp2p_js_t *session,
+    const char **address);
+
+/**
  * Read the direct channel's effective transport mode.
  * @return KC_REDP2P_TCP, KC_REDP2P_UDP, or zero when not applicable.
  */

@@ -9137,9 +9137,88 @@ static void script_host_open(kc_redp2p_js_t **sessions, unsigned *serial,
         script_reply(rc);
         return;
     }
+    const char *canonical = NULL;
+    if (publishing) rc = kc_redp2p_js_address(session, &canonical);
+    if (rc) {
+        kc_redp2p_js_close(session);
+        sessions[handle - 1] = NULL;
+        script_reply(rc);
+        return;
+    }
     printf("{\"status\":0,\"value\":{\"handle\":\"%u\","
-        "\"port\":%u,\"protocol\":%d}}\n", handle, (unsigned)actual,
+        "\"port\":%u,\"protocol\":%d", handle, (unsigned)actual,
         kc_redp2p_js_protocol(session));
+    if (canonical) printf(",\"address\":\"%s\"", canonical);
+    puts("}}");
+}
+
+/**
+ * Project handle-independent public C administration into host responses.
+ * @return void.
+ */
+static void script_management(const char *line) {
+    char method[32], role[32], target[KC_REDP2P_ADDRESS_MAX + 1];
+    char id[KC_REDP2P_ID_MAX + 1];
+    int fields = sscanf(line, "%31s %31s %327s %63s", method, role,
+        target, id);
+    if (fields < 2 || fields > 4 ||
+        (strcmp(role, "index") && strcmp(role, "publisher") &&
+            strcmp(role, "consumer")) || !use_store(role)) {
+        script_reply(KC_REDP2P_EINVAL);
+        return;
+    }
+    int index = !strcmp(role, "index"), pub = !strcmp(role, "publisher");
+    if (!strcmp(method, "localList")) {
+        size_t count = 0;
+        if (index && fields == 2) {
+            kc_redp2p_instance_entry_t *items = NULL;
+            int rc = kc_redp2p_index_instances(&items, &count);
+            if (rc) script_reply(rc);
+            else {
+                fputs("{\"status\":0,\"value\":[", stdout);
+                for (size_t i = 0; i < count; ++i)
+                    printf("%s\"%s\"", i ? "," : "", items[i].endpoint);
+                puts("]}");
+            }
+            kc_redp2p_free(items);
+        } else if (index && fields == 3) {
+            kc_redp2p_identity_entry_t *items = NULL;
+            int rc = kc_redp2p_index_contracts(target, &items, &count);
+            if (rc) script_reply(rc);
+            else {
+                fputs("{\"status\":0,\"value\":[", stdout);
+                for (size_t i = 0; i < count; ++i)
+                    printf("%s{\"id\":\"%s\",\"online\":%s,\"vip\":%s}",
+                        i ? "," : "", items[i].id,
+                        items[i].online ? "true" : "false",
+                        items[i].vip ? "true" : "false");
+                puts("]}");
+            }
+            kc_redp2p_free(items);
+        } else if (!index && fields == 2) {
+            kc_redp2p_contract_entry_t *items = NULL;
+            int rc = pub ? kc_redp2p_publisher_list(&items, &count) :
+                kc_redp2p_consumer_list(&items, &count);
+            if (rc) script_reply(rc);
+            else {
+                fputs("{\"status\":0,\"value\":[", stdout);
+                for (size_t i = 0; i < count; ++i)
+                    printf("%s\"%s\"", i ? "," : "", items[i].address);
+                puts("]}");
+            }
+            kc_redp2p_free(items);
+        } else script_reply(KC_REDP2P_EINVAL);
+    } else if (!strcmp(method, "localClose") && fields == 3) {
+        script_reply(index ? kc_redp2p_index_close_local(target) :
+            pub ? kc_redp2p_publisher_close_local(target) :
+            kc_redp2p_consumer_close_local(target));
+    } else if (!strcmp(method, "localDelete") && fields == 3) {
+        script_reply(index ? kc_redp2p_index_delete_instance(target) :
+            pub ? kc_redp2p_publisher_delete(target) :
+            kc_redp2p_consumer_delete(target));
+    } else if (!strcmp(method, "localDelete") && index && fields == 4)
+        script_reply(kc_redp2p_index_delete(target, id));
+    else script_reply(KC_REDP2P_EINVAL);
 }
 
 /**
@@ -9160,6 +9239,9 @@ static int script_host(void) {
             printf("{\"status\":0,\"value\":\"%s\"}\n", kc_redp2p_version());
         else if (!strcmp(command, "open")) script_host_open(sessions,
             &serial, line);
+        else if (!strcmp(command, "localList") ||
+            !strcmp(command, "localClose") || !strcmp(command, "localDelete"))
+            script_management(line);
         else if (handle == 0 || handle > serial || !sessions[handle - 1])
             script_reply(KC_REDP2P_ECLOSED);
         else {

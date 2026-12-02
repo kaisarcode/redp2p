@@ -91,6 +91,9 @@ class Host {
                 port || 0, peer.max_queued_bytes || 0].join(" "));
         }
         if (method === "version") return this.line("version");
+        if (["localList", "localClose", "localDelete"].includes(method))
+            return this.line([method, args.role, args.endpoint || args.target,
+                args.id].filter(value => value !== undefined).join(" "));
         const command = [method, args.handle];
         if (args.client !== undefined) command.push(args.client);
         if (method === "send")
@@ -231,6 +234,8 @@ async function direct(redp2p, protocol) {
             }
         });
         roles.push(publisher);
+        assert.equal(publisher.address, id + "@" + authority);
+        assert((await redp2p.publisher.list()).includes(publisher.address));
         assert.deepEqual(await index.list(), [id]);
         const one = await redp2p.consume({
             index: authority, id, maxQueuedBytes: 32,
@@ -300,8 +305,22 @@ async function direct(redp2p, protocol) {
         await clients[1].close();
         await assert.rejects(clients[1].send("x"), {code: "ECLOSED"});
         await two.close();
+        await redp2p.publisher.close(publisher.address);
         await publisher.close();
         assert.deepEqual(await index.list(), []);
+        const endpoint = "127.0.0.1:" + index.port;
+        assert((await redp2p.index.list()).includes(endpoint));
+        assert((await redp2p.index.list(endpoint)).some(item =>
+            item.id === id && !item.online && item.vip));
+        assert((await redp2p.consumer.list()).includes(publisher.address));
+        await redp2p.consumer.close(publisher.address);
+        await redp2p.consumer.delete(publisher.address);
+        await redp2p.publisher.delete(publisher.address);
+        await redp2p.index.delete(endpoint, id);
+        await redp2p.index.close(endpoint);
+        await index.close();
+        await redp2p.index.delete(endpoint);
+        await assert.rejects(redp2p.index.list(endpoint), {code: "NOT_FOUND"});
         assert.deepEqual(errors, []);
         await assert.rejects(redp2p.consume({index: authority,
             id: "Missing", protocol}), {code: "NOT_FOUND"});

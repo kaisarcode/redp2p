@@ -19,6 +19,8 @@ const indexFields = {
     host: "listen_host", port: "listen_port", publicUrl: "public_url",
     password: "password", reservedSeats: "reserved_seats",
     maxPublications: "max_publications", maxPending: "max_pending",
+    maxIdentities: "max_identities", identityTtlSeconds: "identity_ttl_seconds",
+    identityTtlDisabled: "identity_ttl_disabled",
     maxRequestBytes: "max_request_bytes", leaseMs: "lease_ms",
     powEffort: "pow_effort", stunBindHost: "stun_bind_host",
     stunBindPort: "stun_bind_port", stunPublicHost: "stun_public_host",
@@ -408,6 +410,7 @@ class Session {
         } else {
             const api = {close: this.close.bind(this)};
             if (spec.role === 1 || spec.role === 4) api.port = native.port;
+            if (native.address !== undefined) api.address = native.address;
             if (spec.role === 1) api.list = this.list.bind(this);
             this.api = Object.freeze(api);
         }
@@ -584,9 +587,65 @@ async function open(invoke, kind, options) {
         {role: spec.role, options: spec.config});
     if (!result || typeof result.handle !== "string" || !result.handle)
         throw failure(-7, "Invalid native session");
+    if ((kind === "publish") &&
+        (typeof result.address !== "string" || !result.address.includes("@"))) {
+        await request(invoke, "release", {handle: result.handle});
+        throw failure(-7, "Invalid native publisher address");
+    }
     const session = new Session(invoke, result, spec);
     session.pump();
     return session.api;
+}
+
+/**
+ * Validate an explicit local management target before passing it to C.
+ * @return Nonempty address or endpoint.
+ */
+function target(value) {
+    if (typeof value !== "string" || !value || value.includes("\0"))
+        throw new TypeError("Expected a local target");
+    return value;
+}
+
+/**
+ * Build a role management namespace backed by handle-independent C calls.
+ * @return Frozen local administration operations.
+ */
+function management(invoke, role) {
+    return Object.freeze({
+        /**
+         * List retained contracts or running index instances.
+         * @return Promise resolving to an owned host snapshot.
+         */
+        list(endpoint) {
+            if (role !== "index" && endpoint !== undefined)
+                throw new TypeError("Unexpected endpoint");
+            const args = {role};
+            if (endpoint !== undefined) args.endpoint = target(endpoint);
+            return request(invoke, "localList", args);
+        },
+
+        /**
+         * Close matching local runtimes while preserving persistent state.
+         * @return Promise resolved after orderly shutdown.
+         */
+        close(address) {
+            return request(invoke, "localClose", {role,
+                target: target(address)});
+        },
+
+        /**
+         * Delete the selected role contract or complete index instance.
+         * @return Promise resolved after coordinated deletion.
+         */
+        delete(address, id) {
+            if (id !== undefined && role !== "index")
+                throw new TypeError("Unexpected publisher ID");
+            const args = {role, target: target(address)};
+            if (id !== undefined) args.id = target(id);
+            return request(invoke, "localDelete", args);
+        }
+    });
 }
 
 /**
@@ -596,15 +655,17 @@ async function open(invoke, kind, options) {
  */
 export function createRedp2p(invoke) {
     if (typeof invoke !== "function") throw new TypeError("Expected native adapter");
+    /**
+     * Start an index with its optional admission and TLS configuration.
+     * @return Promise resolving to the index.
+     */
+    const index = (options = {}) => open(invoke, "index", options);
+    Object.assign(index, management(invoke, "index"));
+    Object.freeze(index);
     return Object.freeze({
-
-        /**
-         * Start an index with its optional admission and TLS configuration.
-         * @return Promise resolving to the index.
-         */
-        index(options = {}) {
-            return open(invoke, "index", options);
-        },
+        index,
+        publisher: management(invoke, "publisher"),
+        consumer: management(invoke, "consumer"),
 
         /**
          * Publish direct channels or an existing local endpoint.
