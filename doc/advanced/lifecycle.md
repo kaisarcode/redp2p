@@ -230,8 +230,11 @@ endpoint.
 options. The publisher owns a local service interface for each remote
 channel. The consumer binds a listener and reserves independent channel
 slots for TCP peers or UDP source endpoints. Consumer bridge readiness is
-verified discovery plus a bound listener; each local peer establishes its
-own authenticated channel afterward. The direct channel API retains its
+verified discovery, matching authentication mode and a bound listener;
+each local peer establishes its own authenticated channel afterward.
+A consumer authentication failure during channel establishment terminates
+the consumer bridge and releases its listener; publishers continue serving
+independent peers. The direct channel API retains its
 synchronous establishment contract. Consumer bridge port zero requests an
 assigned listener port, and the actual port is returned by the bridge port
 query. Local endpoints default to loopback. Bridge mode uses the role error

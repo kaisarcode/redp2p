@@ -54,7 +54,11 @@ of the recipient's static key.
 A publication may require a shared secret using `--secret` in the CLI
 or the `secret` option in C and JavaScript. Configure the same secret
 at the consumer through an independent channel. Public publications
-omit this option. The index admission password is separate.
+omit this option. The index admission password is separate. The public
+registration advertises only whether a secret is required, allowing
+consumers to reject a mode mismatch during discovery, before admission,
+STUN authorization or listener startup. The advertisement does not
+replace the peer's authentication check.
 
 REDP2P uses libpake's CPace exchange with explicit confirmation, bound to
 the exact Pact enrollment or resume proofs, the canonical index

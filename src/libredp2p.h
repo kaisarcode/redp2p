@@ -716,7 +716,8 @@ KC_REDP2P_API void kc_redp2p_client_close(kc_redp2p_client_t *client);
  * Publisher readiness means the publication is active; the local service
  * is contacted per remote channel. Consumer readiness means the target
  * has been discovered and the local listener is bound; remote channels
- * are opened independently on local peer activity.
+ * are opened independently on local peer activity. A consumer authentication
+ * failure during establishment stops the listener and its associations.
  * @param out Destination bridge handle.
  * @param options Role and local endpoint configuration.
  * @return Public status.

@@ -104,7 +104,10 @@ index uses system trust and verifies its hostname. Direct peer traffic
 uses Pact protection. Set `--secret` on both endpoints to authenticate
 new and resumed channels independently of the index. Omit it on both
 for public access. The secret is never sent to the index or persisted by
-REDP2P. Repeat it when restarting a protected publication.
+REDP2P. Repeat it when restarting a protected publication. A mismatch
+in the advertised authentication mode fails during discovery, before
+binding the consumer listener. A peer authentication failure after startup
+stops the consumer bridge and releases its port.
 
 The publisher's endpoint is the service target. The consumer's endpoint
 is the local listener. A publisher connects to its service per channel;

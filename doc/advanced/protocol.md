@@ -240,7 +240,8 @@ snapshots must agree with the activated reflexive endpoint and role.
 A registration snapshot describes routing information as an exact
 binary message. The inactive intent codec also accepts the six-octet
 empty-ID form for ordinary registration.
-The six initial octets contain version (1), mode (TCP 1 or UDP 2), UDP port
+The six initial octets contain version (1), mode (TCP 1 or UDP 2 in
+bits 0-6; bit 7 announces required shared-secret authentication), UDP port
 (two octets, big-endian), ID length and candidate count. The ID consists of
 1 to 63 ASCII letters or digits. Publication IDs use canonical lowercase
 ASCII; incoming mixed-case IDs are normalized. Connection identifiers retain

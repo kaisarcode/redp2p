@@ -9629,6 +9629,90 @@ static int process_tcp_receive(test_socket fd, const void *data, size_t size) {
 }
 
 /**
+ * Reject missing secrets early and release a rejected consumer listener.
+ * @return Nonzero on success.
+ */
+static int bridge_secret_rejection_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_bridge_t *con = NULL;
+    kc_redp2p_consumer_t *direct = NULL;
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    kc_redp2p_bridge_options_t bo = {0};
+    public_publisher_result result = {0};
+    test_socket fd = BAD_SOCKET;
+    char address[64];
+    uint16_t port = 0;
+    int ok = 0;
+    if (public_index(&idx, address)) goto done;
+    p.index = c.index = address;
+    p.id = c.id = "public";
+    p.protocol = c.protocol = KC_REDP2P_TCP;
+    p.password = "fixture";
+    p.secret = "shared fixture";
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.remote_eof = public_eof;
+    p.userdata = &result;
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
+        !use_store("consumer")) goto done;
+    bo.consumer = &c;
+    if (kc_redp2p_consumer_open(&direct, &c) != KC_REDP2P_EAUTH || direct ||
+        kc_redp2p_bridge_open(&con, &bo) != KC_REDP2P_EAUTH || con ||
+        atomic_load(&result.connected)) goto done;
+    c.secret = "wrong fixture";
+    if (kc_redp2p_bridge_open(&con, &bo) ||
+        kc_redp2p_bridge_port(con, &port) || !port) goto done;
+    fd = dial(port);
+    if (fd == BAD_SOCKET) goto done;
+    uint64_t deadline = connection_now() + 15000;
+    int status = KC_REDP2P_OK;
+    while (!(status = kc_redp2p_bridge_status(con)) &&
+        connection_now() < deadline) pause_ms(10);
+    if (status != KC_REDP2P_EAUTH || atomic_load(&result.connected))
+        goto done;
+    close_socket(fd);
+    fd = BAD_SOCKET;
+    int released = 0;
+    deadline = connection_now() + 4000;
+    while (connection_now() < deadline) {
+        test_socket probe = dial(port);
+        if (probe == BAD_SOCKET) {
+            released = 1;
+            break;
+        }
+        close_socket(probe);
+        pause_ms(10);
+    }
+    if (!released) goto done;
+    kc_redp2p_bridge_close(con);
+    con = NULL;
+    c.secret = p.secret;
+    bo.port = port;
+    if (kc_redp2p_bridge_open(&con, &bo)) goto done;
+    fd = dial(port);
+    if (fd == BAD_SOCKET) goto done;
+#ifdef _WIN32
+    DWORD timeout = 15000;
+#else
+    struct timeval timeout = {15, 0};
+#endif
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+        sizeof(timeout)) || !process_tcp_send(fd, "peer", 4) ||
+        !process_tcp_receive(fd, "peer", 4) ||
+        atomic_load(&result.connected) != 1) goto done;
+    ok = 1;
+done:
+    if (fd != BAD_SOCKET) close_socket(fd);
+    kc_redp2p_consumer_close(direct);
+    kc_redp2p_bridge_close(con);
+    kc_redp2p_publisher_close(pub);
+    kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
  * Open two independent local TCP peers and verify distinct binary streams.
  * @return Nonzero for exact concurrent transfers and EOF.
  */
@@ -10472,6 +10556,8 @@ int main(int argc, char **argv) {
             interrupted_deletion_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
+        {"bridge: early secret rejection and automatic listener release",
+            bridge_secret_rejection_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
         {"CLI: independent TCP processes with native HTTPS", process_tcp_case},
         {"CLI: independent UDP processes with external HTTPS", process_udp_case},
