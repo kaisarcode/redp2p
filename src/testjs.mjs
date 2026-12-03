@@ -447,8 +447,8 @@ async function main() {
     try {
         assert.match(await redp2p.version(), /^\d+\.\d+\.\d+/);
         await runCase("TCP direct channels", () => direct(redp2p, "tcp"));
-        await runCase("UDP protected direct channels",
-            () => direct(redp2p, "udp", "shared fixture"));
+        await runCase("UDP protected direct channels", () =>
+            direct(redp2p, "udp", "shared fixture"));
         await runCase("TCP endpoint bridges", () => bridges(redp2p));
         await runCase("persistent ordinary identities", () => ordinary(redp2p));
         console.log("JavaScript contract and native integration passed");
