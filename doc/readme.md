@@ -15,6 +15,8 @@ one that is already available.
 
 - [Consume services](consuming.md): connect local clients to a publication.
 - [Publish services](publishing.md): make TCP and UDP endpoints available.
+- [Protected publications](publishing.md#protected-publications): require
+    an independently shared endpoint secret.
 
 ## Integration and reference
 

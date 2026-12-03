@@ -34,8 +34,8 @@ termination point. With external termination, the proxy and its
 backend hop are part of the trusted deployment. Authenticated control
 relationships with the index are separate from the peer relationship.
 
-The index coordinates the initial peer enrollment and must be trusted
-for that exchange. An honest index forwards the enrollment messages
+For public publications, the index coordinates initial peer enrollment
+and must be trusted for that exchange. An honest index forwards the enrollment messages
 without participating in the resulting peer cryptographic relationship.
 Observing the enrollment does not by itself enable the index to decrypt
 the established peer transport. An actively malicious index could,
@@ -49,12 +49,34 @@ It does not independently establish the remote application's identity.
 Pact records do not provide forward secrecy against later compromise
 of the recipient's static key.
 
-Authenticating a previously unknown peer independently of a malicious
-discovery intermediary requires a trust reference established outside
-that intermediary's control. Such a reference may be a previously
-verified public key, a shared secret or a certificate rooted in an
-independently trusted authority. REDP2P leaves the choice and
-distribution of application credentials to the application.
+### Optional shared-secret authentication
+
+A publication may require a shared secret using `--secret` in the CLI
+or the `secret` option in C and JavaScript. Configure the same secret
+at the consumer through an independent channel. Public publications
+omit this option. The index admission password is separate.
+
+REDP2P uses libpake's CPace exchange with explicit confirmation, bound to
+the exact Pact enrollment or resume proofs, the canonical index
+authority and the fresh connection context. Only public PAKE shares and
+confirmation tags pass through the index. A malicious index that
+substitutes Pact enrollment information cannot authenticate two different
+Pact relationships by relaying the PAKE messages between them. New
+relationships are provisional until authentication, and direct route
+checks and payload remain disabled until enrollment completes. Every
+protected connection repeats PAKE, including resumed trust. A missing
+or mismatching secret fails rather than falling back to public mode.
+
+The secret authenticates knowledge of that credential, not a unique
+person among everyone who knows it. The index can still deny service
+or relay attempts for online password guessing; existing bounded pending
+slots and deadlines apply. It does not acquire the secret or derived
+key from the protocol. The key is erased after confirmation; Pact still
+provides the transport encryption and its existing security properties.
+REDP2P retains the secret only in the endpoint runtime. Supply it again
+when restarting a protected publication. Applications remain responsible
+for credential distribution and any additional application-level identity
+or encryption requirements.
 
 ### Application security
 
@@ -87,7 +109,8 @@ the index or the transport API.
 
 The publication ID is discovery information rather than an application
 access credential. The index's publication admission policy does not
-authorize access to the application behind a publication. Application
+authorize access to the application behind a publication. The optional
+peer secret is a separate endpoint access policy. Application
 security guarantees depend on the application's own threat model and
 credential handling in addition to the transport guarantees described
 here.
@@ -185,7 +208,7 @@ for a datagram already in the output queue.
 ## Pre-verification traffic budgets
 
 A pending path sends only Pact-protected challenges and responses
-after enrollment. The output deadline is the earlier of the one-second
+after enrollment, including PAKE where required. The output deadline is the earlier of the one-second
 check lifetime and the pending attempt deadline. libnetl enforces it
 before actual socket transmission. Every send attempt is charged before queueing,
 including failed queue submissions. The same counter follows the

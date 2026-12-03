@@ -18,6 +18,20 @@ Readiness means the publication was discovered and the local listener
 is bound. Each local TCP connection establishes a separate remote
 channel. The listener remains active when a connection ends.
 
+## Consume a protected publication
+
+When a publisher requires a shared secret, supply the matching secret:
+
+```sh
+redp2p con a1b2c3d4@index.example.com --tcp 9000 --secret example-secret
+```
+
+The secret is never sent to the index. Missing, incorrect or unexpected
+secrets fail authentication; there is no automatic public fallback.
+The same option works with UDP. Listener readiness only indicates that
+the local endpoint is bound and the publication was discovered. Each
+remote channel authenticates separately when local traffic arrives.
+
 ## Consume UDP
 
 ```sh

@@ -13,6 +13,7 @@ their own local endpoints.
 - Connect multiple consumers to one publication independently.
 - Host independent indexes with integrated private STUN.
 - Retain identities and peer trust across restarts.
+- Optionally require shared-secret authentication independently of the index.
 - Embed direct channels or endpoint bridges in C and JavaScript applications.
 - Build for Linux, Windows, macOS, Android and iOS targets.
 
@@ -22,6 +23,12 @@ REDP2P provides authenticated, encrypted peer transport over a
 self-hostable discovery and rendezvous infrastructure. The index
 coordinates connection establishment; application data travels directly
 between peers.
+
+Public publications rely on the index for first-contact enrollment.
+Protected publications use an independently shared secret to authenticate
+the Pact relationship on every connection, including resume. Set
+`--secret` on both endpoints, or use the `secret` API option. The index
+never receives this credential.
 
 Applications choose their own confidentiality, identity and authorization
 requirements. A public microblog may use the transport directly, while a
@@ -52,6 +59,7 @@ redp2p con a1b2c3d4@index.example.com --tcp 9000
 Open [http://127.0.0.1:9000](http://127.0.0.1:9000) on the consumer
 machine to access the published service. CLI owners continue in the
 background. Use local list, close and delete commands to manage them.
+For restricted access, see [protected publications](doc/publishing.md#protected-publications).
 
 ## Build
 

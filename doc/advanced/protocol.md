@@ -310,20 +310,46 @@ lowercase hexadecimal connection bytes.
 - Type 3: inviter UID (36 bytes), two-byte big-endian confirmation length,
     opaque confirmation, and Pact-sealed confirmation proof.
 - Type 4: Pact-sealed acknowledgment proof.
-- Type 5: fresh 16-byte publisher challenge.
+- Type 5: fresh 16-byte publisher challenge; protected mode appends one
+    octet with value 1.
 - Type 6: first-use request containing one zero octet.
 - Type 7: sender UID (36 bytes), recipient UID (36 bytes), sealed resume proof.
+- Type 8: CPace initiator public share (32 bytes).
+- Type 9: CPace responder share (32 bytes) and confirmation (64 bytes).
+- Type 10: CPace initiator confirmation (64 bytes).
+- Type 11: Pact-sealed acknowledgment after successful PAKE.
 
 The sealed proof contains the ASCII domain REDP2P-ENROLL-v2, the same
 canonical signaling header, 16-byte challenge context, sender UID
 and recipient UID. The publisher
 confirms against the remote UID it owns, validates the confirmation proof,
 then seals the acknowledgment for that remote UID. The consumer verifies
-the acknowledgment before reporting readiness. Resume authenticates
+the acknowledgment before reporting readiness in public mode. Resume authenticates
 an exact retained relationship and returns the same type 4 acknowledgment.
-Invalid retained trust fails rather than initiating replacement enrollment. Exact framing, kind and
-context are checked before processing opaque Pact values. The index remains
-the trusted signaling intermediary. No private Pact encoding is inspected.
+Invalid retained trust fails rather than initiating replacement enrollment.
+Exact framing, kind and context are checked before processing opaque Pact
+values. No private Pact encoding is inspected.
+
+In public mode, type 4 completes enrollment as before. In protected mode,
+both endpoints must require PAKE. The consumer rejects a missing or
+unexpected protected-mode marker. The type 3 or 7 request and type 4
+acknowledgment are retained exactly as sent and received, including their
+headers and authenticated ciphertexts. The CPace context is the
+NUL-terminated ASCII domain REDP2P-PAKE-v1, the NUL-terminated canonical
+index authority, and those two records in order, each prefixed by its
+two-byte big-endian length. The session identifier is the fresh 16-byte
+publisher challenge. The consumer initiates PAKE; the publisher responds.
+Binding the exact Pact ciphertexts prevents an intermediary from simply
+relaying PAKE between different Pact relationships, even with copied UIDs.
+
+The derived CPace key is wiped after explicit confirmation. It is not a
+transport key or transmitted. Fresh peer records remain in the
+authenticating metadata phase until local PAKE verification promotes them;
+unverified records cannot resume. The publisher commits after verifying
+type 10 and sends type 11. The consumer verifies type 11 before reporting
+readiness. A protected peer must repeat PAKE on every resume. No direct
+path check or application data is enabled before enrollment completes.
+Public and protected peers never negotiate fallback.
 
 The caller supplies the original monotonic pending deadline; enrollment
 caps it at 30 seconds from opening and never extends it. Check before

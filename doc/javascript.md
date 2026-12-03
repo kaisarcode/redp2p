@@ -165,7 +165,10 @@ Release any owned handles using their own `close()` afterward.
 ## Options
 
 The common peer options are `id`, `index`, `bindHost`, `bindPort`,
-`maxQueuedBytes` and `connectTimeoutMs`. Publishers add `password`
+`maxQueuedBytes`, `connectTimeoutMs` and `secret`. Set the same nonempty
+`secret` string at both endpoints to authenticate every channel; omit it
+for public access. The native host must copy the UTF-8 secret into the
+role's `secret` field. Publishers add `password`
 for index authentication and `maxClients`. Direct publishers accept `protocol`, `onConnect`
 and `onError`; direct consumers accept `protocol`, `onReceive`,
 `onRemoteEof`, `onDisconnect` and `onError`.

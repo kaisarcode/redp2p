@@ -66,6 +66,10 @@ descriptor and its endpoint options. Validate types, lengths,
 integer ranges and embedded NUL before calling C. The library copies
 configuration on open. The host may release the temporary C buffers
 when it returns.
+For publisher and consumer roles, the optional `secret` field is a
+nonempty UTF-8 string of at most 1024 bytes with no embedded NUL.
+Pass it as the corresponding C string for the duration of open; the
+library owns a copy. Do not include it in index configuration or logs.
 
 The open result uses `kc_redp2p_js_port` for index and bridge port
 metadata and `kc_redp2p_js_protocol` for the effective direct

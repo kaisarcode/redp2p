@@ -39,7 +39,7 @@ of the active lease.
 | Publication | Meaning and next states |
 | --- | --- |
 | NEW | Options validated; no index state. Moves to REGISTERING. |
-| REGISTERING | ID and seat reserved with zero candidates; Pact enrollment pending. Moves to INACTIVE or FAILED. |
+| REGISTERING | ID and seat reserved with zero candidates; Pact enrollment (including bound PAKE when required) pending. Moves to INACTIVE or FAILED. |
 | INACTIVE | Confirmed grant; obtain STUN authorization and mapping before the original reservation expires. Moves to ACTIVE on activate, or FAILED. |
 | ACTIVE | Activation accepted; lease and mapping current. May renew, suspend, recover or deregister. |
 | RENEWING | Heartbeat or STUN renewal in progress; discoverable only while activation remains valid. |

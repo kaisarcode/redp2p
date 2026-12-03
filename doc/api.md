@@ -88,12 +88,16 @@ Both `kc_redp2p_publisher_options_t` and
 | `bind_host`, `bind_port` | Direct UDP transport bind; NULL is wildcard, zero requests an assigned port. |
 | `max_queued_bytes` | Per-channel output bound; default 1 MiB, maximum 64 MiB. |
 | `connect_timeout_ms` | Establishment timeout; default and effective maximum 30000 ms. |
+| `secret` | Optional shared endpoint secret (1 to 1024 bytes); NULL selects public access. |
 | `error`, `userdata` | Asynchronous error callback and application context. |
 
 The publisher adds `password` for index authentication, `max_clients` for concurrent
 clients (default 8, maximum 32) and `connect` for admission. The consumer
-structure also contains `password` at its existing ABI offset. This field
-is reserved and ignored; callers must leave it unset.
+structure also contains `password`, which is reserved and ignored.
+Both roles accept `secret` independently of index admission. A configured
+secret must match at both endpoints, including on retained peer resume.
+The index never receives it. The role options structures gained a trailing
+field; rebuild C consumers against the updated header.
 
 Publisher and publishing bridge address queries return borrowed
 immutable canonical strings valid until handle close. Copy an address

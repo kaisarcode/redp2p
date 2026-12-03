@@ -83,6 +83,7 @@ rendezvous and record sequence windows.
 | Proof of work | libpow |
 | Private STUN mapping | libstun |
 | Scoped trust and sealed records | libpact |
+| Optional shared-secret peer authentication | libpake |
 | Reliable stream framing and ordering | librstrm |
 | Policy, authorization, state, routing and lifetime | REDP2P |
 

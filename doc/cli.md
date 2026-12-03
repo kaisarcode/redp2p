@@ -95,12 +95,16 @@ described in [security](advanced/security.md).
 | `--tcp ENDPOINT` | pub, con | Select TCP stream service or listener. |
 | `--udp ENDPOINT` | pub, con | Select UDP datagram service or listener. |
 | `--pass PASS` | pub | Index authentication password (global or named VIP credential). |
+| `--secret SECRET` | pub, con | Require the same nonempty endpoint secret (up to 1024 bytes). |
 | `--timeout MS` | pub, con | Positive establishment timeout; default and effective maximum 30000 milliseconds. |
 
 Exactly one transport option is required. Clients obtain the STUN
 endpoint and temporary credentials automatically. HTTPS access to the
 index uses system trust and verifies its hostname. Direct peer traffic
-uses Pact protection.
+uses Pact protection. Set `--secret` on both endpoints to authenticate
+new and resumed channels independently of the index. Omit it on both
+for public access. The secret is never sent to the index or persisted by
+REDP2P. Repeat it when restarting a protected publication.
 
 The publisher's endpoint is the service target. The consumer's endpoint
 is the local listener. A publisher connects to its service per channel;
