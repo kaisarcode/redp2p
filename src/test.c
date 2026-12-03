@@ -2962,6 +2962,8 @@ static int cli_bridge_case(void) {
         {"pub", "id@localhost", "--tcp", "8080", "--stun", "localhost"},
         {"con", "id@localhost", "--udp", "8080", "--stun-user", "user"},
         {"con", "id@localhost", "--tcp", "8080", "--insecure", NULL},
+        {"pub", "id@localhost", "--tcp", "8080", "--secret", ""},
+        {"con", "id@localhost", "--udp", "8080", "--secret", NULL},
         {"pub", "id@localhost", "--tcp", "8080", "--pow-backend", "sha256"},
         {"pub", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"},
         {"con", "id@localhost", "--tcp", "8080", "--ca", "ca.pem"},
@@ -5222,6 +5224,128 @@ done:
     kc_pact_close(consumer);
     kc_pact_close(other);
     kc_redp2p_index_close(idx);
+    return ok;
+}
+
+/**
+ * Verify protected first contact, downgrade rejection and bound resume.
+ * @return Nonzero on success.
+ */
+static int protected_enrollment_case(void) {
+    kc_redp2p_index_options_t opt = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_pact_t *publisher = NULL, *consumer = NULL;
+    redp2p_index_target target;
+    redp2p_publication pub = {0};
+    redp2p_rendezvous pending = {0};
+    redp2p_enrollment p = {0}, c = {0};
+    redp2p_registration reg = {"enroll", KC_REDP2P_UDP, 12345, 1,
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+    redp2p_pending_batch batch;
+    char address[64], directory[4096];
+    char saved_p[KC_PACT_UID_SIZE + 1] = {0};
+    char saved_c[KC_PACT_UID_SIZE + 1] = {0};
+    uint16_t port;
+    int ok = 0, scenario = -1;
+    opt.tls = &identity;
+    if (!use_store("index") || fixture_index_open(&idx, &opt) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
+    if (redp2p_index_target_init(&target, address, 30000) ||
+        !use_store("publisher") || kc_pact_init(&publisher) ||
+        fixture_publication_open(&pub, &target, publisher, &reg, NULL) ||
+        !use_store("consumer") || kc_pact_init(&consumer) ||
+        redp2p_store_directory("redp2p-consumer", directory,
+            sizeof(directory))) goto done;
+    for (int i = 0; i < 8; ++i) {
+        scenario = i;
+        const char *ps = i == 7 ? NULL : "shared fixture";
+        const char *cs = i == 0 || i == 6 ? NULL : i == 1 || i == 4 ?
+            "wrong fixture" : "shared fixture";
+        int success = i == 3 || i == 5;
+        int altered = 0, provisional = 0;
+        if (fixture_rendezvous_open(&pending, &target, consumer, reg.id, 0))
+            goto done;
+        pub.poll_at = 0;
+        if (redp2p_publication_service(&pub, &batch) || batch.count != 1 ||
+            redp2p_enrollment_open(&p, &target, &pub.grant,
+                pending.connection, pending.expires_at, NULL, ps) ||
+            redp2p_enrollment_open(&c, &target, &pending.grant,
+                pending.connection, pending.expires_at, directory, cs))
+            goto done;
+        int pr = KC_REDP2P_NOT_FOUND, cr = KC_REDP2P_NOT_FOUND;
+        for (unsigned step = 0; step < 24; ++step) {
+            if (pr == KC_REDP2P_NOT_FOUND)
+                pr = redp2p_enrollment_service(&p);
+            if (pr < 0) break;
+            if (i == 2 && !altered && p.binding_count == 2 && p.binding) {
+                p.binding[p.binding_size - 1] ^= 1;
+                altered = 1;
+            }
+            if (i == 3 && !provisional && p.binding_count == 2 &&
+                p.remote && c.remote) {
+                redp2p_contract pc, cc;
+                if (redp2p_store_get(publisher, REDP2P_STORE_PUBLISHER,
+                        p.remote, &pc) ||
+                    redp2p_store_get(consumer, REDP2P_STORE_CONSUMER,
+                        c.remote, &cc) ||
+                    pc.phase != REDP2P_CONTRACT_AUTHENTICATING ||
+                    cc.phase != REDP2P_CONTRACT_AUTHENTICATING ||
+                    redp2p_store_commit(publisher, REDP2P_STORE_PUBLISHER,
+                        p.remote) != KC_REDP2P_EAUTH ||
+                    redp2p_store_commit(consumer, REDP2P_STORE_CONSUMER,
+                        c.remote) != KC_REDP2P_EAUTH ||
+                    redp2p_enrollment_ready(&p) ||
+                    redp2p_enrollment_ready(&c)) goto done;
+                provisional = 1;
+            }
+            if (cr == KC_REDP2P_NOT_FOUND)
+                cr = redp2p_enrollment_service(&c);
+            if (cr < 0 || (!pr && !cr)) break;
+        }
+        if (success) {
+            if (pr || cr || !redp2p_enrollment_ready(&p) ||
+                !redp2p_enrollment_ready(&c) || !peer_message(&p, &c) ||
+                !peer_message(&c, &p)) goto done;
+            if (i == 3) {
+                if (!provisional) goto done;
+                strcpy(saved_p, p.remote);
+                strcpy(saved_c, c.remote);
+            } else if (!p.resumed || !c.resumed ||
+                strcmp(saved_p, p.remote) || strcmp(saved_c, c.remote))
+                goto done;
+        } else if ((pr != KC_REDP2P_EAUTH && cr != KC_REDP2P_EAUTH) ||
+            redp2p_enrollment_ready(&p) || redp2p_enrollment_ready(&c) ||
+            (i == 2 && !altered)) goto done;
+        if (redp2p_enrollment_close(&p) || redp2p_enrollment_close(&c) ||
+            fixture_rendezvous_close(&pending)) goto done;
+        redp2p_contract *items = NULL;
+        size_t count = 0, found = 0;
+        if (redp2p_store_list(consumer, REDP2P_STORE_CONSUMER,
+            &items, &count)) goto done;
+        for (size_t n = 0; n < count; ++n)
+            if (items[n].kind == REDP2P_CONTRACT_PEER) ++found;
+        free(items);
+        if (found != (size_t)(i >= 3)) goto done;
+        items = NULL;
+        found = count = 0;
+        if (redp2p_store_list(publisher, REDP2P_STORE_PUBLISHER,
+            &items, &count)) goto done;
+        for (size_t n = 0; n < count; ++n)
+            if (items[n].kind == REDP2P_CONTRACT_PEER) ++found;
+        free(items);
+        if (found != (size_t)(i >= 3)) goto done;
+    }
+    ok = 1;
+done:
+    if (redp2p_enrollment_close(&p)) ok = 0;
+    if (redp2p_enrollment_close(&c)) ok = 0;
+    if (fixture_rendezvous_close(&pending)) ok = 0;
+    if (fixture_publication_close(&pub)) ok = 0;
+    kc_pact_close(publisher);
+    kc_pact_close(consumer);
+    kc_redp2p_index_close(idx);
+    if (!ok) fprintf(stderr, "protected enrollment scenario %d\n", scenario);
     return ok;
 }
 
@@ -7694,7 +7818,7 @@ static int saved_peer(const char *side, int role, const char *id,
  * Verify fresh channels reuse trust across both endpoint restarts.
  * @return Nonzero on success.
  */
-static int persistent_peer_check(int mode) {
+static int persistent_peer_check(int mode, const char *secret) {
     kc_redp2p_index_t *idx = NULL;
     kc_redp2p_publisher_t *pub = NULL;
     kc_redp2p_consumer_t *con = NULL;
@@ -7710,6 +7834,7 @@ static int persistent_peer_check(int mode) {
     p.index = c.index = address;
     p.id = c.id = "public";
     p.password = "fixture";
+    p.secret = c.secret = secret;
     p.protocol = c.protocol = mode;
     p.connect = public_connect;
     p.receive = public_echo;
@@ -7783,7 +7908,7 @@ done:
  * @return Nonzero on success.
  */
 static int persistent_peer_tcp_case(void) {
-    return persistent_peer_check(KC_REDP2P_TCP);
+    return persistent_peer_check(KC_REDP2P_TCP, NULL);
 }
 
 /**
@@ -7791,7 +7916,15 @@ static int persistent_peer_tcp_case(void) {
  * @return Nonzero on success.
  */
 static int persistent_peer_udp_case(void) {
-    return persistent_peer_check(KC_REDP2P_UDP);
+    return persistent_peer_check(KC_REDP2P_UDP, NULL);
+}
+
+/**
+ * Exercise protected persistent trust over UDP through the public API.
+ * @return Nonzero on success.
+ */
+static int protected_peer_udp_case(void) {
+    return persistent_peer_check(KC_REDP2P_UDP, "shared fixture");
 }
 
 /**
@@ -9651,9 +9784,11 @@ static int process_case(int mode, int proxied) {
         (unsigned)port);
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
     char *publisher[] = {(char *)fixture_cli(), (char *)"pub", address,
-        (char *)flag, service_port, (char *)"--pass", (char *)"fixture", NULL};
+        (char *)flag, service_port, (char *)"--pass", (char *)"fixture",
+        proxied ? (char *)"--secret" : NULL, (char *)"shared fixture", NULL};
     char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
-        (char *)flag, (char *)"0", NULL};
+        (char *)flag, (char *)"0", proxied ? (char *)"--secret" : NULL,
+        (char *)"shared fixture", NULL};
     if (!use_store("cli-publisher") ||
         !detached_ready(publisher, NULL, published)) goto done;
     publisher_live = 1;
@@ -9695,7 +9830,8 @@ static int process_case(int mode, int proxied) {
     if (request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
         goto done;
     char *resume[] = {(char *)fixture_cli(), (char *)"pub", published,
-        (char *)flag, service_port, NULL};
+        (char *)flag, service_port, proxied ? (char *)"--secret" : NULL,
+        (char *)"shared fixture", NULL};
     if (!detached_ready(resume, NULL, resumed)) goto done;
     publisher_live = 1;
     if (strcmp(resumed, published) ||
@@ -9764,7 +9900,7 @@ static int process_udp_case(void) {
  */
 static int script_open(kc_redp2p_js_t **out, int role, int publishing,
     unsigned index_port, const char *id, int protocol, unsigned port,
-    unsigned limit) {
+    unsigned limit, const char *secret) {
     kc_redp2p_js_options_t options = {0};
     kc_redp2p_index_options_t index = {0};
     kc_redp2p_publisher_options_t pub = {0};
@@ -9802,6 +9938,7 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
         pub.index = con.index = address;
         pub.id = con.id = !strcmp(id, "-") ? NULL : id;
         pub.password = pub.id ? "fixture" : NULL;
+        pub.secret = con.secret = secret;
         pub.protocol = con.protocol = protocol;
         pub.max_queued_bytes = con.max_queued_bytes = limit;
         if (role == KC_REDP2P_JS_BRIDGE) {
@@ -9872,16 +10009,16 @@ static int script_case(int protocol) {
     size_t count = 0;
     int ok = 0;
     const char *phase = "index";
-    if (script_open(&idx, KC_REDP2P_JS_INDEX, 0, 0, "", 0, 0, 0) ||
+    if (script_open(&idx, KC_REDP2P_JS_INDEX, 0, 0, "", 0, 0, 0, NULL) ||
         kc_redp2p_js_port(idx, &port) || !port) goto done;
     phase = "publisher";
     if (script_open(&pub, KC_REDP2P_JS_PUBLISHER, 1, port,
-        "script", protocol, 0, 16) ||
+        "script", protocol, 0, 16, NULL) ||
         kc_redp2p_js_list(idx, &entries, &count) || count != 1 ||
         strcmp(entries[0].id, "script")) goto done;
     phase = "consumer";
     if (script_open(&con, KC_REDP2P_JS_CONSUMER, 0, port,
-        "script", 0, 0, 16) || kc_redp2p_js_protocol(con) != protocol ||
+        "script", 0, 0, 16, NULL) || kc_redp2p_js_protocol(con) != protocol ||
         !script_event(pub, KC_REDP2P_JS_CONNECT, &event) ||
         !(token = event.client)) goto done;
     phase = "send and exact receive";
@@ -10018,17 +10155,39 @@ static int script_send(kc_redp2p_js_t *session, unsigned client,
 static void script_host_open(kc_redp2p_js_t **sessions, unsigned *serial,
     const char *line) {
     unsigned role, publishing, index_port, protocol, port, limit;
-    char id[64];
+    char id[64], encoded[2049], secret[KC_REDP2P_SECRET_MAX + 1] = {0};
     if (*serial >= SCRIPT_SESSIONS ||
-        sscanf(line, "%*s %u %u %u %63s %u %u %u", &role, &publishing,
-            &index_port, id, &protocol, &port, &limit) != 7 ||
+        sscanf(line, "%*s %u %u %u %63s %u %u %u %2048s", &role,
+            &publishing, &index_port, id, &protocol, &port, &limit,
+            encoded) != 8 ||
         index_port > UINT16_MAX || port > UINT16_MAX) {
         script_reply(KC_REDP2P_EINVAL);
         return;
     }
+    const char *shared = NULL;
+    if (strcmp(encoded, "-")) {
+        size_t n = strlen(encoded);
+        if (!n || n % 2 || n / 2 > KC_REDP2P_SECRET_MAX) {
+            script_reply(KC_REDP2P_EINVAL);
+            return;
+        }
+        for (size_t i = 0; i < n; i += 2) {
+            char octet[] = {encoded[i], encoded[i + 1], 0};
+            char *end;
+            unsigned long v = strtoul(octet, &end, 16);
+            if (end != octet + 2 || !v || v > 255) {
+                script_reply(KC_REDP2P_EINVAL);
+                return;
+            }
+            secret[i / 2] = (char)v;
+        }
+        shared = secret;
+    }
     kc_redp2p_js_t *session = NULL;
     int rc = script_open(&session, (int)role, (int)publishing,
-        index_port, id, (int)protocol, port, limit);
+        index_port, id, (int)protocol, port, limit, shared);
+    volatile char *wipe = secret;
+    for (size_t i = 0; i < sizeof(secret); ++i) wipe[i] = 0;
     if (rc) {
         script_reply(rc);
         return;
@@ -10253,6 +10412,8 @@ int main(int argc, char **argv) {
             enrollment_success_case},
         {"peer enrollment: cross-connection confirmation", enrollment_cross_case},
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
+        {"peer enrollment: protected binding, downgrade and resume rejection",
+            protected_enrollment_case},
         {"peer records: authenticated framing and replay window", peer_records_case},
         {"peer route: expiring challenges and source binding", peer_route_case},
         {"peer traffic: authenticated challenge abuse and port rotation", pending_abuse_case},
@@ -10288,6 +10449,8 @@ int main(int argc, char **argv) {
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
         {"public: persistent peer trust and restart over TCP", persistent_peer_tcp_case},
         {"public: persistent peer trust and restart over UDP", persistent_peer_udp_case},
+        {"public: protected peer trust and restart over UDP",
+            protected_peer_udp_case},
         {"management: independent indexes, live role deletion and concurrency",
             local_management_case},
         {"management: crashed instance excluded from discovery",

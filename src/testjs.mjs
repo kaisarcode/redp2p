@@ -90,7 +90,9 @@ class Host {
             const port = args.role === 1 ? config.listen_port : config.port;
             return this.line(["open", args.role, Number(publishing),
                 indexPort, peer.id || "-", peer.protocol || 0,
-                port || 0, peer.max_queued_bytes || 0].join(" "));
+                port || 0, peer.max_queued_bytes || 0,
+                peer.secret ? Buffer.from(peer.secret).toString("hex") : "-"
+            ].join(" "));
         }
         if (method === "version") return this.line("version");
         if (["localList", "localClose", "localDelete"].includes(method))
@@ -202,7 +204,7 @@ async function pressure() {
  * Exercise direct channels with real native TCP or UDP peers.
  * @return Promise completed after exact data and lifetime checks.
  */
-async function direct(redp2p, protocol) {
+async function direct(redp2p, protocol, secret) {
     const roles = [];
     const errors = [];
     const clients = [];
@@ -216,7 +218,7 @@ async function direct(redp2p, protocol) {
         const authority = "localhost:" + index.port;
         const id = protocol === "tcp" ? "scripttcp" : "scriptudp";
         const publisher = await redp2p.publish({
-            index: authority, id, protocol, maxQueuedBytes: 32,
+            index: authority, id, protocol, secret, maxQueuedBytes: 32,
 
             /**
              * Record a publisher runtime error.
@@ -240,7 +242,7 @@ async function direct(redp2p, protocol) {
         assert((await redp2p.publisher.list()).includes(publisher.address));
         assert.deepEqual(await index.list(), [id]);
         const one = await redp2p.consume({
-            index: authority, id, maxQueuedBytes: 32,
+            index: authority, id, secret, maxQueuedBytes: 32,
 
             /**
              * Accumulate bytes received by the first consumer.
@@ -268,7 +270,7 @@ async function direct(redp2p, protocol) {
         });
         roles.push(one);
         const two = await redp2p.consume({
-            index: authority, id, protocol,
+            index: authority, id, protocol, secret,
 
             /**
              * Accumulate bytes received by the second consumer.
@@ -445,7 +447,8 @@ async function main() {
     try {
         assert.match(await redp2p.version(), /^\d+\.\d+\.\d+/);
         await runCase("TCP direct channels", () => direct(redp2p, "tcp"));
-        await runCase("UDP direct channels", () => direct(redp2p, "udp"));
+        await runCase("UDP protected direct channels",
+            () => direct(redp2p, "udp", "shared fixture"));
         await runCase("TCP endpoint bridges", () => bridges(redp2p));
         await runCase("persistent ordinary identities", () => ordinary(redp2p));
         console.log("JavaScript contract and native integration passed");
