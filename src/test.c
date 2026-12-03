@@ -4527,7 +4527,7 @@ static int consent_loss_check(redp2p_connection *p, redp2p_connection *c) {
     if (stream.stream &&
         (redp2p_stream_service(stream.stream, stream_receive, &stream)
             != KC_REDP2P_ETIMEOUT ||
-         redp2p_stream_send(stream.stream, "late", 4)
+            redp2p_stream_send(stream.stream, "late", 4)
             != KC_REDP2P_ETIMEOUT)) goto done;
     for (unsigned i = 0; i < 20; ++i) {
         memset(&packet, 0, sizeof(packet));
