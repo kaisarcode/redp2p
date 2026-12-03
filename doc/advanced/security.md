@@ -117,7 +117,9 @@ for a datagram already in the output queue.
 ## Pre-verification traffic budgets
 
 A pending path sends only Pact-protected challenges and responses
-after enrollment. Every send attempt is charged before queueing,
+after enrollment. The output deadline is the earlier of the one-second
+check lifetime and the pending attempt deadline. libnetl enforces it
+before actual socket transmission. Every send attempt is charged before queueing,
 including failed queue submissions. The same counter follows the
 pending slot across candidate updates and invalidation; these changes
 also preserve the authenticated replay window. A new session

@@ -14,7 +14,7 @@ for entire lease or rate retention intervals.
 | LAN and route selection | Live local socket and interface collection; pure policy evaluator with overlapping IPv4 LAN/VPN prefixes, explicit source bind, gateway selection, subnet edges, point-to-point peers and IPv6 route selection. |
 | NAT source change | Two enrolled consumers; one uses a fixture-owned advertised port distinct from its observed source port. |
 | Shared admission and traffic budgets | Deterministic token, byte, burst, lifetime and key retention boundaries; independent source, identity and publication rotation. |
-| Actual traffic ceilings | UDP send fixture counts accepted packets and charged bytes near packet and byte lifetime exhaustion; authenticated challenge fixture counts actual protected replies under repeated challenges, replay and rotating source ports. |
+| Actual traffic ceilings | UDP send fixture counts accepted packets and charged bytes near packet and byte lifetime exhaustion, including expired submissions; authenticated challenge fixture counts actual protected replies under repeated challenges, replay and rotating source ports. |
 | Unauthorized delivery | Pending payload rejection, cross-session substitution, wrong source and replay rejection; no delivery before exact path selection. |
 | Consent | Fresh response renewal, expired/wrong-source responses, replay, terminal expiry and queued TCP/UDP gating with index outage and mapping invalidation. |
 | Lifecycle | Existing native and JavaScript ownership, resume, revocation, private STUN, held index poll, direct and bridge regression suites. |

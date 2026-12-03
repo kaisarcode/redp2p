@@ -128,7 +128,7 @@ static int send_record(redp2p_route *route,
                 wire, size, expires);
         else
             rc = redp2p_direct_probe(route->direct, destination, wire, size,
-                &route->budget, route->peer->remote);
+                &route->budget, route->peer->remote, expires);
     }
     free(wire);
     return rc;

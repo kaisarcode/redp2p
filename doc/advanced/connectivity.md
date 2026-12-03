@@ -312,6 +312,11 @@ Expiry is terminal for that channel. No automatic migration or revival
 is attempted. Both directions must independently maintain consent.
 Pending-path updates do not affect established routes.
 
+Pending challenges and responses also carry immutable output deadlines:
+the earlier of the one-second check lifetime and the pending attempt's
+expiry. libnetl rejects expired admissions and discards expired queued
+control before transmission. Quota charges are not refunded.
+
 Every established payload, reliable-stream segment, retransmission and
 close is submitted with an immutable deadline equal to the current
 consent expiry. Protected renewal control has the earlier of its own

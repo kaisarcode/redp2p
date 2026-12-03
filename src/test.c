@@ -6587,9 +6587,10 @@ static int probe_transport_case(void) {
     redp2p_direct *sender = NULL, *receiver = NULL, *other = NULL;
     redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_udp_endpoint host, endpoint, second;
-    redp2p_probe_attempt budget = {0}, bytes = {0};
+    redp2p_probe_attempt budget = {0}, bytes = {0}, expired = {0};
     direct_result result = {0}, denied = {0};
     int ok = 0;
+    uint64_t expires = connection_now() + 3000u;
     budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS - 1u;
     bytes.bytes = REDP2P_PROBE_ATTEMPT_BYTES -
         (5u + REDP2P_PROBE_IP_OVERHEAD);
@@ -6601,19 +6602,26 @@ static int probe_transport_case(void) {
         redp2p_direct_local(receiver, &endpoint) ||
         redp2p_direct_local(other, &second) ||
         redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget,
-            NULL) != KC_REDP2P_EINVAL ||
+            NULL, expires) != KC_REDP2P_EINVAL ||
+        redp2p_direct_probe(sender, &endpoint, "expired", 7, &expired,
+            "peer", 0) != KC_REDP2P_EINVAL ||
+        redp2p_direct_probe(sender, &endpoint, "expired", 7, &expired,
+            "peer", connection_now()) != KC_REDP2P_ETIMEOUT ||
+        expired.packets != 1 ||
+        expired.bytes != 7u + REDP2P_PROBE_IP_OVERHEAD ||
         redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget,
-            "peer") ||
+            "peer", expires) ||
         budget.packets != REDP2P_PROBE_ATTEMPT_PACKETS ||
         budget.bytes != 5u + REDP2P_PROBE_IP_OVERHEAD ||
         redp2p_direct_probe(sender, &second, "blocked", 7, &budget,
-            "rotated") != KC_REDP2P_EBUSY ||
+            "rotated", expires) != KC_REDP2P_EBUSY ||
         redp2p_direct_probe(sender, &endpoint, "blocked", 7, &budget,
-            "peer") != KC_REDP2P_EBUSY ||
-        redp2p_direct_probe(sender, &second, "bytes", 5, &bytes, "peer") ||
+            "peer", expires) != KC_REDP2P_EBUSY ||
+        redp2p_direct_probe(sender, &second, "bytes", 5, &bytes,
+            "peer", expires) ||
         bytes.bytes != REDP2P_PROBE_ATTEMPT_BYTES ||
         redp2p_direct_probe(sender, &endpoint, "blocked", 7, &bytes,
-            "rotated") != KC_REDP2P_EBUSY) goto done;
+            "rotated", expires) != KC_REDP2P_EBUSY) goto done;
     for (unsigned i = 0; i < 200 && (!result.count || !denied.count); ++i) {
         if (redp2p_direct_service(receiver, capture_direct, &result) ||
             redp2p_direct_service(other, capture_direct, &denied))

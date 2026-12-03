@@ -319,10 +319,11 @@ int redp2p_direct_send_until(redp2p_direct *direct,
  */
 int redp2p_direct_probe(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size,
-    redp2p_probe_attempt *attempt, const char *identity) {
+    redp2p_probe_attempt *attempt, const char *identity,
+    uint64_t expires) {
     redp2p_registration address = {0};
     redp2p_udp_endpoint canonical;
-    if (!direct || !attempt || !data || !identity || !*identity ||
+    if (!direct || !attempt || !data || !identity || !*identity || !expires ||
         redp2p_candidate_add(&address, destination, REDP2P_HOST) ||
         redp2p_candidate_endpoint(&address.candidates[0], &canonical) ||
         !redp2p_candidate_destination(direct, &canonical))
@@ -330,7 +331,7 @@ int redp2p_direct_probe(redp2p_direct *direct,
     if (!size || size > REDP2P_PROBE_PACKET_MAX) return KC_REDP2P_ETOOBIG;
     if (!redp2p_probe_charge(attempt, identity, canonical.host, size))
         return KC_REDP2P_EBUSY;
-    return redp2p_direct_send(direct, &canonical, data, size);
+    return redp2p_direct_send_until(direct, &canonical, data, size, expires);
 }
 
 /**

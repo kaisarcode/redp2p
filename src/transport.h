@@ -84,11 +84,13 @@ int redp2p_direct_send_until(redp2p_direct *direct,
 /**
  * Admit and queue a protected path-check datagram through shared budgets.
  * Charge every attempted queue operation, including backpressure failures.
+ * A nonzero monotonic deadline bounds the actual socket transmission.
  * @return Status; EBUSY indicates exhausted temporary or lifetime credit.
  */
 int redp2p_direct_probe(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size,
-    redp2p_probe_attempt *attempt, const char *identity);
+    redp2p_probe_attempt *attempt, const char *identity,
+    uint64_t expires);
 
 /**
  * Drive STUN and dispatch a bounded batch of untrusted datagrams.

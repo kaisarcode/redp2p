@@ -359,7 +359,10 @@ a 15-second consent lease. Subsequent renewal uses the same record
 types and exact selected endpoint, with a fresh token every attempt.
 The renewal interval is five seconds and a challenge expires after
 one second or at lease expiry, whichever occurs first. A response
-after expiration cannot revive a route. No additional wire fields or
+after expiration cannot revive a route. Both establishment and renewal
+control carry local output deadlines capped by their respective attempt
+or consent deadline and the one-second check lifetime. These deadlines
+are not transmitted in the wire record. No additional wire fields or
 public timeout settings are introduced.
 
 The maximum record payload is 65000 bytes and the complete datagram
