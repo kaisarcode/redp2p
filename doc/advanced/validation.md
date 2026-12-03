@@ -23,9 +23,9 @@ The interface fixture verifies the same policy evaluation used by native
 enumeration, with a deterministic selected-route callback. It does not
 verify OS-specific route APIs against actual VPN hardware. The translated
 port fixture simulates a changed NAT source port, not every NAT type.
-Live multi-interface, VPN, physical iOS and cross-network NAT validation
-require an appropriate environment. All native/Wine/JavaScript suites
-passed as recorded below.
+Live multi-interface, VPN and physical iOS validation require an
+appropriate environment. All native/Wine/JavaScript suites passed as
+recorded below.
 
 ## Validation matrix
 
@@ -63,14 +63,35 @@ overlapping interface and VPN policy, LAN and translated-port dispatch,
 consent expiry for TCP and UDP, private STUN, ownership, resume and
 revocation regressions. Both JavaScript integration runs passed.
 
-## Remaining physical network validation
+## Live deployment validation
 
-The automated matrix is complete. The actual multi-device LAN and
-cross-network NAT tests, live overlapping interface/VPN routing and
-physical iOS runtime checks have not been executed or reported.
-Cross-compilation and synthetic route fixtures are not evidence of
-these runtime scenarios. Keep the physical connectivity verification
-task open until the relevant deployment results are recorded.
+The operator started the index on a VPS with external HTTPS termination
+at `https://index.redp2p.com` and reachable private STUN over UDP.
+The index reported port 8002 and appeared in the local index list.
+An initial credential-store startup failure was resolved by correcting
+the ownership of the account's existing data directories.
 
-The results above come from the operator's local validation log.
-The editing environment did not independently execute the matrix.
+The publisher ran on RTX with a local HTTP service on port 8080.
+The consumer ran on L15 with a local TCP listener on port 9000.
+The operator verified the following results:
+
+| Scenario | Result |
+| --- | --- |
+| RTX and L15 on the same LAN | PASS: HTTP response received from RTX. |
+| L15 on a separate mobile hotspot network | PASS: HTTP response received from RTX. |
+| Public HTTPS signaling and private STUN activation | PASS: index, publisher and consumer started successfully. |
+| Overlapping private networks, multiple interfaces and VPN routing | PASS in deterministic policy fixtures; no separate physical tests performed. |
+
+Both live HTTP requests returned the expected test content. The initial
+HTTP attempt failed because no service was listening on the publisher's
+target port; the test passed after starting that service.
+
+The operator accepted the live LAN/NAT results together with the
+automated matrix and route-policy fixtures as sufficient for completion
+of the remediation plan. Physical multi-interface/VPN and iOS runtime
+tests were not performed. No universal NAT traversal or platform
+runtime coverage is claimed.
+
+The results come from the operator's local validation log and reported
+live deployment checks. The editing environment did not independently
+execute them.

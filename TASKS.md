@@ -66,11 +66,12 @@
     authenticated challenge abuse and resource exhaustion using
     isolated deterministic fixtures. Assert actual packet/byte ceilings
     and absence of unauthorized application delivery.
-- [ ] Verify transparent LAN and NAT connectivity, overlapping private
+- [x] Verify transparent LAN and NAT connectivity, overlapping private
     networks, multiple interfaces and VPN scenarios. Verify existing
     publication ownership, resume, revocation, private STUN and
     native/JavaScript lifecycle regressions.
-    Automated regressions passed; physical network validation remains open.
+    Automated regressions and live LAN/NAT checks passed. The operator
+    accepted fixture coverage for the remaining network scenarios.
     See [validation](doc/advanced/validation.md).
 - [x] Reconcile architecture, security, connectivity, protocol,
     lifecycle and deployment documentation with implemented behavior.
