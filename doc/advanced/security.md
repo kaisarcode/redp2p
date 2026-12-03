@@ -111,7 +111,8 @@ than substituting predictable randomness.
 A pending path sends only Pact-protected challenges and responses
 after enrollment. Every send attempt is charged before queueing,
 including failed queue submissions. The same counter follows the
-pending slot across candidate updates and invalidation. A new session
+pending slot across candidate updates and invalidation; these changes
+also preserve the authenticated replay window. A new session
 cannot reset the process, destination or authenticated remote UID
 balances. Every path check requires an authenticated remote UID.
 

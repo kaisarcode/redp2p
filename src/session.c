@@ -411,7 +411,7 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
 }
 
 /**
- * Copy the current pending session evidence.
+ * Copy the advertised and authenticated source evidence.
  * @return Status.
  */
 int redp2p_sessions_paths(const redp2p_sessions *sessions,

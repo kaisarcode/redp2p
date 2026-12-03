@@ -233,7 +233,8 @@ No peer datagram is sent or accepted until the Pact enrollment is ready
 and attached to that slot. The private STUN mapping runs independently.
 
 Both peers cycle through eligible advertised and authenticated observed
-destinations with at least 250 ms between sweeps. A service call attempts
+destinations with 250 ms between completed sweeps. A newly authenticated
+source can wake the next pending check earlier. A service call attempts
 at most 16 checks and advances each eligible session at most once,
 round-robin. Allocation pressure delays retry by 25 ms. The owner removes
 expired slots. Unknown, malformed or unenrolled records cannot create a
