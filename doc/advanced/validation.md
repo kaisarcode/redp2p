@@ -24,8 +24,8 @@ enumeration, with a deterministic selected-route callback. It does not
 verify OS-specific route APIs against actual VPN hardware. The translated
 port fixture simulates a changed NAT source port, not every NAT type.
 Live multi-interface, VPN, physical iOS and cross-network NAT validation
-require an appropriate environment. The native/Wine/JavaScript suites
-remain required.
+require an appropriate environment. All native/Wine/JavaScript suites
+passed as recorded below.
 
 ## Validation matrix
 
@@ -35,19 +35,42 @@ Run from the repository checkout:
 make deps && kcs . && make all && make test && make test wine && make test js && make test wine js && make dist all
 ```
 
-| Check | Result for Stage 5 |
-| --- | --- |
-| make deps | Not executed in the editing environment. |
-| kcs . | Not executed; KCS is unavailable in the editing environment. |
-| make all | Not executed; checkout and cross toolchains unavailable. |
-| make test | Not executed; checkout and pinned build artifacts unavailable. |
-| make test wine | Not executed; Wine and Windows build artifacts unavailable. |
-| make test js | Not executed; native runner unavailable. |
-| make test wine js | Not executed; Wine/native runner unavailable. |
-| make dist all | Not executed; built target artifacts unavailable. |
+The operator validated commit `d5ee4ad71f477ce468db3acf6108abd88ff828b5`
+in the local checkout. Dependency resolution had already completed
+successfully with all nine pinned dependencies, including libnetl
+v1.3.0, during the preceding Stage 4 validation. The final run reused
+those dependencies.
 
-The remote repository is accessible through the GitLab connector.
-The editing environment has no operator checkout and cannot resolve
-gitlab.com for a direct clone. No test result is inferred from source
-review. Record the actual command results and any remaining environment
-limitations before marking the validation task complete.
+| Check | Recorded result |
+| --- | --- |
+| make deps | PASS (preceding run, nine dependencies ready). |
+| kcs . | PASS. |
+| make all | PASS (21 targets). |
+| make test | PASS (94 tests, zero failures). |
+| make test wine | PASS (94 tests, zero failures). |
+| make test js | PASS (five cases). |
+| make test wine js | PASS (five cases). |
+| make dist all | PASS (21 archives, version 0.1.0). |
+
+All 198 automated cases passed. Build and distribution targets:
+12 Linux architectures, two Windows architectures, two macOS
+architectures, one iOS device target, two iOS simulator targets,
+and two Android architectures.
+
+The native and Wine suites passed the adversarial packet and byte
+budget fixtures, authenticated challenge abuse and port rotation,
+overlapping interface and VPN policy, LAN and translated-port dispatch,
+consent expiry for TCP and UDP, private STUN, ownership, resume and
+revocation regressions. Both JavaScript integration runs passed.
+
+## Remaining physical network validation
+
+The automated matrix is complete. The actual multi-device LAN and
+cross-network NAT tests, live overlapping interface/VPN routing and
+physical iOS runtime checks have not been executed or reported.
+Cross-compilation and synthetic route fixtures are not evidence of
+these runtime scenarios. Keep the physical connectivity verification
+task open until the relevant deployment results are recorded.
+
+The results above come from the operator's local validation log.
+The editing environment did not independently execute the matrix.

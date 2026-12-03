@@ -70,10 +70,12 @@
     networks, multiple interfaces and VPN scenarios. Verify existing
     publication ownership, resume, revocation, private STUN and
     native/JavaScript lifecycle regressions.
+    Automated regressions passed; physical network validation remains open.
+    See [validation](doc/advanced/validation.md).
 - [x] Reconcile architecture, security, connectivity, protocol,
     lifecycle and deployment documentation with implemented behavior.
     Document internal limits and residual initial-probe risks without
     adding public configuration.
-- [ ] Run `make deps`, `kcs .`, `make all`, `make test`,
+- [x] Run `make deps`, `kcs .`, `make all`, `make test`,
     `make test wine`, `make test js`, `make test wine js` and
     `make dist all`. Record actual results and any unavailable checks.
