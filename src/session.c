@@ -7,9 +7,17 @@
  * License: https://www.gnu.org/licenses/lgpl-3.0.html
  */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "session.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #define PROBE_INTERVAL 250u
 #define PROBE_RETRY 25u
@@ -39,6 +47,7 @@ struct redp2p_sessions {
 typedef struct {
     redp2p_sessions *sessions;
     uint64_t now;
+    uint64_t started;
     redp2p_session_fn receive;
     void *context;
 } dispatch_context;
@@ -63,6 +72,36 @@ static int valid_id(const char *connection) {
  */
 static uint64_t deadline(uint64_t now, unsigned delay) {
     return UINT64_MAX - now < delay ? UINT64_MAX : now + delay;
+}
+
+/**
+ * Read monotonic time for elapsed dispatch accounting.
+ * @return Status.
+ */
+static int dispatch_clock(uint64_t *now) {
+#ifdef _WIN32
+    *now = GetTickCount64();
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return KC_REDP2P_ENET;
+    *now = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+#endif
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Include time spent in earlier receive callbacks in the owner's timestamp.
+ * @return Status.
+ */
+static int dispatch_now(const dispatch_context *dispatch, uint64_t *now) {
+    uint64_t current;
+    int rc = dispatch_clock(&current);
+    if (rc) return rc;
+    if (current < dispatch->started) return KC_REDP2P_ENET;
+    uint64_t elapsed = current - dispatch->started;
+    *now = UINT64_MAX - dispatch->now < elapsed ?
+        UINT64_MAX : dispatch->now + elapsed;
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -343,8 +382,10 @@ int redp2p_sessions_input(redp2p_sessions *sessions,
 static void receive_record(const redp2p_udp_endpoint *source,
     const void *data, size_t size, void *context) {
     dispatch_context *dispatch = context;
+    uint64_t now;
+    if (dispatch_now(dispatch, &now)) return;
     (void)redp2p_sessions_input(dispatch->sessions, source, data, size,
-        dispatch->now, dispatch->receive, dispatch->context);
+        now, dispatch->receive, dispatch->context);
 }
 
 /**
@@ -371,9 +412,13 @@ static size_t destinations(const pending_session *item,
 int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
     redp2p_session_fn receive, void *context) {
     if (!sessions) return KC_REDP2P_EINVAL;
-    dispatch_context dispatch = {sessions, now, receive, context};
-    int status = redp2p_direct_service(sessions->direct,
+    dispatch_context dispatch = {sessions, now, 0, receive, context};
+    int status = dispatch_clock(&dispatch.started);
+    if (status) return status;
+    status = redp2p_direct_service(sessions->direct,
         receive_record, &dispatch);
+    if (status) return status;
+    status = dispatch_now(&dispatch, &now);
     if (status) return status;
     for (size_t i = 0; i < sessions->capacity; ++i) {
         pending_session *item = &sessions->items[i];

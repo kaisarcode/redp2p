@@ -303,7 +303,8 @@ before the 1000 ms challenge deadline and current consent deadline renews
 consent. One renewal challenge may be outstanding; loss permits another
 challenge when it expires. Temporary queue pressure delays retry by
 250 ms. Incoming application records and incoming challenges do not
-renew consent. No index or STUN transaction is required.
+renew consent. No index or STUN transaction is required. The owner
+includes time spent in earlier receive callbacks when checking expiry.
 
 Expiry is terminal for that channel. No automatic migration or revival
 is attempted. Both directions must independently maintain consent.

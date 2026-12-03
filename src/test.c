@@ -4490,16 +4490,36 @@ static int consent_loss_check(redp2p_connection *p, redp2p_connection *c) {
     int ok = 0;
     uint64_t now = connection_now();
     stream.id = c->id;
-    if (c->local.mode == KC_REDP2P_TCP &&
-        (redp2p_stream_open(&stream.stream, c) ||
-            redp2p_stream_send(stream.stream, "queued", 6))) goto done;
     redp2p_direct_revoke(redp2p_sessions_direct(p->sessions));
     redp2p_sessions_invalidate(p->sessions, now);
     if (redp2p_connection_status(p) || redp2p_connection_status(c))
         goto done;
+    uint64_t renewal = now + REDP2P_CONSENT_INTERVAL + 1000u;
+    uint64_t original = now + REDP2P_CONSENT_MS;
+    int renewed = 0;
+    redp2p_udp_endpoint endpoint;
+    for (unsigned i = 0; i < 200; ++i) {
+        uint64_t tick = renewal + (uint64_t)i * 10u;
+        if (redp2p_sessions_service(p->sessions, tick, NULL, NULL) ||
+            redp2p_sessions_service(c->sessions, tick, NULL, NULL))
+            goto done;
+        if (!redp2p_sessions_endpoint(p->sessions, p->id, original,
+                &endpoint) &&
+            !redp2p_sessions_endpoint(c->sessions, c->id, original,
+                &endpoint)) {
+            renewed = 1;
+            break;
+        }
+        pause_ms(10);
+    }
+    if (!renewed) goto done;
+    if (c->local.mode == KC_REDP2P_TCP &&
+        (redp2p_stream_open(&stream.stream, c) ||
+            redp2p_stream_send(stream.stream, "queued", 6))) goto done;
     if (redp2p_sessions_service(c->sessions,
-            now + REDP2P_CONSENT_MS + 1000u, NULL, NULL) ||
+            renewal + REDP2P_CONSENT_MS + 3000u, NULL, NULL) ||
         redp2p_connection_status(c) != KC_REDP2P_ETIMEOUT ||
+        redp2p_connection_service(c) != KC_REDP2P_ETIMEOUT ||
         redp2p_connection_send(c, REDP2P_RECORD_PAYLOAD, "lost", 4)
             != KC_REDP2P_ETIMEOUT ||
         redp2p_connection_send(c, REDP2P_RECORD_CLOSE, NULL, 0)
@@ -4678,6 +4698,9 @@ static int connection_check(int scenario, int mode) {
         redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
         pe.port != rc.port || ce.port != rp.port) goto done;
     if (scenario == 4) {
+        if (redp2p_publication_close(&pub)) goto done;
+        kc_redp2p_index_close(idx);
+        idx = NULL;
         ok = consent_loss_check(&p, &c);
         goto done;
     }

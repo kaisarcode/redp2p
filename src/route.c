@@ -252,9 +252,7 @@ int redp2p_route_input(redp2p_route *route,
     *kind = 0;
     *body = NULL;
     *length = 0;
-    int rc = live(route);
-    if (rc) return rc;
-    rc = consent(route, now);
+    int rc = consent(route, now);
     if (rc && rc != KC_REDP2P_NOT_FOUND) return rc;
     if (!route->endpoint.port && size > REDP2P_PROBE_PACKET_MAX)
         return KC_REDP2P_ETOOBIG;

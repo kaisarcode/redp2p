@@ -80,7 +80,7 @@ int redp2p_route_status(const redp2p_route *route, uint64_t now);
 int redp2p_route_service(redp2p_route *route, uint64_t now);
 
 /**
- * Copy the verified endpoint; provisional observations are never returned.
+ * Copy the selected endpoint; callers check current consent separately.
  * @return Status.
  */
 int redp2p_route_endpoint(const redp2p_route *route,
