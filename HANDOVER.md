@@ -10,10 +10,11 @@ deadlines, the existing public API and the wire protocol. Work on the
 ## Repository state
 
 - REDP2P version: 0.2.0.
-- Last fully validated revision: `8ac3a797`. Native and Wine suites passed
-    99 tests each; KCS, all builds and distributions passed.
-- Current implementation before this handover: `a35b15c9`.
-    The new integration has not yet been validated by the operator.
+- Last fully validated implementation: `a35b15c9`. Native and Wine
+    suites passed 100 tests each on 2026-12-03, including the sustained TCP
+    pressure and listener reuse regression. KCS, all 21 builds and all
+    21 distributions passed.
+- Live throughput validation of the new integration remains pending.
 - libnetl v1.4.0 and librstrm v1.2.0 have been validated, pushed and tagged
     by the operator. Their new versions are pinned in the REDP2P manifest.
 - No separate JavaScript test target is required. Native adapter coverage
@@ -108,7 +109,7 @@ has not been demonstrated or conclusively excluded.
 - Both libraries preserve unlimited reception by default. Their
     application-facing credit operations do not change the wire format.
 
-### REDP2P integration pending validation
+### REDP2P integration validated locally
 
 - `d336ab9a`: add a private circular byte FIFO and integrate the new
     dependency APIs. TCP bridge queues are bounded by bytes rather than
@@ -129,16 +130,15 @@ has not been demonstrated or conclusively excluded.
 
 ## Next validation
 
-First validate the current REDP2P revision locally from the project root.
+Local validation completed successfully at `a35b15c9` using:
 
 ```sh
 git pull --ff-only origin slave
 make deps && kcs . && make all && make test && make test wine && make dist all
 ```
 
-The expected suite contains 100 tests, including the new bridge bulk
-regression. Resolve any failures before continuing. Do not mark the
-integration validated based on source inspection alone.
+All 100 tests passed in both native and Wine environments. The new
+bridge bulk regression passed in both suites.
 
 Then deploy the rebuilt binary to RTX and L15. Restart the publisher and
 consumers using the same publication address. Run diagnostics one at a
