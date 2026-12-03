@@ -106,6 +106,14 @@ discarded. Sequence exhaustion does not wrap. TCP retransmissions use
 fresh protected records. Entropy failure aborts authentication rather
 than substituting predictable randomness.
 
+Established routes require independent periodic return-reachability
+consent. Only an exact-source response matching the outstanding fresh
+challenge extends the 15-second lease; replay, application traffic and
+index operations cannot extend it. A failed lease terminates the channel.
+Every established datagram carries an absolute monotonic output deadline
+enforced by libnetl before transmission. The deadline cannot be extended
+for a datagram already in the output queue.
+
 ## Pre-verification traffic budgets
 
 A pending path sends only Pact-protected challenges and responses

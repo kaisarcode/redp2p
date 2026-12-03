@@ -113,7 +113,7 @@ int redp2p_sessions_paths(const redp2p_sessions *sessions,
 /**
  * Return only the selected authenticated endpoint for a live session.
  * NOT_FOUND means pending; terminal errors are retained per session.
- * Established paths survive expiration of the original pending deadline.
+ * Established paths require current consent, independent of pending expiry.
  * @return Status.
  */
 int redp2p_sessions_endpoint(const redp2p_sessions *sessions,
@@ -125,7 +125,7 @@ int redp2p_sessions_endpoint(const redp2p_sessions *sessions,
  * @return Status.
  */
 int redp2p_sessions_send(redp2p_sessions *sessions, const char *connection,
-    uint8_t kind, const void *body, size_t length);
+    uint8_t kind, const void *body, size_t length, uint64_t now);
 
 /**
  * Release pending session state without closing the borrowed transport.

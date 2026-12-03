@@ -214,6 +214,8 @@ int redp2p_stream_send(redp2p_stream *stream, const void *data, size_t size) {
     int rc = failure(stream);
     if (rc) return rc;
     if (size > STREAM_QUEUE_BYTES) return KC_REDP2P_ETOOBIG;
+    rc = redp2p_connection_status(stream->connection);
+    if (rc) return failed(stream, rc);
     return status(kc_rstrm_send(stream->reliable, data, size));
 }
 
@@ -236,6 +238,8 @@ int redp2p_stream_input(redp2p_stream *stream, const void *data, size_t size) {
 int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
     void *context) {
     if (!stream || !receive) return KC_REDP2P_EINVAL;
+    int consent = redp2p_connection_status(stream->connection);
+    if (consent) return failed(stream, consent);
     for (unsigned i = 0; i < STREAM_BUDGET; ++i) {
         lock(stream);
         int rc = stream->failure;
@@ -279,6 +283,7 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
 int redp2p_stream_shutdown(redp2p_stream *stream) {
     if (!stream) return KC_REDP2P_EINVAL;
     int rc = failure(stream);
+    if (!rc) rc = redp2p_connection_status(stream->connection);
     return rc ? rc : status(kc_rstrm_shutdown(stream->reliable));
 }
 

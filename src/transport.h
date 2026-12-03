@@ -73,6 +73,15 @@ int redp2p_direct_send(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size);
 
 /**
+ * Queue a datagram with the owning route's absolute monotonic deadline.
+ * The transport worker discards output that expires before socket send.
+ * @return Status.
+ */
+int redp2p_direct_send_until(redp2p_direct *direct,
+    const redp2p_udp_endpoint *destination, const void *data, size_t size,
+    uint64_t expires);
+
+/**
  * Admit and queue a protected path-check datagram through shared budgets.
  * Charge every attempted queue operation, including backpressure failures.
  * @return Status; EBUSY indicates exhausted temporary or lifetime credit.

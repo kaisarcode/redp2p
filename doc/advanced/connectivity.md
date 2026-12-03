@@ -290,9 +290,33 @@ live challenge and its exact numeric address and port selects the path.
 Reject payload and close before verification, and reject records from
 other sources once a path is selected. Rejected source or path semantics
 do not advance the inbound replay window. An established route remains
-valid after the pending deadline; route teardown does not reset peer
-sequence state. The runtime owns candidate scheduling, dispatch,
+independent of the pending deadline but requires current consent; route
+teardown does not reset peer sequence state. The runtime owns candidate scheduling, dispatch,
 credential revocation and application-level admission.
+
+## Continuous route consent
+
+Initial exact-source challenge verification grants consent for 15000 ms.
+Each owner independently sends a fresh protected challenge to the selected
+endpoint after 5000 ms. Only a matching response from that exact endpoint
+before the 1000 ms challenge deadline and current consent deadline renews
+consent. One renewal challenge may be outstanding; loss permits another
+challenge when it expires. Temporary queue pressure delays retry by
+250 ms. Incoming application records and incoming challenges do not
+renew consent. No index or STUN transaction is required.
+
+Expiry is terminal for that channel. No automatic migration or revival
+is attempted. Both directions must independently maintain consent.
+Pending-path updates do not affect established routes.
+
+Every established payload, reliable-stream segment, retransmission and
+close is submitted with an immutable deadline equal to the current
+consent expiry. Protected renewal control has the earlier of its own
+challenge deadline and consent expiry. libnetl discards expired UDP
+output before socket transmission, even after queue pressure or worker
+delay. Renewal never extends the deadline of an already queued datagram;
+TCP may retransmit with fresh consent, and UDP may lose the datagram.
+Packets already submitted to the OS are outside the library queue.
 
 ## Secure session dispatch
 
@@ -307,8 +331,8 @@ connection identifier without creating state. Only the corresponding
 credential and verified source can deliver a payload or close callback.
 
 The owner may query a selected authenticated endpoint and send through
-it. An established path survives the initial pending deadline; it is
-not replaced by an unverified candidate snapshot. Invalidation of a
+it while consent is current. An established path survives the initial
+pending deadline; it is not replaced by an unverified candidate snapshot. Invalidation of a
 pending path clears challenges and observations without resetting replay.
 Established routes are not migrated by pending-path updates. Per-session
 terminal protection errors do not terminate unrelated sessions. The

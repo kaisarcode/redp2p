@@ -86,7 +86,7 @@ phase, even while suspended, including by the owner.
 | WAITING | Exchange candidate snapshots through scoped signaling. Moves to ENROLLING or FAILED. |
 | ENROLLING | First-use invite/join/confirm or authenticated peer resume. Moves to PROBING or FAILED. |
 | PROBING | Bounded authenticated candidate checks. Moves to ESTABLISHED or FAILED. |
-| ESTABLISHED | Verified route; retire consumer grant. Application admission precedes receive callbacks. |
+| ESTABLISHED | Verified route with renewable consent; retire consumer grant. Application admission precedes receive callbacks. |
 | WRITE_SHUT | Local write direction closed; queued output preserved, receive remains. TCP only. |
 | READ_EOF | Remote EOF reported; local writes remain until shutdown or close. TCP only. |
 | CLOSED / FAILED | Final disconnect delivered before release; timeout, cancellation, transport failure or peer close. |
@@ -165,6 +165,18 @@ identity deletion removes the active grant and ownership but preserves
 any reserved VIP. Full index deletion records intent in the private
 parent, stops the index, removes its instance store and reconciles an
 interrupted deletion before a new start. Unrelated stores remain intact.
+
+## Consent expiry
+
+Established channels perform direct authenticated checks without index
+or mapping dependencies. A channel whose consent expires terminates
+with the existing timeout disconnect reason, including when idle.
+The runtime stops draining application queues and reliable-stream
+events, aborts the association and releases its resources. No close
+record is sent after consent expiry. An unrelated channel on the same
+publisher is unaffected. Already queued UDP datagrams expire in libnetl
+at their original consent deadline. A new connection requires fresh
+establishment; late responses cannot revive the expired channel.
 
 ## Reliable stream composition
 

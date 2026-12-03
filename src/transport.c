@@ -297,6 +297,23 @@ int redp2p_direct_send(redp2p_direct *direct,
 }
 
 /**
+ * Transfer the immutable deadline to the actual UDP output queue.
+ * @return Status.
+ */
+int redp2p_direct_send_until(redp2p_direct *direct,
+    const redp2p_udp_endpoint *destination, const void *data, size_t size,
+    uint64_t expires) {
+    if (!direct || !destination || !destination->host[0] ||
+        !memchr(destination->host, 0, sizeof(destination->host)) ||
+        !destination->port || (!data && size) || !expires)
+        return KC_REDP2P_EINVAL;
+    if (size > REDP2P_UDP_MAX) return KC_REDP2P_ETOOBIG;
+    kc_netl_endpoint_t target = {destination->host, destination->port};
+    return net_status(kc_netl_send_until(direct->net, data, size,
+        &target, expires));
+}
+
+/**
  * Apply numeric destination policy and account for every pending send.
  * @return Status.
  */

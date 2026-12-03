@@ -375,6 +375,13 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
     int status = redp2p_direct_service(sessions->direct,
         receive_record, &dispatch);
     if (status) return status;
+    for (size_t i = 0; i < sessions->capacity; ++i) {
+        pending_session *item = &sessions->items[i];
+        if (!item->connection[0] || item->failure ||
+            !item->route.endpoint.port) continue;
+        int rc = redp2p_route_service(&item->route, now);
+        if (rc) item->failure = rc;
+    }
     size_t sent = 0;
     for (size_t i = 0; i < sessions->capacity && sent < PROBE_BUDGET; ++i) {
         pending_session *item = &sessions->items[sessions->cursor];
@@ -443,7 +450,8 @@ int redp2p_sessions_endpoint(const redp2p_sessions *sessions,
     if (!item->route.endpoint.port && now >= item->expires)
         return KC_REDP2P_ETIMEOUT;
     if (!item->route.peer) return KC_REDP2P_NOT_FOUND;
-    return redp2p_route_endpoint(&item->route, out);
+    int rc = redp2p_route_status(&item->route, now);
+    return rc ? rc : redp2p_route_endpoint(&item->route, out);
 }
 
 /**
@@ -451,14 +459,16 @@ int redp2p_sessions_endpoint(const redp2p_sessions *sessions,
  * @return Status.
  */
 int redp2p_sessions_send(redp2p_sessions *sessions, const char *connection,
-    uint8_t kind, const void *body, size_t length) {
+    uint8_t kind, const void *body, size_t length, uint64_t now) {
     if (!sessions || !valid_id(connection)) return KC_REDP2P_EINVAL;
     size_t slot = find(sessions, connection);
     if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
     pending_session *item = &sessions->items[slot];
     if (item->failure) return item->failure;
     if (!item->route.endpoint.port) return KC_REDP2P_EAUTH;
-    return redp2p_route_send(&item->route, kind, body, length);
+    int rc = redp2p_route_send(&item->route, kind, body, length, now);
+    if (rc == KC_REDP2P_ETIMEOUT) item->failure = rc;
+    return rc;
 }
 
 /**

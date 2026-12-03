@@ -836,8 +836,9 @@ static int channel_service(kc_redp2p_client_t *c) {
         if (rc) return rc;
     }
     if (!c->admitted) return KC_REDP2P_OK;
-    int rc = c->stream ? redp2p_stream_service(c->stream, stream_event, c) :
-        KC_REDP2P_OK;
+    int rc = redp2p_connection_status(&c->connection);
+    if (!rc && c->stream)
+        rc = redp2p_stream_service(c->stream, stream_event, c);
     if (!rc) rc = send_queue(c);
     if (!rc && r->bridging) rc = local_output(c);
     if (!rc && c->stream_ended) {

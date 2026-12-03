@@ -15,6 +15,9 @@
 
 #define REDP2P_ROUTE_LIMIT (2u * REDP2P_CANDIDATES)
 #define REDP2P_ROUTE_CHALLENGE_MS 1000u
+#define REDP2P_CONSENT_MS 15000u
+#define REDP2P_CONSENT_INTERVAL 5000u
+#define REDP2P_CONSENT_RETRY 250u
 
 typedef struct {
     redp2p_udp_endpoint endpoint;
@@ -27,6 +30,9 @@ typedef struct {
     redp2p_enrollment *peer;
     redp2p_probe_attempt budget;
     uint64_t expires;
+    uint64_t consent_until;
+    uint64_t consent_due;
+    int failure;
     redp2p_udp_endpoint endpoint;
     redp2p_route_check checks[REDP2P_ROUTE_LIMIT];
 } redp2p_route;
@@ -61,6 +67,19 @@ int redp2p_route_input(redp2p_route *route,
     uint64_t now, uint8_t *kind, void **body, size_t *length);
 
 /**
+ * Query the selected route's current consent without sending.
+ * @return OK, NOT_FOUND while pending, or terminal status.
+ */
+int redp2p_route_status(const redp2p_route *route, uint64_t now);
+
+/**
+ * Advance periodic consent checks on the selected endpoint only.
+ * An expired consent is terminal and cannot be renewed.
+ * @return Status.
+ */
+int redp2p_route_service(redp2p_route *route, uint64_t now);
+
+/**
  * Copy the verified endpoint; provisional observations are never returned.
  * @return Status.
  */
@@ -73,7 +92,7 @@ int redp2p_route_endpoint(const redp2p_route *route,
  * @return Status.
  */
 int redp2p_route_send(redp2p_route *route, uint8_t kind,
-    const void *body, size_t length);
+    const void *body, size_t length, uint64_t now);
 
 /**
  * Discard outstanding challenges and the selected endpoint.

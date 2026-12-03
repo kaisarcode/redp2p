@@ -47,15 +47,15 @@
 
 ## Stage 4 - Continuous route consent
 
-- [ ] Define and implement periodic Pact-protected consent checks with
+- [x] Define and implement periodic Pact-protected consent checks with
     bounded outstanding challenges, monotonic expiry and replay-safe
     exact-source validation. Keep established routes independent of
     index and STUN state.
-- [ ] Gate all application transmission on current route consent,
+- [x] Gate all application transmission on current route consent,
     including queued data and reliable-stream retransmissions. Define
     bounded recovery or terminal failure consistent with existing
     lifecycle, backpressure and callback contracts.
-- [ ] Test consent renewal, loss, expiry, replay, wrong sources, peer
+- [x] Test consent renewal, loss, expiry, replay, wrong sources, peer
     disappearance, queued traffic, mapping changes and index outage for
     TCP and UDP channels.
 

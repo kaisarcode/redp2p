@@ -350,8 +350,8 @@ recipient UIDs (36 bytes each), one record type byte, eight-byte
 big-endian sequence, four-byte big-endian payload length, and the payload.
 
 - Type 1: payload (UDP datagram or reliable stream transport segment).
-- Type 2: path challenge, exactly 16 bytes.
-- Type 3: path response, exactly 16 bytes.
+- Type 2: path establishment or consent challenge, exactly 16 bytes.
+- Type 3: matching path response, exactly 16 bytes.
 - Type 4: close, no payload.
 
 The maximum record payload is 65000 bytes and the complete datagram

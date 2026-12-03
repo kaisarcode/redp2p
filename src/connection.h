@@ -79,6 +79,12 @@ int redp2p_connection_service(redp2p_connection *connection);
 int redp2p_connection_ready(const redp2p_connection *connection);
 
 /**
+ * Query current established-route consent with the local monotonic clock.
+ * @return Status.
+ */
+int redp2p_connection_status(const redp2p_connection *connection);
+
+/**
  * Send a protected record only after establishment.
  * The caller owns application admission and transport semantics.
  * @return Status.

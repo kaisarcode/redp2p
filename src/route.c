@@ -73,12 +73,47 @@ static int live(const redp2p_route *route) {
 }
 
 /**
+ * Compute a bounded monotonic deadline.
+ * @return Saturated timestamp.
+ */
+static uint64_t deadline(uint64_t now, unsigned duration) {
+    return UINT64_MAX - now < duration ? UINT64_MAX : now + duration;
+}
+
+/**
+ * Query current consent, independent of the original enrollment deadline.
+ * @return Status.
+ */
+int redp2p_route_status(const redp2p_route *route, uint64_t now) {
+    int rc = live(route);
+    if (rc) return rc;
+    if (route->failure) return route->failure;
+    if (!route->endpoint.port)
+        return now >= route->expires ? KC_REDP2P_ETIMEOUT :
+            KC_REDP2P_NOT_FOUND;
+    return now < route->consent_until ? KC_REDP2P_OK : KC_REDP2P_ETIMEOUT;
+}
+
+/**
+ * Latch terminal consent expiry before any further route operation.
+ * @return Status.
+ */
+static int consent(redp2p_route *route, uint64_t now) {
+    int rc = redp2p_route_status(route, now);
+    if (rc == KC_REDP2P_ETIMEOUT && route && route->endpoint.port) {
+        route->failure = rc;
+        memset(route->checks, 0, sizeof(route->checks));
+    }
+    return rc;
+}
+
+/**
  * Protect and queue one datagram on the existing shared socket.
  * @return Status.
  */
 static int send_record(redp2p_route *route,
     const redp2p_udp_endpoint *destination, uint8_t kind,
-    const void *body, size_t length) {
+    const void *body, size_t length, uint64_t expires) {
     if (!route->endpoint.port &&
         (route->budget.packets >= REDP2P_PROBE_ATTEMPT_PACKETS ||
             route->budget.bytes >= REDP2P_PROBE_ATTEMPT_BYTES))
@@ -89,7 +124,8 @@ static int send_record(redp2p_route *route,
         &wire, &size);
     if (!rc) {
         if (route->endpoint.port)
-            rc = redp2p_direct_send(route->direct, destination, wire, size);
+            rc = redp2p_direct_send_until(route->direct, destination,
+                wire, size, expires);
         else
             rc = redp2p_direct_probe(route->direct, destination, wire, size,
                 &route->budget, route->peer->remote);
@@ -144,9 +180,42 @@ int redp2p_route_probe(redp2p_route *route,
     next.expires = now + (left < REDP2P_ROUTE_CHALLENGE_MS ?
         left : REDP2P_ROUTE_CHALLENGE_MS);
     rc = send_record(route, &next.endpoint, REDP2P_RECORD_CHALLENGE,
-        next.token, sizeof(next.token));
+        next.token, sizeof(next.token), next.expires);
     if (!rc) route->checks[slot] = next;
     return rc;
+}
+
+/**
+ * Maintain one outstanding consent challenge on the selected endpoint.
+ * Temporary pressure or loss permits retry within the current lease.
+ * @return Status.
+ */
+int redp2p_route_service(redp2p_route *route, uint64_t now) {
+    int rc = consent(route, now);
+    if (rc) return rc;
+    if (now < route->consent_due || route->checks[0].expires > now)
+        return KC_REDP2P_OK;
+    redp2p_route_check next = {0};
+    next.endpoint = route->endpoint;
+    next.expires = deadline(now, REDP2P_ROUTE_CHALLENGE_MS);
+    if (next.expires > route->consent_until)
+        next.expires = route->consent_until;
+    rc = random_token(next.token);
+    if (!rc) rc = send_record(route, &next.endpoint,
+        REDP2P_RECORD_CHALLENGE, next.token, sizeof(next.token),
+        next.expires);
+    if (rc == KC_REDP2P_EBUSY || rc == KC_REDP2P_ENOMEM ||
+        rc == KC_REDP2P_ETIMEOUT) {
+        route->consent_due = deadline(now, REDP2P_CONSENT_RETRY);
+        return KC_REDP2P_OK;
+    }
+    if (rc) {
+        route->failure = rc;
+        return rc;
+    }
+    route->checks[0] = next;
+    route->consent_due = next.expires;
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -155,12 +224,16 @@ int redp2p_route_probe(redp2p_route *route,
  */
 static int response(redp2p_route *route,
     const redp2p_udp_endpoint *source, const void *token, uint64_t now) {
-    if (route->endpoint.port) return KC_REDP2P_EAUTH;
+    if (route->endpoint.port &&
+        (!same(&route->endpoint, source) || now >= route->consent_until))
+        return KC_REDP2P_EAUTH;
     for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i) {
         redp2p_route_check *check = &route->checks[i];
         if (check->expires > now && same(&check->endpoint, source) &&
             !memcmp(check->token, token, REDP2P_RECORD_TOKEN)) {
             route->endpoint = *source;
+            route->consent_until = deadline(now, REDP2P_CONSENT_MS);
+            route->consent_due = deadline(now, REDP2P_CONSENT_INTERVAL);
             memset(route->checks, 0, sizeof(route->checks));
             return KC_REDP2P_OK;
         }
@@ -181,8 +254,8 @@ int redp2p_route_input(redp2p_route *route,
     *length = 0;
     int rc = live(route);
     if (rc) return rc;
-    if (!route->endpoint.port && now >= route->expires)
-        return KC_REDP2P_ETIMEOUT;
+    rc = consent(route, now);
+    if (rc && rc != KC_REDP2P_NOT_FOUND) return rc;
     if (!route->endpoint.port && size > REDP2P_PROBE_PACKET_MAX)
         return KC_REDP2P_ETOOBIG;
     redp2p_udp_endpoint endpoint;
@@ -199,9 +272,14 @@ int redp2p_route_input(redp2p_route *route,
     size_t n = 0;
     rc = redp2p_record_read(route->peer, wire, size, &type, &plain, &n);
     if (rc) return rc;
-    if (type == REDP2P_RECORD_CHALLENGE)
-        rc = send_record(route, &endpoint, REDP2P_RECORD_RESPONSE, plain, n);
-    else if (type == REDP2P_RECORD_RESPONSE)
+    if (type == REDP2P_RECORD_CHALLENGE) {
+        uint64_t expires = deadline(now, REDP2P_ROUTE_CHALLENGE_MS);
+        uint64_t limit = route->endpoint.port ? route->consent_until :
+            route->expires;
+        if (expires > limit) expires = limit;
+        rc = send_record(route, &endpoint, REDP2P_RECORD_RESPONSE,
+            plain, n, expires);
+    } else if (type == REDP2P_RECORD_RESPONSE)
         rc = response(route, &endpoint, plain, now);
     else if (route->endpoint.port) {
         *kind = type;
@@ -238,13 +316,16 @@ int redp2p_route_endpoint(const redp2p_route *route,
  * @return Status.
  */
 int redp2p_route_send(redp2p_route *route, uint8_t kind,
-    const void *body, size_t length) {
-    int rc = live(route);
+    const void *body, size_t length, uint64_t now) {
+    int rc = consent(route, now);
+    if (rc == KC_REDP2P_NOT_FOUND) return KC_REDP2P_EAUTH;
     if (rc) return rc;
-    if (!route->endpoint.port) return KC_REDP2P_EAUTH;
     if (kind != REDP2P_RECORD_PAYLOAD && kind != REDP2P_RECORD_CLOSE)
         return KC_REDP2P_EINVAL;
-    return send_record(route, &route->endpoint, kind, body, length);
+    rc = send_record(route, &route->endpoint, kind, body, length,
+        route->consent_until);
+    if (rc == KC_REDP2P_ETIMEOUT) route->failure = rc;
+    return rc;
 }
 
 /**

@@ -321,7 +321,8 @@ int redp2p_connection_update(redp2p_connection *connection,
     if (!connection || !local || !connection->phase)
         return KC_REDP2P_EINVAL;
     if (connection->phase == FAILED) return connection->failure;
-    if (connection->phase == ESTABLISHED) return KC_REDP2P_OK;
+    if (connection->phase == ESTABLISHED)
+        return redp2p_connection_status(connection);
     redp2p_registration next = *local;
     if (!next.mode) next.mode = connection->local.mode;
     int rc = validate(&next);
@@ -424,14 +425,29 @@ int redp2p_connection_ready(const redp2p_connection *connection) {
 }
 
 /**
- * Gate outgoing protected traffic on establishment.
+ * Check live consent without touching signaling or STUN.
+ * @return Status.
+ */
+int redp2p_connection_status(const redp2p_connection *connection) {
+    if (!redp2p_connection_ready(connection)) return KC_REDP2P_ECLOSED;
+    uint64_t now;
+    int rc = clock_ms(&now);
+    redp2p_udp_endpoint endpoint;
+    return rc ? rc : redp2p_sessions_endpoint(connection->sessions,
+        connection->id, now, &endpoint);
+}
+
+/**
+ * Gate outgoing protected traffic on establishment and current consent.
  * @return Status.
  */
 int redp2p_connection_send(redp2p_connection *connection, uint8_t kind,
     const void *body, size_t length) {
     if (!redp2p_connection_ready(connection)) return KC_REDP2P_ECLOSED;
-    return redp2p_sessions_send(connection->sessions, connection->id,
-        kind, body, length);
+    uint64_t now;
+    int rc = clock_ms(&now);
+    return rc ? rc : redp2p_sessions_send(connection->sessions,
+        connection->id, kind, body, length, now);
 }
 
 /**

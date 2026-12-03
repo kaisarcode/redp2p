@@ -3790,7 +3790,7 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
         redp2p_route_open(&rb, db, b, now) ||
         redp2p_route_endpoint(&ra, &selected) != KC_REDP2P_NOT_FOUND ||
         redp2p_route_send(&ra, REDP2P_RECORD_PAYLOAD, payload,
-            sizeof(payload)) != KC_REDP2P_EAUTH ||
+            sizeof(payload), now) != KC_REDP2P_EAUTH ||
         redp2p_record_seal(b, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload), &wire, &size) ||
         redp2p_route_input(&ra, &eb, wire, size, now,
@@ -3853,7 +3853,7 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
             now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
         redp2p_route_endpoint(&rb, &host) || host.port != ea.port ||
         redp2p_route_send(&ra, REDP2P_RECORD_PAYLOAD, payload,
-            sizeof(payload)) || !route_receive(db, &packet)) goto done;
+            sizeof(payload), now) || !route_receive(db, &packet)) goto done;
     wrong = packet.source;
     wrong.port = wrong.port == 65535 ? 65534 : wrong.port + 1;
     if (redp2p_route_input(&rb, &wrong, packet.wire, packet.size, now,
@@ -3868,6 +3868,45 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
     if (redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
         now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
         body || kind || length) goto done;
+    uint64_t original = ra.consent_until;
+    now = ra.consent_due;
+    if (redp2p_route_service(&ra, now) ||
+        !route_receive(db, &packet) ||
+        redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        !route_receive(da, &packet)) goto done;
+    wrong = packet.source;
+    wrong.port = wrong.port == 65535 ? 65534 : wrong.port + 1;
+    if (redp2p_route_input(&ra, &wrong, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        ra.consent_until != original ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now + REDP2P_ROUTE_CHALLENGE_MS, &kind, &body, &length)
+            != KC_REDP2P_EAUTH ||
+        ra.consent_until != original) goto done;
+    now += REDP2P_ROUTE_CHALLENGE_MS;
+    if (redp2p_route_service(&ra, now) ||
+        !route_receive(db, &packet) ||
+        redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        !route_receive(da, &packet) ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_NOT_FOUND ||
+        ra.consent_until != now + REDP2P_CONSENT_MS ||
+        ra.consent_until <= original ||
+        redp2p_route_input(&ra, &packet.source, packet.wire, packet.size,
+            now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        redp2p_route_status(&ra, original)) goto done;
+    uint64_t expiry = ra.consent_until;
+    if (redp2p_route_service(&ra, ra.consent_due) ||
+        !route_receive(db, &packet) ||
+        redp2p_route_service(&ra, expiry) != KC_REDP2P_ETIMEOUT ||
+        redp2p_route_send(&ra, REDP2P_RECORD_PAYLOAD, payload,
+            sizeof(payload), expiry) != KC_REDP2P_ETIMEOUT ||
+        redp2p_route_send(&ra, REDP2P_RECORD_CLOSE, NULL, 0, expiry)
+            != KC_REDP2P_ETIMEOUT ||
+        redp2p_route_status(&ra, now) != KC_REDP2P_ETIMEOUT)
+        goto done;
     ok = 1;
 done:
     kc_pact_free(body);
@@ -4009,7 +4048,7 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     if (redp2p_sessions_endpoint(publisher, pa->connection, start, &first)
             != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_send(publisher, pa->connection, REDP2P_RECORD_PAYLOAD,
-            payload, sizeof(payload)) != KC_REDP2P_EAUTH ||
+            payload, sizeof(payload), start) != KC_REDP2P_EAUTH ||
         redp2p_record_seal(ca, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload), &wire, &size) ||
         redp2p_sessions_input(publisher, &ea, wire, size, start,
@@ -4045,7 +4084,7 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     memcpy((uint8_t *)wire + 3, pa->connection, 32);
     if (redp2p_direct_send(b, &host, wire, size) ||
         redp2p_sessions_send(publisher, pa->connection, REDP2P_RECORD_PAYLOAD,
-            payload, sizeof(payload))) goto done;
+            payload, sizeof(payload), start)) goto done;
     uint64_t later = limit + 1000;
     for (unsigned i = 0; i < 200 && !ar.count; ++i) {
         if (redp2p_sessions_service(publisher, later, capture_secure, &received) ||
@@ -4062,7 +4101,7 @@ static int secure_sessions_check(redp2p_enrollment *pa,
         redp2p_sessions_endpoint(publisher, pa->connection, later, &first)
             != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_send(two, cb->connection, REDP2P_RECORD_PAYLOAD,
-            payload, sizeof(payload))) goto done;
+            payload, sizeof(payload), later)) goto done;
     for (unsigned i = 0; i < 200 && !received.count; ++i) {
         if (redp2p_sessions_service(publisher, later, capture_secure, &received) ||
             redp2p_sessions_service(two, later, capture_secure, &br))
@@ -4441,6 +4480,57 @@ done:
 }
 
 /**
+ * Verify established TCP or UDP output stops after lost consent.
+ * The synthetic owner timestamp crosses the lease without a long wait.
+ * @return Nonzero on success.
+ */
+static int consent_loss_check(redp2p_connection *p, redp2p_connection *c) {
+    stream_result stream = {0};
+    route_packet packet;
+    int ok = 0;
+    uint64_t now = connection_now();
+    stream.id = c->id;
+    if (c->local.mode == KC_REDP2P_TCP &&
+        (redp2p_stream_open(&stream.stream, c) ||
+            redp2p_stream_send(stream.stream, "queued", 6))) goto done;
+    redp2p_direct_revoke(redp2p_sessions_direct(p->sessions));
+    redp2p_sessions_invalidate(p->sessions, now);
+    if (redp2p_connection_status(p) || redp2p_connection_status(c))
+        goto done;
+    if (redp2p_sessions_service(c->sessions,
+            now + REDP2P_CONSENT_MS + 1000u, NULL, NULL) ||
+        redp2p_connection_status(c) != KC_REDP2P_ETIMEOUT ||
+        redp2p_connection_send(c, REDP2P_RECORD_PAYLOAD, "lost", 4)
+            != KC_REDP2P_ETIMEOUT ||
+        redp2p_connection_send(c, REDP2P_RECORD_CLOSE, NULL, 0)
+            != KC_REDP2P_ETIMEOUT) goto done;
+    if (stream.stream &&
+        (redp2p_stream_service(stream.stream, stream_receive, &stream)
+            != KC_REDP2P_ETIMEOUT ||
+         redp2p_stream_send(stream.stream, "late", 4)
+            != KC_REDP2P_ETIMEOUT)) goto done;
+    for (unsigned i = 0; i < 20; ++i) {
+        memset(&packet, 0, sizeof(packet));
+        if (redp2p_direct_service(redp2p_sessions_direct(p->sessions),
+            capture_route, &packet)) goto done;
+        if (packet.size) {
+            uint8_t kind;
+            void *body = NULL;
+            size_t length;
+            int rc = redp2p_record_read(&p->peer, packet.wire,
+                packet.size, &kind, &body, &length);
+            kc_pact_free(body);
+            if (!rc && kind == REDP2P_RECORD_PAYLOAD) goto done;
+        }
+        pause_ms(5);
+    }
+    ok = 1;
+done:
+    redp2p_stream_close(stream.stream);
+    return ok;
+}
+
+/**
  * Exercise complete rendezvous and path establishment on actual sockets.
  * @return Nonzero on success.
  */
@@ -4519,7 +4609,7 @@ static int connection_check(int scenario, int mode) {
             redp2p_sessions_service(ps, now, capture_secure, &received) ||
             redp2p_sessions_service(cs, now, NULL, NULL) ||
             received.count) goto done;
-        if (scenario && p.peer.remote && c.peer.remote &&
+        if (scenario && scenario != 4 && p.peer.remote && c.peer.remote &&
             !p.peer.persistent && !c.peer.persistent &&
             !redp2p_connection_ready(&p) && !redp2p_connection_ready(&c)) {
             strcpy(retired, p.peer.remote);
@@ -4578,7 +4668,8 @@ static int connection_check(int scenario, int mode) {
         }
         pause_ms(10);
     }
-    if (scenario || !ready || !redp2p_connection_ready(&p) ||
+    if ((scenario && scenario != 4) || !ready ||
+        !redp2p_connection_ready(&p) ||
         !redp2p_connection_ready(&c) ||
         c.pending.grant.remote || p.publication ||
         c.retirement || !p.peer.remote || !c.peer.remote ||
@@ -4586,6 +4677,10 @@ static int connection_check(int scenario, int mode) {
         redp2p_sessions_endpoint(ps, p.id, connection_now(), &pe) ||
         redp2p_sessions_endpoint(cs, c.id, connection_now(), &ce) ||
         pe.port != rc.port || ce.port != rp.port) goto done;
+    if (scenario == 4) {
+        ok = consent_loss_check(&p, &c);
+        goto done;
+    }
     if (mode == KC_REDP2P_TCP) {
         ok = stream_check(&p, &c);
         goto done;
@@ -4672,6 +4767,22 @@ static int connection_stream_case(void) {
     return connection_check(0, KC_REDP2P_TCP);
 }
 
+/**
+ * Verify expiry blocks queued reliable-stream transmission.
+ * @return Nonzero on success.
+ */
+static int consent_tcp_case(void) {
+    return connection_check(4, KC_REDP2P_TCP);
+}
+
+/**
+ * Verify expiry blocks UDP transmission and close records.
+ * @return Nonzero on success.
+ */
+static int consent_udp_case(void) {
+    return connection_check(4, KC_REDP2P_UDP);
+}
+
 #ifdef REDP2P_TEST_ENTROPY_WRAP
 /**
  * Confirm no packet reaches the destination after an entropy failure.
@@ -4736,7 +4847,7 @@ static int entropy_check(redp2p_enrollment *a, redp2p_enrollment *b) {
         redp2p_sessions_endpoint(sessions, a->connection, now, &selected)
             != KC_REDP2P_ENET ||
         redp2p_sessions_send(sessions, a->connection, REDP2P_RECORD_CLOSE,
-            NULL, 0) != KC_REDP2P_ENET || !route_silent(db) ||
+            NULL, 0, now) != KC_REDP2P_ENET || !route_silent(db) ||
         redp2p_sessions_remove(sessions, a->connection) ||
         redp2p_route_probe(&route, &destination, now) ||
         a->sent != sent + 1 || !route_receive(db, &packet)) goto done;
@@ -9901,6 +10012,8 @@ int main(int argc, char **argv) {
         {"connection: obsolete candidate cancellation", connection_refresh_case},
         {"connection: revoked pending consumer mapping", connection_mapping_case},
         {"TCP: reliable stream on authenticated connection", connection_stream_case},
+        {"TCP: expired consent blocks queued reliable stream", consent_tcp_case},
+        {"UDP: expired consent blocks datagram transmission", consent_udp_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
