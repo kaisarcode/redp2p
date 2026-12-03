@@ -124,6 +124,7 @@ static int release(redp2p_connection *connection) {
 static int fail(redp2p_connection *connection, int status) {
     connection->phase = FAILED;
     connection->failure = status;
+    connection->secret_rejected = connection->peer.secret_rejected;
     int rc = release(connection);
     if (connection->peer.remote || connection->pending.grant.remote)
         return rc ? rc : status;

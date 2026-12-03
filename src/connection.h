@@ -29,6 +29,7 @@ typedef struct {
     unsigned phase;
     int slot;
     int failure;
+    int secret_rejected;
     int retirement;
 } redp2p_connection;
 

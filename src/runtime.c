@@ -1130,7 +1130,7 @@ static void service_channels(runtime *r, int established_only) {
             reason = rc == KC_REDP2P_ETIMEOUT ?
                 KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
             if (r->bridging && !r->publishing && !c->admitted &&
-                rc == KC_REDP2P_EAUTH && c->connection.peer.secret_rejected) {
+                rc == KC_REDP2P_EAUTH && c->connection.secret_rejected) {
                 lock(r);
                 if (!r->failure) r->failure = rc;
                 unlock(r);
