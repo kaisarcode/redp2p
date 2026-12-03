@@ -5120,10 +5120,7 @@ static int enrollment_case(int scenario) {
     redp2p_enrollment pa = {0}, pb = {0}, ca = {0}, cb = {0};
     redp2p_registration reg = {"enroll", KC_REDP2P_UDP, 12345, 1,
         {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
-    if (scenario == 3) {
-        memset(reg.id, 'a', KC_REDP2P_ID_MAX);
-        reg.id[KC_REDP2P_ID_MAX] = 0;
-    }
+    kc_redp2p_vip_t vip = {reg.id, "fixture"};
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], retired[KC_PACT_UID_SIZE + 1] = {0};
@@ -5132,6 +5129,12 @@ static int enrollment_case(int scenario) {
     size_t length = 0;
     int ok = 0;
     opt.tls = &identity;
+    if (scenario == 3) {
+        memset(reg.id, 'a', KC_REDP2P_ID_MAX);
+        reg.id[KC_REDP2P_ID_MAX] = 0;
+        opt.vips = &vip;
+        opt.vip_count = 1;
+    }
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
         kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
@@ -9292,8 +9295,8 @@ static int public_bridge_check(int mode, int proxied) {
     if (mode == KC_REDP2P_TCP) {
         local.tcp_mode = KC_NETL_TCP_CONNECT;
         local.directional = 1;
-        local.max_queued_bytes = 600;
-        local.max_total_queued_bytes = 600;
+        local.max_queued_bytes = 2 * TCP_CHUNK - 1;
+        local.max_total_queued_bytes = 2 * TCP_CHUNK - 1;
         local.connect = bridge_tcp_connect;
         local.remote_eof = tcp_eof;
         local.drain = tcp_drained;
