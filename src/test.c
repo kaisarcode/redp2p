@@ -3765,6 +3765,108 @@ static int route_receive(redp2p_direct *direct, route_packet *packet) {
     return 0;
 }
 
+typedef struct {
+    redp2p_enrollment *peer;
+    size_t packets;
+    size_t bytes;
+    int invalid;
+} response_counter;
+
+/**
+ * Measure actual protected response datagrams and their charged sizes.
+ * @return void.
+ */
+static void count_response(const redp2p_udp_endpoint *source,
+    const void *wire, size_t size, void *context) {
+    response_counter *result = context;
+    uint8_t kind = 0;
+    void *body = NULL;
+    size_t length = 0;
+    (void)source;
+    ++result->packets;
+    result->bytes += size + REDP2P_PROBE_IP_OVERHEAD;
+    if (redp2p_record_read(result->peer, wire, size, &kind, &body, &length) ||
+        kind != REDP2P_RECORD_RESPONSE || length != REDP2P_RECORD_TOKEN)
+        result->invalid = 1;
+    kc_pact_free(body);
+}
+
+/**
+ * Flood an enrolled pending route from fixture-owned rotating UDP ports.
+ * Seed the lifetime ceiling near exhaustion, then measure all actual
+ * replies and ensure fresh or repeated records cannot bypass that ceiling.
+ * @return Nonzero on success.
+ */
+static int pending_abuse_check(redp2p_enrollment *sender,
+    redp2p_enrollment *receiver) {
+    redp2p_direct *direct = NULL, *first = NULL, *second = NULL;
+    redp2p_route route = {0};
+    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint host, sources[2], selected;
+    response_counter result = {sender, 0, 0, 0};
+    uint8_t token[REDP2P_RECORD_TOKEN] = {0};
+    void *wire = NULL, *body = NULL;
+    size_t size = 0, length = 0;
+    uint8_t kind = 0;
+    uint64_t now = receiver->expires_at - 5000;
+    int ok = 0;
+    if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(direct, &local) || !local.count ||
+        redp2p_candidate_endpoint(&local.candidates[0], &host) ||
+        redp2p_direct_open(&first, host.host, 0, NULL, 0) ||
+        redp2p_direct_open(&second, host.host, 0, NULL, 0) ||
+        redp2p_direct_local(first, &sources[0]) ||
+        redp2p_direct_local(second, &sources[1]) ||
+        redp2p_route_open(&route, direct, receiver, now)) goto done;
+    route.budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS - 2u;
+    for (unsigned i = 0; i < 12; ++i) {
+        token[0] = (uint8_t)i;
+        if (redp2p_record_seal(sender, REDP2P_RECORD_CHALLENGE, token,
+            sizeof(token), &wire, &size)) goto done;
+        uint64_t seen = receiver->received, replay = receiver->replay;
+        int rc = redp2p_route_input(&route, &sources[i % 2], wire, size,
+            now, &kind, &body, &length);
+        if (rc != (i < 2 ? KC_REDP2P_NOT_FOUND : KC_REDP2P_EBUSY) ||
+            kind || body || length) goto done;
+        if (i >= 2 && (receiver->received != seen ||
+            receiver->replay != replay)) goto done;
+        rc = redp2p_route_input(&route, &sources[(i + 1) % 2], wire,
+            size, now, &kind, &body, &length);
+        if (rc != (i < 2 ? KC_REDP2P_EAUTH : KC_REDP2P_EBUSY) ||
+            kind || body || length) goto done;
+        free(wire);
+        wire = NULL;
+    }
+    if (redp2p_route_endpoint(&route, &selected) != KC_REDP2P_NOT_FOUND ||
+        route.budget.packets != REDP2P_PROBE_ATTEMPT_PACKETS ||
+        redp2p_record_seal(sender, REDP2P_RECORD_PAYLOAD, "denied", 6,
+            &wire, &size) ||
+        redp2p_route_input(&route, &sources[0], wire, size, now,
+            &kind, &body, &length) != KC_REDP2P_EAUTH ||
+        kind || body || length) goto done;
+    for (unsigned i = 0; i < 200 && result.packets < 2; ++i) {
+        if (redp2p_direct_service(first, count_response, &result) ||
+            redp2p_direct_service(second, count_response, &result)) goto done;
+        pause_ms(5);
+    }
+    for (unsigned i = 0; i < 20; ++i) {
+        if (redp2p_direct_service(first, count_response, &result) ||
+            redp2p_direct_service(second, count_response, &result)) goto done;
+        pause_ms(5);
+    }
+    ok = !result.invalid && result.packets == 2 &&
+        result.bytes == route.budget.bytes &&
+        result.bytes <= REDP2P_PROBE_ATTEMPT_BYTES;
+done:
+    kc_pact_free(body);
+    free(wire);
+    redp2p_route_close(&route);
+    redp2p_direct_close(second);
+    redp2p_direct_close(first);
+    redp2p_direct_close(direct);
+    return ok;
+}
+
 /**
  * Exercise protected challenge traffic and exact-source payload admission.
  * @return Nonzero on success.
@@ -5082,6 +5184,7 @@ static int enrollment_case(int scenario) {
         redp2p_enrollment_service(&ca) ||
         !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
     if (scenario == 4 && !routes_check(&pa, &ca)) goto done;
+    if (scenario == 7 && !pending_abuse_check(&ca, &pa)) goto done;
 #ifdef REDP2P_TEST_ENTROPY_WRAP
     if (scenario == 6 && !entropy_check(&pa, &ca)) goto done;
 #endif
@@ -5155,6 +5258,14 @@ static int peer_records_case(void) {
 }
 
 /**
+ * Measure protected challenge replies under lifetime quota exhaustion.
+ * @return Nonzero on success.
+ */
+static int pending_abuse_case(void) {
+    return enrollment_case(7);
+}
+
+/**
  * Verify mutual UDP reachability and authenticated source admission.
  * @return Nonzero on success.
  */
@@ -5185,6 +5296,7 @@ typedef struct {
     redp2p_udp_endpoint source;
     size_t size;
     uint8_t bytes[16];
+    size_t charged;
 } direct_result;
 
 /**
@@ -5197,6 +5309,7 @@ static void capture_direct(const redp2p_udp_endpoint *source,
     ++result->count;
     result->source = *source;
     result->size = size;
+    result->charged += size + REDP2P_PROBE_IP_OVERHEAD;
     if (size <= sizeof(result->bytes) && size)
         memcpy(result->bytes, data, size);
 }
@@ -5449,6 +5562,12 @@ static int index_stun_security_case(void) {
     if (redp2p_candidate_add(&arbitrary, &wrong_port, REDP2P_HOST) ||
         redp2p_index_activate(&target, &a, &arbitrary, &duration) !=
             KC_REDP2P_EAUTH) goto done;
+    arbitrary = ra;
+    third_party.port = ra.candidates[0].port;
+    if (redp2p_candidate_add(&arbitrary, &third_party, REDP2P_REFLEXIVE) ||
+        redp2p_index_activate(&target, &a, &arbitrary, &duration)
+            != KC_REDP2P_EAUTH ||
+        !publication_visible(&target, &ra)) goto done;
     redp2p_registration forged = ra;
     strcpy(forged.id, rb.id);
     forged.port = rb.port;
@@ -6468,10 +6587,12 @@ static int probe_transport_case(void) {
     redp2p_direct *sender = NULL, *receiver = NULL, *other = NULL;
     redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_udp_endpoint host, endpoint, second;
-    redp2p_probe_attempt budget = {0};
+    redp2p_probe_attempt budget = {0}, bytes = {0};
     direct_result result = {0}, denied = {0};
     int ok = 0;
     budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS - 1u;
+    bytes.bytes = REDP2P_PROBE_ATTEMPT_BYTES -
+        (5u + REDP2P_PROBE_IP_OVERHEAD);
     if (redp2p_direct_open(&sender, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(sender, &local) || !local.count ||
         redp2p_candidate_endpoint(&local.candidates[0], &host) ||
@@ -6488,8 +6609,12 @@ static int probe_transport_case(void) {
         redp2p_direct_probe(sender, &second, "blocked", 7, &budget,
             "rotated") != KC_REDP2P_EBUSY ||
         redp2p_direct_probe(sender, &endpoint, "blocked", 7, &budget,
-            "peer") != KC_REDP2P_EBUSY) goto done;
-    for (unsigned i = 0; i < 200 && !result.count; ++i) {
+            "peer") != KC_REDP2P_EBUSY ||
+        redp2p_direct_probe(sender, &second, "bytes", 5, &bytes, "peer") ||
+        bytes.bytes != REDP2P_PROBE_ATTEMPT_BYTES ||
+        redp2p_direct_probe(sender, &endpoint, "blocked", 7, &bytes,
+            "rotated") != KC_REDP2P_EBUSY) goto done;
+    for (unsigned i = 0; i < 200 && (!result.count || !denied.count); ++i) {
         if (redp2p_direct_service(receiver, capture_direct, &result) ||
             redp2p_direct_service(other, capture_direct, &denied))
             goto done;
@@ -6502,12 +6627,108 @@ static int probe_transport_case(void) {
         pause_ms(5);
     }
     ok = result.count == 1 && result.size == 5 &&
-        !memcmp(result.bytes, "probe", 5) && !denied.count;
+        !memcmp(result.bytes, "probe", 5) &&
+        result.charged == budget.bytes &&
+        denied.count == 1 && denied.size == 5 &&
+        !memcmp(denied.bytes, "bytes", 5) &&
+        denied.charged == 5u + REDP2P_PROBE_IP_OVERHEAD;
 done:
     redp2p_direct_close(other);
     redp2p_direct_close(receiver);
     redp2p_direct_close(sender);
     return ok;
+}
+
+typedef struct {
+    unsigned selected;
+    int direct;
+    unsigned calls;
+} policy_route_fixture;
+
+/**
+ * Supply one selected system route without creating interfaces or traffic.
+ * @return Nonzero when the selected interface has no gateway.
+ */
+static int policy_route(const redp2p_candidate *candidate,
+    const uint8_t *bound, int wildcard, unsigned index, void *context) {
+    policy_route_fixture *fixture = context;
+    (void)candidate;
+    (void)bound;
+    (void)wildcard;
+    ++fixture->calls;
+    return fixture->direct && fixture->selected == index;
+}
+
+/**
+ * Exercise actual admission logic with overlapping LAN and VPN prefixes,
+ * explicit binds, gateway routes, point-to-point peers and route changes.
+ * @return Nonzero on success.
+ */
+static int interface_policy_case(void) {
+    const uint8_t wildcard[16] = {0};
+    const uint8_t wifi[16] = {10, 8, 1, 7};
+    const uint8_t vpn[16] = {10, 8, 0, 1};
+    const uint8_t peer[16] = {10, 9, 0, 2};
+    const uint8_t v6lan[16] = {0xfd, 1, 2, 3};
+    const uint8_t v6vpn[16] = {0xfd, 1, 2, 4};
+    redp2p_candidate c = {REDP2P_HOST, 4, 1234, {10, 8, 1, 42}};
+    redp2p_destination_policy policy;
+    policy_route_fixture route = {2, 1, 0};
+    if (!redp2p_candidate_policy_init(&policy, &c, wildcard)) return 0;
+    redp2p_candidate_policy_interface(&policy, vpn, 16, 3, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    redp2p_candidate_policy_interface(&policy, wifi, 24, 2, NULL,
+        policy_route, &route);
+    if (!redp2p_candidate_policy_allowed(&policy) || route.calls != 2)
+        return 0;
+    route.selected = 3;
+    route.direct = 0;
+    if (!redp2p_candidate_policy_init(&policy, &c, wildcard)) return 0;
+    redp2p_candidate_policy_interface(&policy, wifi, 24, 2, NULL,
+        policy_route, &route);
+    redp2p_candidate_policy_interface(&policy, vpn, 16, 3, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    route.direct = 1;
+    if (!redp2p_candidate_policy_init(&policy, &c, wifi)) return 0;
+    redp2p_candidate_policy_interface(&policy, wifi, 24, 2, NULL,
+        policy_route, &route);
+    redp2p_candidate_policy_interface(&policy, vpn, 16, 3, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    if (!redp2p_candidate_policy_init(&policy, &c, wildcard)) return 0;
+    redp2p_candidate_policy_interface(&policy, vpn, 16, 3, NULL,
+        policy_route, &route);
+    if (!redp2p_candidate_policy_allowed(&policy)) return 0;
+    c.address[3] = 255;
+    if (!redp2p_candidate_policy_init(&policy, &c, wildcard)) return 0;
+    redp2p_candidate_policy_interface(&policy, vpn, 16, 3, NULL,
+        policy_route, &route);
+    if (!redp2p_candidate_policy_allowed(&policy)) return 0;
+    redp2p_candidate_policy_interface(&policy, wifi, 24, 2, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    memcpy(c.address, peer, sizeof(c.address));
+    if (!redp2p_candidate_policy_init(&policy, &c, vpn)) return 0;
+    redp2p_candidate_policy_interface(&policy, vpn, 32, 3, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    redp2p_candidate_policy_interface(&policy, vpn, 32, 3, peer,
+        policy_route, &route);
+    if (!redp2p_candidate_policy_allowed(&policy)) return 0;
+    c = (redp2p_candidate){REDP2P_HOST, 6, 1234, {0xfd, 1, 2, 3}};
+    c.address[15] = 42;
+    if (!redp2p_candidate_policy_init(&policy, &c, wildcard)) return 0;
+    redp2p_candidate_policy_interface(&policy, v6lan, 64, 2, NULL,
+        policy_route, &route);
+    redp2p_candidate_policy_interface(&policy, v6vpn, 64, 3, NULL,
+        policy_route, &route);
+    if (redp2p_candidate_policy_allowed(&policy)) return 0;
+    route.selected = 2;
+    redp2p_candidate_policy_interface(&policy, v6lan, 64, 2, NULL,
+        policy_route, &route);
+    return redp2p_candidate_policy_allowed(&policy);
 }
 
 /**
@@ -10026,6 +10247,7 @@ int main(int argc, char **argv) {
         {"peer enrollment: expired invitation revocation", enrollment_expiry_case},
         {"peer records: authenticated framing and replay window", peer_records_case},
         {"peer route: expiring challenges and source binding", peer_route_case},
+        {"peer traffic: authenticated challenge abuse and port rotation", pending_abuse_case},
 #ifdef REDP2P_TEST_ENTROPY_WRAP
         {"peer route: OS entropy failure rejects path establishment", entropy_case},
 #endif
@@ -10043,6 +10265,7 @@ int main(int argc, char **argv) {
         {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: on-link destination policy", destination_policy_case},
+        {"candidates: overlapping interface and VPN route policy", interface_policy_case},
         {"peer traffic: cumulative and shared pre-verification budgets", probe_budget_case},
         {"peer traffic: actual UDP lifetime budget enforcement", probe_transport_case},
         {"index: durable admission and rendezvous budgets", admission_budget_case},

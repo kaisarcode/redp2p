@@ -197,6 +197,25 @@ for storage restrictions.
 
 ## Limits
 
+Initial authenticated path challenges can reach an eligible destination
+that does not belong to the authenticated peer. An on-link address and
+an authenticated record do not establish ownership of that address.
+An attacker with a valid peer credential may elicit bounded initial
+traffic to eligible local destinations or ports on its verified public
+IP. Per-attempt, destination, UID and process quotas bound admission;
+they do not prove ownership or eliminate all initial traffic. The rate
+limits measure queue admissions, including failed submissions. Socket
+scheduling can bunch already admitted datagrams; the bounded output
+queue also limits that backlog. Route checks describe the current
+operating system routing context, not an atomic reservation of the
+network until the datagram is sent.
+
+Consent prevents continued application transmission after loss of
+return reachability, with at most the remaining 15-second lease before
+expiry. A packet already submitted to the OS cannot be recalled.
+These controls do not defend against a peer that can continuously
+receive and correctly answer fresh challenges at the selected endpoint.
+
 The index does not provide a relay, universal NAT traversal, application
 identity certification or anonymous access protection for every service.
 UDP may lose or reorder datagrams. TCP queues and protocol buffers

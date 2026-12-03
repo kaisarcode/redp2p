@@ -66,7 +66,18 @@ Peers need verified HTTPS access to the index, UDP access to its private
 STUN endpoint, and a usable direct UDP path to each other. The
 published TCP service does not require a public inbound TCP port.
 Network policies and NAT behavior may still prevent direct establishment.
-There is no relay fallback. See [connectivity](advanced/connectivity.md).
+There is no relay fallback. Private candidates are selected automatically
+from the actual local interfaces and selected on-link route, not just
+matching subnet strings. Overlapping VPN and LAN routes must allow the
+direct path through the appropriate interface. Apple mobile platforms
+also require the operating system's local network permission.
+
+Once established, peers independently renew authenticated consent over
+the selected UDP endpoint. Index or STUN interruption does not end a
+channel whose direct path remains live. A changed NAT mapping or route
+that prevents renewal terminates that channel after its remaining
+consent lease. There is no automatic migration of an established
+connection. See [connectivity](advanced/connectivity.md).
 
 ## Credential storage
 

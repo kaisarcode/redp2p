@@ -9,9 +9,9 @@ as UDP traffic generators toward unrelated public or local endpoints.
 Preserve automatic direct connectivity over LAN and NAT, including
 multiple interfaces, without new user configuration.
 
-### Baseline
+### Baseline (before implementation)
 
-The current index verifies one server-reflexive candidate against its
+The original index verifies one server-reflexive candidate against its
 grant-scoped authenticated STUN observation. Host candidates are
 client-reported and the registration codec checks their numeric form
 but not their provenance. Public addresses can therefore be announced
@@ -24,7 +24,7 @@ allowing application traffic. Existing scheduling and capacity limits
 bound individual operations but require review as cumulative security
 controls across attempts, identities and destinations.
 
-### Baseline audit
+### Baseline audit (historical)
 
 - `registration.c` validates wire layout, numeric unicast form, count
   and duplicate endpoints. `candidate.c` collects actual socket and
@@ -145,7 +145,8 @@ or terminal failure without silently migrating to an unverified path.
 
 ### 5. Verification and documentation
 
-Use deterministic local adversarial fixtures to verify destination
+The validation matrix and fixture coverage are recorded in
+[doc/advanced/validation.md](doc/advanced/validation.md). Use deterministic local adversarial fixtures to verify destination
 admission, traffic ceilings, authenticated probing and consent.
 Exercise normal LAN, multiple interfaces, overlapping private networks,
 VPN routes, NAT and mapping changes. Keep existing private STUN,

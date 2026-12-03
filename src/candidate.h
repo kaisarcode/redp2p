@@ -36,6 +36,41 @@ int redp2p_candidate_endpoint(const redp2p_candidate *candidate,
 int redp2p_candidate_prefix(const redp2p_candidate *candidate,
     const uint8_t *address, unsigned prefix);
 
+typedef struct {
+    redp2p_candidate candidate;
+    uint8_t bound[16];
+    int wildcard;
+    int local;
+    int allowed;
+    int forbidden;
+} redp2p_destination_policy;
+
+typedef int (*redp2p_on_link_fn)(const redp2p_candidate *candidate,
+    const uint8_t *bound, int wildcard, unsigned index, void *context);
+
+/**
+ * Initialize the private policy from a validated numeric destination and
+ * bound address of the same family.
+ * @return Nonzero for valid input.
+ */
+int redp2p_candidate_policy_init(redp2p_destination_policy *policy,
+    const redp2p_candidate *candidate, const uint8_t *bound);
+
+/**
+ * Evaluate one active interface and optional point-to-point peer using
+ * the supplied selected-route lookup. A subnet edge vetoes other matches.
+ * @return void.
+ */
+void redp2p_candidate_policy_interface(redp2p_destination_policy *policy,
+    const uint8_t *address, unsigned prefix, unsigned index,
+    const uint8_t *peer, redp2p_on_link_fn lookup, void *context);
+
+/**
+ * Resolve the policy after successful interface enumeration.
+ * @return Nonzero when the destination is eligible.
+ */
+int redp2p_candidate_policy_allowed(const redp2p_destination_policy *policy);
+
 /**
  * Check numeric destination safety against the current bound socket,
  * interface prefixes and operating system route. Private destinations

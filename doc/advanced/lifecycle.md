@@ -240,6 +240,10 @@ uses only the public bridge operations and never manages individual sockets.
 
 The runtime copies accepted outgoing bytes to bounded per-channel queues.
 Reliable streams additionally retain their own bounded protocol buffers.
+Only the owning runtime submits peer records and each submission checks
+current consent. libnetl v1.3.0 additionally enforces the immutable
+deadline on already queued UDP output; expiry is a terminal channel
+timeout rather than an index failure.
 A drain notification allows retry after the rejected write fits. Local TCP
 output waits for libnetl's drain callback and retains the original bytes.
 Local TCP receive overflow terminates the affected association because the

@@ -452,33 +452,77 @@ static int on_link(const redp2p_candidate *candidate, const uint8_t *bound,
 }
 #endif
 
-typedef struct {
-    redp2p_candidate candidate;
-    uint8_t bound[16];
-    int wildcard;
-    int local;
-    int allowed;
-    int forbidden;
-} destination_policy;
+/**
+ * Initialize a destination evaluation without granting a route.
+ * @return Nonzero on valid numeric input.
+ */
+int redp2p_candidate_policy_init(redp2p_destination_policy *policy,
+    const redp2p_candidate *candidate, const uint8_t *bound) {
+    if (!policy || !bound || !redp2p_candidate_valid(candidate)) return 0;
+    memset(policy, 0, sizeof(*policy));
+    policy->candidate = *candidate;
+    size_t width = candidate->family == 4 ? 4 : 16;
+    memcpy(policy->bound, bound, width);
+    static const uint8_t zero[16] = {0};
+    policy->wildcard = !memcmp(policy->bound, zero, sizeof(zero));
+    policy->local = redp2p_candidate_local(candidate);
+    return 1;
+}
 
 /**
  * Check one interface without accepting an arbitrary routed private address.
  * @return void.
  */
-static void check_interface(destination_policy *policy,
-    const uint8_t *address, unsigned prefix, unsigned index) {
+void redp2p_candidate_policy_interface(redp2p_destination_policy *policy,
+    const uint8_t *address, unsigned prefix, unsigned index,
+    const uint8_t *peer, redp2p_on_link_fn lookup, void *context) {
+    if (!policy || !address) return;
     int match = redp2p_candidate_prefix(&policy->candidate, address, prefix);
     if (match < 0) {
         policy->forbidden = 1;
         return;
     }
     size_t width = policy->candidate.family == 4 ? 4 : 16;
-    if (!match || !policy->local || policy->allowed ||
+    if (!policy->local || policy->allowed || !index ||
         (!policy->wildcard && memcmp(policy->bound, address, width))) return;
-    if (!memcmp(policy->candidate.address, address, width) ||
-        on_link(&policy->candidate, policy->bound, policy->wildcard, index))
+    if (match && !memcmp(policy->candidate.address, address, width)) {
         policy->allowed = 1;
+        return;
+    }
+    if ((match || (peer && !memcmp(peer, policy->candidate.address, width))) &&
+        lookup && lookup(&policy->candidate, policy->bound, policy->wildcard,
+            index, context)) policy->allowed = 1;
 }
+
+/**
+ * Apply the aggregate interface decision including subnet-edge vetoes.
+ * @return Nonzero when the destination is eligible.
+ */
+int redp2p_candidate_policy_allowed(const redp2p_destination_policy *policy) {
+    return policy && !policy->forbidden && (!policy->local || policy->allowed);
+}
+
+/**
+ * Adapt the native selected-route lookup to the private policy evaluator.
+ * @return Nonzero for a direct route on the requested interface.
+ */
+static int system_on_link(const redp2p_candidate *candidate,
+    const uint8_t *bound, int wildcard, unsigned index, void *context) {
+    (void)context;
+    return on_link(candidate, bound, wildcard, index);
+}
+
+#if defined(_WIN32) || defined(__ANDROID__)
+/**
+ * Check one interface using the real system route.
+ * @return void.
+ */
+static void check_interface(redp2p_destination_policy *policy,
+    const uint8_t *address, unsigned prefix, unsigned index) {
+    redp2p_candidate_policy_interface(policy, address, prefix, index, NULL,
+        system_on_link, NULL);
+}
+#endif
 
 #ifndef _WIN32
 /**
@@ -515,7 +559,7 @@ static const uint8_t *interface_bytes(const struct sockaddr *address,
  * Inspect IPv4 interface prefixes on older Android without getifaddrs.
  * @return Nonzero when enumeration succeeded.
  */
-static int check_legacy(destination_policy *policy, int family) {
+static int check_legacy(redp2p_destination_policy *policy, int family) {
     if (family != AF_INET) return 0;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return 0;
@@ -556,20 +600,19 @@ static int check_legacy(destination_policy *policy, int family) {
  */
 int redp2p_candidate_destination(const redp2p_direct *direct,
     const redp2p_udp_endpoint *endpoint) {
-    destination_policy policy = {0};
+    redp2p_destination_policy policy;
+    redp2p_candidate candidate = {0};
+    uint8_t bound[16] = {0};
     redp2p_udp_endpoint local;
     if (!endpoint || !memchr(endpoint->host, 0, sizeof(endpoint->host)) ||
         redp2p_direct_local(direct, &local)) return 0;
-    int family = address_parse(endpoint->host, policy.candidate.address);
-    if (family == AF_UNSPEC ||
-        address_parse(local.host, policy.bound) != family) return 0;
-    policy.candidate.family = family == AF_INET ? 4 : 6;
-    policy.candidate.type = REDP2P_HOST;
-    policy.candidate.port = endpoint->port;
-    if (!redp2p_candidate_valid(&policy.candidate)) return 0;
-    static const uint8_t zero[16] = {0};
-    policy.wildcard = !memcmp(policy.bound, zero, sizeof(zero));
-    policy.local = redp2p_candidate_local(&policy.candidate);
+    int family = address_parse(endpoint->host, candidate.address);
+    if (family == AF_UNSPEC || address_parse(local.host, bound) != family)
+        return 0;
+    candidate.family = family == AF_INET ? 4 : 6;
+    candidate.type = REDP2P_HOST;
+    candidate.port = endpoint->port;
+    if (!redp2p_candidate_policy_init(&policy, &candidate, bound)) return 0;
 #ifdef _WIN32
     ULONG size = 16384, status = ERROR_BUFFER_OVERFLOW;
     IP_ADAPTER_ADDRESSES *adapters = NULL;
@@ -616,7 +659,7 @@ int redp2p_candidate_destination(const redp2p_direct *direct,
     }
     if (!get_addresses || get_addresses(&addresses)) {
         if (!check_legacy(&policy, family)) return 0;
-        return !policy.forbidden && (!policy.local || policy.allowed);
+        return redp2p_candidate_policy_allowed(&policy);
     }
 #else
     if (getifaddrs(&addresses)) return 0;
@@ -627,17 +670,11 @@ int redp2p_candidate_destination(const redp2p_direct *direct,
         const uint8_t *mask = interface_bytes(a->ifa_netmask, family);
         if (!address || !mask) continue;
         unsigned index = if_nametoindex(a->ifa_name);
-        check_interface(&policy, address,
-            mask_prefix(mask, family == AF_INET ? 4 : 16), index);
-        if (a->ifa_flags & IFF_POINTOPOINT) {
-            const uint8_t *peer = interface_bytes(a->ifa_dstaddr, family);
-            size_t width = family == AF_INET ? 4 : 16;
-            if (peer && policy.local && !memcmp(peer,
-                policy.candidate.address, width) &&
-                (policy.wildcard || !memcmp(policy.bound, address, width)) &&
-                on_link(&policy.candidate, policy.bound, policy.wildcard,
-                    index)) policy.allowed = 1;
-        }
+        const uint8_t *peer = (a->ifa_flags & IFF_POINTOPOINT) ?
+            interface_bytes(a->ifa_dstaddr, family) : NULL;
+        redp2p_candidate_policy_interface(&policy, address,
+            mask_prefix(mask, family == AF_INET ? 4 : 16), index, peer,
+            system_on_link, NULL);
     }
 #ifdef __ANDROID__
     free_addresses(addresses);
@@ -645,7 +682,7 @@ int redp2p_candidate_destination(const redp2p_direct *direct,
     freeifaddrs(addresses);
 #endif
 #endif
-    return !policy.forbidden && (!policy.local || policy.allowed);
+    return redp2p_candidate_policy_allowed(&policy);
 }
 
 /**

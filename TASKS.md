@@ -61,7 +61,7 @@
 
 ## Stage 5 - Adversarial validation and documentation
 
-- [ ] Exercise forged public and local candidates, cross-session and
+- [x] Exercise forged public and local candidates, cross-session and
     cross-identity abuse, destination/port rotation, repeated failures,
     authenticated challenge abuse and resource exhaustion using
     isolated deterministic fixtures. Assert actual packet/byte ceilings
@@ -70,7 +70,7 @@
     networks, multiple interfaces and VPN scenarios. Verify existing
     publication ownership, resume, revocation, private STUN and
     native/JavaScript lifecycle regressions.
-- [ ] Reconcile architecture, security, connectivity, protocol,
+- [x] Reconcile architecture, security, connectivity, protocol,
     lifecycle and deployment documentation with implemented behavior.
     Document internal limits and residual initial-probe risks without
     adding public configuration.

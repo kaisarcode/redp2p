@@ -34,6 +34,8 @@ bound port. Wildcard addresses are not advertised; server-reflexive
 candidates require a successful Binding transaction. A TCP index source
 address and a declared UDP port are not proof of UDP reachability.
 Session authentication and direct candidate checks precede delivery.
+Peer UDP is silent before enrollment, apart from independent private
+STUN transactions with the index.
 
 Host advertisements contain only private or shared local-network addresses
 and use the declared socket port. Public advertisements require the exact

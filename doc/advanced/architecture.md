@@ -44,10 +44,14 @@ connections or UDP source endpoints.
 4. Both peers exchange candidate snapshots. They enroll on first use
     or authenticate retained peer trust against a fresh channel context
     through the index's scoped mailboxes.
-5. Authenticated challenges verify a direct UDP path. The consumer
-    retires its rendezvous grant; the peer relationship remains.
-6. Application data travels in authenticated protected records. TCP
-    adds a reliable stream over those records; UDP retains datagrams.
+5. The pending peer socket remains silent until enrollment completes.
+    Eligible on-link host or verified reflexive destinations are tested
+    with budgeted Pact-protected challenges. An exact-source response
+    verifies the route. The consumer retires its rendezvous grant.
+6. Application data travels in authenticated protected records while
+    direct consent is current. TCP adds a reliable stream over those
+    records; UDP retains datagrams. Both peers renew consent independently
+    and the socket worker discards expired queued records.
 
 The publisher keeps its index grant for new consumers. Each channel
 has independent lifetime and protection state.
@@ -73,7 +77,7 @@ rendezvous and record sequence windows.
 
 | Capability | Owning dependency or component |
 | --- | --- |
-| Socket transport | libnetl |
+| Socket transport and UDP output expiry | libnetl v1.3.0 |
 | HTTP framing | libhttp |
 | TLS signaling | libtls |
 | Proof of work | libpow |
