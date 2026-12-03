@@ -3798,14 +3798,30 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
         body || kind || length || a->received) goto done;
     free(wire);
     wire = NULL;
+    ra.budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS;
+    if (redp2p_route_probe(&ra, &eb, now) != KC_REDP2P_EBUSY ||
+        ra.checks[0].expires) goto done;
+    ra.budget = (redp2p_probe_attempt){0};
     if (redp2p_route_probe(&ra, &eb, now) ||
         redp2p_route_probe(&ra, &eb, now) != KC_REDP2P_EBUSY ||
         !route_receive(db, &packet) || packet.source.port != ea.port ||
-        redp2p_route_input(&rb, &packet.source, packet.wire,
+        ra.budget.packets != 1 ||
+        ra.budget.bytes != packet.size + REDP2P_PROBE_IP_OVERHEAD)
+        goto done;
+    rb.budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS;
+    uint64_t received = b->received, replay = b->replay;
+    if (redp2p_route_input(&rb, &packet.source, packet.wire,
+        packet.size, now, &kind, &body, &length) != KC_REDP2P_EBUSY ||
+        body || kind || length || b->received != received ||
+        b->replay != replay) goto done;
+    rb.budget = (redp2p_probe_attempt){0};
+    if (redp2p_route_input(&rb, &packet.source, packet.wire,
             packet.size, now, &kind, &body, &length)
             != KC_REDP2P_NOT_FOUND || body || kind || length ||
         redp2p_route_endpoint(&rb, &selected) != KC_REDP2P_NOT_FOUND ||
-        !route_receive(da, &packet)) goto done;
+        !route_receive(da, &packet) || rb.budget.packets != 1 ||
+        rb.budget.bytes != packet.size + REDP2P_PROBE_IP_OVERHEAD)
+        goto done;
     wrong = packet.source;
     wrong.port = wrong.port == 65535 ? 65534 : wrong.port + 1;
     if (redp2p_route_input(&ra, &wrong, packet.wire, packet.size, now,
@@ -6132,6 +6148,15 @@ static int probe_budget_case(void) {
         goto done;
     memset(rate, 0, sizeof(*rate));
     memset(&attempt, 0, sizeof(attempt));
+    for (unsigned i = 0; i < 11; ++i)
+        if (!redp2p_probe_rate_take(rate, &attempt, NULL, host,
+            REDP2P_PROBE_PACKET_MAX, 100)) goto done;
+    if (redp2p_probe_rate_take(rate, &attempt, NULL, host,
+            REDP2P_PROBE_PACKET_MAX, 193) ||
+        !redp2p_probe_rate_take(rate, &attempt, NULL, host,
+            REDP2P_PROBE_PACKET_MAX, 194)) goto done;
+    memset(rate, 0, sizeof(*rate));
+    memset(&attempt, 0, sizeof(attempt));
     for (unsigned i = 0; i < 256; ++i)
         if (!redp2p_probe_rate_take(rate, &attempt, uid, host, 36,
             (uint64_t)i * 1000u)) goto done;
@@ -6204,6 +6229,11 @@ static int admission_budget_case(void) {
         if (!redp2p_admission_resume(rate, "persistent", 100)) goto done;
     if (redp2p_admission_resume(rate, "persistent", 599) ||
         !redp2p_admission_resume(rate, "persistent", 600)) goto done;
+    char long_id[KC_REDP2P_ID_MAX + 1];
+    memset(long_id, 'a', sizeof(long_id) - 1);
+    long_id[sizeof(long_id) - 1] = 0;
+    if (!redp2p_admission_punch(rate, "192.0.2.4", long_id, 100))
+        goto done;
     memset(rate, 0, sizeof(*rate));
     for (unsigned i = 0; i < 256; ++i) {
         char key[48];
@@ -6224,6 +6254,54 @@ static int admission_budget_case(void) {
     ok = 1;
 done:
     free(rate);
+    return ok;
+}
+
+/**
+ * Verify that the production UDP send boundary stops exhausted attempts
+ * before queueing even when the port or claimed identity changes.
+ * @return Nonzero on success.
+ */
+static int probe_transport_case(void) {
+    redp2p_direct *sender = NULL, *receiver = NULL, *other = NULL;
+    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint host, endpoint, second;
+    redp2p_probe_attempt budget = {0};
+    direct_result result = {0}, denied = {0};
+    int ok = 0;
+    budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS - 1u;
+    if (redp2p_direct_open(&sender, NULL, 0, NULL, 0) ||
+        redp2p_candidates_collect(sender, &local) || !local.count ||
+        redp2p_candidate_endpoint(&local.candidates[0], &host) ||
+        redp2p_direct_open(&receiver, host.host, 0, NULL, 0) ||
+        redp2p_direct_open(&other, host.host, 0, NULL, 0) ||
+        redp2p_direct_local(receiver, &endpoint) ||
+        redp2p_direct_local(other, &second) ||
+        redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget, NULL) ||
+        budget.packets != REDP2P_PROBE_ATTEMPT_PACKETS ||
+        budget.bytes != 5u + REDP2P_PROBE_IP_OVERHEAD ||
+        redp2p_direct_probe(sender, &second, "blocked", 7, &budget,
+            "rotated") != KC_REDP2P_EBUSY ||
+        redp2p_direct_probe(sender, &endpoint, "blocked", 7, &budget,
+            NULL) != KC_REDP2P_EBUSY) goto done;
+    for (unsigned i = 0; i < 200 && !result.count; ++i) {
+        if (redp2p_direct_service(receiver, capture_direct, &result) ||
+            redp2p_direct_service(other, capture_direct, &denied))
+            goto done;
+        pause_ms(5);
+    }
+    for (unsigned i = 0; i < 10; ++i) {
+        if (redp2p_direct_service(receiver, capture_direct, &result) ||
+            redp2p_direct_service(other, capture_direct, &denied))
+            goto done;
+        pause_ms(5);
+    }
+    ok = result.count == 1 && result.size == 5 &&
+        !memcmp(result.bytes, "probe", 5) && !denied.count;
+done:
+    redp2p_direct_close(other);
+    redp2p_direct_close(receiver);
+    redp2p_direct_close(sender);
     return ok;
 }
 
@@ -9770,6 +9848,7 @@ int main(int argc, char **argv) {
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: on-link destination policy", destination_policy_case},
         {"peer traffic: cumulative and shared pre-verification budgets", probe_budget_case},
+        {"peer traffic: actual UDP lifetime budget enforcement", probe_transport_case},
         {"index: durable admission and rendezvous budgets", admission_budget_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},

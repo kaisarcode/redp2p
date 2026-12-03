@@ -79,8 +79,9 @@ static int send_record(redp2p_route *route,
     const redp2p_udp_endpoint *destination, uint8_t kind,
     const void *body, size_t length) {
     if (!route->endpoint.port &&
-        !redp2p_candidate_destination(route->direct, destination))
-        return KC_REDP2P_EINVAL;
+        (route->budget.packets >= REDP2P_PROBE_ATTEMPT_PACKETS ||
+            route->budget.bytes >= REDP2P_PROBE_ATTEMPT_BYTES))
+        return KC_REDP2P_EBUSY;
     void *wire = NULL;
     size_t size = 0;
     int rc = redp2p_record_seal(route->peer, kind, body, length,

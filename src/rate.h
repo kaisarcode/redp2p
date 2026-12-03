@@ -1,5 +1,5 @@
 /**
- * rate.h - Private index traffic budgets.
+ * rate.h - Private peer and index traffic budgets.
  * Summary: Apply token buckets and bounded UDP source tracking.
  *
  * Author: KaisarCode
@@ -56,7 +56,7 @@ int redp2p_stun_rate_begin(redp2p_stun_rate *rate, const char *host,
 int redp2p_stun_rate_accept(redp2p_stun_admission *admission,
     redp2p_bucket *credential, const char *host, uint64_t now);
 
-#define REDP2P_RATE_KEY_SIZE 48u
+#define REDP2P_RATE_KEY_SIZE 64u
 #define REDP2P_RATE_KEYS 4096u
 #define REDP2P_RATE_RETAIN_MS 120000u
 #define REDP2P_PROBE_PACKET_MAX 1024u

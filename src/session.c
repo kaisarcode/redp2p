@@ -129,12 +129,10 @@ redp2p_direct *redp2p_sessions_direct(redp2p_sessions *sessions) {
  * port on the verified public IP; a raw public observation cannot.
  * @return Nonzero when eligible for pre-verification traffic.
  */
-static int destination_allowed(const redp2p_sessions *sessions,
-    const pending_session *item, const redp2p_udp_endpoint *endpoint,
-    int protected) {
+static int destination_provenance(const pending_session *item,
+    const redp2p_udp_endpoint *endpoint, int protected) {
     redp2p_registration address = {0};
-    if (redp2p_candidate_add(&address, endpoint, REDP2P_HOST) ||
-        !redp2p_candidate_destination(sessions->direct, endpoint)) return 0;
+    if (redp2p_candidate_add(&address, endpoint, REDP2P_HOST)) return 0;
     const redp2p_candidate *source = &address.candidates[0];
     if (redp2p_candidate_local(source)) return 1;
     const redp2p_registration *remote = &item->paths.advertised;
@@ -146,6 +144,18 @@ static int destination_allowed(const redp2p_sessions *sessions,
             (protected || candidate->port == source->port)) return 1;
     }
     return 0;
+}
+
+/**
+ * Check provenance and current local eligibility before accepting evidence.
+ * The transport independently checks eligibility immediately before send.
+ * @return Nonzero when eligible.
+ */
+static int destination_allowed(const redp2p_sessions *sessions,
+    const pending_session *item, const redp2p_udp_endpoint *endpoint,
+    int protected) {
+    return destination_provenance(item, endpoint, protected) &&
+        redp2p_candidate_destination(sessions->direct, endpoint);
 }
 
 /**
@@ -424,7 +434,7 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
         ++sent;
         const redp2p_udp_endpoint *destination = item->route.peer ?
             &candidates[item->cursor] : &item->targets[item->cursor];
-        if (!destination_allowed(sessions, item, destination,
+        if (!destination_provenance(item, destination,
             item->route.peer != NULL)) {
             item->cursor = (item->cursor + 1) % count;
             item->next = item->cursor ? now : deadline(now, PROBE_INTERVAL);

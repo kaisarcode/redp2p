@@ -135,7 +135,11 @@ rotation. Each authenticated UID is capped at 544 datagrams and
 The burst allows simultaneous checks over several candidates, while
 refill preserves repeated attempts within the pending deadline. The
 round-robin session scheduler continues other destinations when one
-is throttled. Exhausted lifetime credit never refills.
+is throttled. Exhausted lifetime credit never refills. Contention on
+the process budget is treated as temporary backpressure rather than
+blocking another socket worker. Fairness is local to each session
+table; the shared quota does not promise a guaranteed allocation to
+each process-local runtime under saturation.
 
 The two process-wide key tables have 4096 entries each. They retain
 keys for at least 120 seconds after the last successful debit, longer
@@ -147,8 +151,8 @@ and index STUN traffic remain outside these provisional quotas.
 Index admission has independent global and source buckets for new
 registration challenges, registrations, rendezvous and resume requests
 (256 burst, 64/s globally; 64 burst, 16/s per source). There are at
-most 64 provisional grants per signaling source, including inactive
-publishers and pending consumers. Existing rendezvous limits remain
+most 64 provisional grants per original signaling source, including
+not-yet-activated publishers and pending consumers. Existing rendezvous limits remain
 20 burst, 5/s per source and 40 burst, 10/s per publication. Publication
 credit is keyed by the canonical publication name, not by its grant;
 authenticated resume credit is 8 burst, 2/s per persistent UID.

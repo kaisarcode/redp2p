@@ -1,5 +1,5 @@
 /**
- * rate.c - Private index traffic budgets.
+ * rate.c - Private peer and index traffic budgets.
  * Summary: Apply token buckets and bounded UDP source tracking.
  *
  * Author: KaisarCode
@@ -205,8 +205,8 @@ int redp2p_probe_rate_take(redp2p_probe_rate *rate,
  */
 int redp2p_probe_charge(redp2p_probe_attempt *attempt,
     const char *identity, const char *host, size_t size) {
-    while (atomic_flag_test_and_set_explicit(&process_guard,
-        memory_order_acquire)) {}
+    if (atomic_flag_test_and_set_explicit(&process_guard,
+        memory_order_acquire)) return 0;
     uint64_t now;
 #ifdef _WIN32
     now = GetTickCount64();
