@@ -131,7 +131,7 @@ of UDP reachability.
     authenticates the saved index relationship with a fresh challenge.
     Absent or revoked ownership fails rather than enrolling a replacement.
 - Pending requests have a 30-second TTL, are polled every 500 milliseconds and
-    are returned four at a time. Enrollment and candidate probes are also
+    are returned four at a time. Enrollment and authenticated path checks are also
     bounded by `connect_timeout_ms`. Expired slots are pruned, connection IDs
     are one-use and repeated signaling returns the stored result.
 - `close` cancels timers, pending calls and all clients. In-flight work

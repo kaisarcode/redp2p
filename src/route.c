@@ -50,13 +50,14 @@ static int same(const redp2p_udp_endpoint *a,
  */
 static int canonical(redp2p_route *route, const redp2p_udp_endpoint *in,
     redp2p_udp_endpoint *out) {
-    redp2p_candidate_paths paths = {0};
+    redp2p_registration address = {0};
     redp2p_udp_endpoint local;
-    int rc = redp2p_candidates_observe(&paths, in);
+    int rc = redp2p_candidate_add(&address, in, REDP2P_HOST);
+    if (rc) return rc;
+    rc = redp2p_candidate_endpoint(&address.candidates[0], out);
     if (rc) return rc;
     rc = redp2p_direct_local(route->direct, &local);
     if (rc) return rc;
-    *out = paths.observed[0];
     if (!!strchr(local.host, ':') != !!strchr(out->host, ':'))
         return KC_REDP2P_EINVAL;
     return KC_REDP2P_OK;
@@ -109,6 +110,7 @@ int redp2p_route_open(redp2p_route *route, redp2p_direct *direct,
     memset(route, 0, sizeof(*route));
     route->direct = direct;
     route->peer = peer;
+    route->expires = peer->expires_at;
     return KC_REDP2P_OK;
 }
 
@@ -121,7 +123,7 @@ int redp2p_route_probe(redp2p_route *route,
     int rc = live(route);
     if (rc) return rc;
     if (route->endpoint.port) return KC_REDP2P_EEXIST;
-    if (now >= route->peer->expires_at) return KC_REDP2P_ETIMEOUT;
+    if (now >= route->expires) return KC_REDP2P_ETIMEOUT;
     redp2p_route_check next = {0};
     rc = canonical(route, destination, &next.endpoint);
     if (rc) return rc;
@@ -138,7 +140,7 @@ int redp2p_route_probe(redp2p_route *route,
     if (slot == REDP2P_ROUTE_LIMIT) return KC_REDP2P_EFULL;
     rc = random_token(next.token);
     if (rc) return rc;
-    uint64_t left = route->peer->expires_at - now;
+    uint64_t left = route->expires - now;
     next.expires = now + (left < REDP2P_ROUTE_CHALLENGE_MS ?
         left : REDP2P_ROUTE_CHALLENGE_MS);
     rc = send_record(route, &next.endpoint, REDP2P_RECORD_CHALLENGE,
@@ -179,8 +181,10 @@ int redp2p_route_input(redp2p_route *route,
     *length = 0;
     int rc = live(route);
     if (rc) return rc;
-    if (!route->endpoint.port && now >= route->peer->expires_at)
+    if (!route->endpoint.port && now >= route->expires)
         return KC_REDP2P_ETIMEOUT;
+    if (!route->endpoint.port && size > REDP2P_PROBE_PACKET_MAX)
+        return KC_REDP2P_ETOOBIG;
     redp2p_udp_endpoint endpoint;
     rc = canonical(route, source, &endpoint);
     if (rc) return rc;

@@ -1107,7 +1107,7 @@ int redp2p_candidates_consumer_take(redp2p_rendezvous *pending,
 }
 
 /**
- * Preserve bounded numeric source observations separately from signaling.
+ * Preserve bounded authenticated source evidence separately from signaling.
  * @return Status.
  */
 int redp2p_candidates_observe(redp2p_candidate_paths *paths,

@@ -3915,7 +3915,11 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     redp2p_sessions *publisher = NULL, *one = NULL, *two = NULL;
     redp2p_registration rp = publication->registration;
     redp2p_registration ra = one_pending->local, rb = two_pending->local;
-    redp2p_udp_endpoint host, ea, eb, first, second;
+    redp2p_udp_endpoint host, ea, eb, first, second, mapped;
+    redp2p_udp_endpoint forged = {"198.51.100.99", 1234};
+    redp2p_direct *translated = NULL;
+    redp2p_candidate_paths paths;
+    uint8_t token[REDP2P_RECORD_TOKEN] = {0};
     secure_result received = {0}, ar = {0}, br = {0};
     const uint8_t payload[] = {9, 0, 8};
     void *wire = NULL;
@@ -3924,15 +3928,19 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     uint64_t limit = pa->expires_at < pb->expires_at ?
         pa->expires_at : pb->expires_at;
     uint64_t start = limit - 5000;
-    uint8_t probe[REDP2P_PROBE_SIZE] = {0x80, 0x52, 1, 2};
+    uint8_t legacy[36] = {0x80, 0x52, 1, 2};
     char unknown[33] = "00000000000000000000000000000000";
     while (!strcmp(unknown, pa->connection) ||
         !strcmp(unknown, pb->connection)) ++unknown[0];
-    memcpy(probe + 4, unknown, 32);
+    memcpy(legacy + 4, pa->connection, 32);
     if (redp2p_direct_mapping(pub, &host) ||
         redp2p_direct_mapping(a, &ea) || ea.port != ra.port ||
         redp2p_direct_mapping(b, &eb) || eb.port != rb.port ||
-        redp2p_direct_local(a, &ea) || redp2p_direct_local(b, &eb) ||
+        redp2p_direct_open(&translated, eb.host, 0, NULL, 0) ||
+        redp2p_direct_local(translated, &mapped)) goto done;
+    rb.count = 0;
+    memset(rb.candidates, 0, sizeof(rb.candidates));
+    if (redp2p_candidate_add(&rb, &mapped, REDP2P_REFLEXIVE) ||
         redp2p_sessions_open(&publisher, pub, REDP2P_SESSION_PUBLISHER, 2) ||
         redp2p_sessions_open(&one, a, REDP2P_SESSION_CONSUMER, 1) ||
         redp2p_sessions_open(&two, b, REDP2P_SESSION_CONSUMER, 1) ||
@@ -3940,6 +3948,12 @@ static int secure_sessions_check(redp2p_enrollment *pa,
         redp2p_sessions_add(publisher, pb->connection, &rb, start, 5000) ||
         redp2p_sessions_add(one, ca->connection, &rp, start, 5000) ||
         redp2p_sessions_add(two, cb->connection, &rp, start, 5000) ||
+        redp2p_record_seal(cb, REDP2P_RECORD_CHALLENGE, token,
+            sizeof(token), &wire, &size) ||
+        redp2p_sessions_input(publisher, &eb, wire, size, start,
+            capture_secure, &received) != KC_REDP2P_EAUTH ||
+        redp2p_sessions_paths(publisher, pb->connection, start, &paths) ||
+        paths.observed_count ||
         redp2p_sessions_attach(publisher, pa->connection, pb, start)
             != KC_REDP2P_EAUTH ||
         redp2p_sessions_attach(publisher, pa->connection, pa, start) ||
@@ -3948,14 +3962,33 @@ static int secure_sessions_check(redp2p_enrollment *pa,
         redp2p_sessions_attach(two, cb->connection, cb, start) ||
         redp2p_sessions_attach(one, ca->connection, ca, start)
             != KC_REDP2P_EEXIST ||
-        redp2p_sessions_endpoint(publisher, pa->connection, start, &first)
+        redp2p_sessions_input(publisher, &forged, wire, size, start,
+            NULL, NULL) != KC_REDP2P_EAUTH ||
+        redp2p_sessions_input(publisher, &eb, wire, size, limit + 1,
+            NULL, NULL) != KC_REDP2P_ETIMEOUT ||
+        redp2p_sessions_paths(publisher, pb->connection, start, &paths) ||
+        paths.observed_count) goto done;
+    memcpy((uint8_t *)wire + 3, unknown, 32);
+    if (redp2p_sessions_input(publisher, &eb, wire, size, start,
+        NULL, NULL) != KC_REDP2P_NOT_FOUND) goto done;
+    memcpy((uint8_t *)wire + 3, pb->connection, 32);
+    ((uint8_t *)wire)[size - 1] ^= 1;
+    if (redp2p_sessions_input(publisher, &eb, wire, size, start,
+            NULL, NULL) != KC_REDP2P_EAUTH ||
+        redp2p_sessions_paths(publisher, pb->connection, start, &paths) ||
+        paths.observed_count) goto done;
+    free(wire);
+    wire = NULL;
+    if (redp2p_sessions_endpoint(publisher, pa->connection, start, &first)
             != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_send(publisher, pa->connection, REDP2P_RECORD_PAYLOAD,
             payload, sizeof(payload)) != KC_REDP2P_EAUTH ||
         redp2p_record_seal(ca, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload), &wire, &size) ||
+        redp2p_sessions_input(publisher, &ea, wire, size, start,
+            capture_secure, &received) != KC_REDP2P_EAUTH ||
         redp2p_direct_send(a, &host, wire, size) ||
-        redp2p_direct_send(a, &host, probe, sizeof(probe))) goto done;
+        redp2p_direct_send(a, &host, legacy, sizeof(legacy))) goto done;
     for (unsigned i = 0; i < 400; ++i) {
         uint64_t now = start + (uint64_t)i * 10;
         if (redp2p_sessions_service(publisher, now, capture_secure, &received) ||
@@ -3972,7 +4005,9 @@ static int secure_sessions_check(redp2p_enrollment *pa,
         }
         pause_ms(10);
     }
-    if (!established ||
+    if (!established || second.port == mapped.port ||
+        redp2p_sessions_paths(publisher, pb->connection, start, &paths) ||
+        !paths.observed_count ||
         redp2p_sessions_endpoint(publisher, unknown, start, &first) !=
             KC_REDP2P_NOT_FOUND) goto done;
     free(wire);
@@ -4017,6 +4052,7 @@ done:
     redp2p_sessions_close(publisher);
     redp2p_sessions_close(one);
     redp2p_sessions_close(two);
+    redp2p_direct_close(translated);
     return ok;
 }
 
@@ -6116,6 +6152,8 @@ static int probe_budget_case(void) {
     int ok = 0;
     const char *host = "192.0.2.1";
     const char *uid = "peer-a";
+    if (redp2p_probe_rate_take(rate, &attempt, NULL, host, 36, 0))
+        goto done;
     for (unsigned i = 0; i < 24; ++i)
         if (!redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 0))
             goto done;
@@ -6138,8 +6176,10 @@ static int probe_budget_case(void) {
         goto done;
     memset(rate, 0, sizeof(*rate));
     for (unsigned i = 0; i < 128; ++i) {
+        char peer[32];
+        snprintf(peer, sizeof(peer), "peer%u", i);
         next = (redp2p_probe_attempt){0};
-        if (!redp2p_probe_rate_take(rate, &next, NULL, host, 36, 100))
+        if (!redp2p_probe_rate_take(rate, &next, peer, host, 36, 100))
             goto done;
     }
     next = (redp2p_probe_attempt){0};
@@ -6149,11 +6189,11 @@ static int probe_budget_case(void) {
     memset(rate, 0, sizeof(*rate));
     memset(&attempt, 0, sizeof(attempt));
     for (unsigned i = 0; i < 11; ++i)
-        if (!redp2p_probe_rate_take(rate, &attempt, NULL, host,
+        if (!redp2p_probe_rate_take(rate, &attempt, uid, host,
             REDP2P_PROBE_PACKET_MAX, 100)) goto done;
-    if (redp2p_probe_rate_take(rate, &attempt, NULL, host,
+    if (redp2p_probe_rate_take(rate, &attempt, uid, host,
             REDP2P_PROBE_PACKET_MAX, 193) ||
-        !redp2p_probe_rate_take(rate, &attempt, NULL, host,
+        !redp2p_probe_rate_take(rate, &attempt, uid, host,
             REDP2P_PROBE_PACKET_MAX, 194)) goto done;
     memset(rate, 0, sizeof(*rate));
     memset(&attempt, 0, sizeof(attempt));
@@ -6179,12 +6219,12 @@ static int probe_budget_case(void) {
         uint8_t address[4] = {198, 18, (uint8_t)(i / 256), (uint8_t)i};
         if (!inet_ntop(AF_INET, address, key, sizeof(key))) goto done;
         next = (redp2p_probe_attempt){0};
-        if (!redp2p_probe_rate_take(rate, &next, NULL, key, 36, 100))
+        if (!redp2p_probe_rate_take(rate, &next, key, key, 36, 100))
             goto done;
     }
     next = (redp2p_probe_attempt){0};
-    if (redp2p_probe_rate_take(rate, &next, NULL, host, 36, 100) ||
-        !redp2p_probe_rate_take(rate, &next, NULL, host, 36, 108))
+    if (redp2p_probe_rate_take(rate, &next, uid, host, 36, 100) ||
+        !redp2p_probe_rate_take(rate, &next, uid, host, 36, 108))
         goto done;
     memset(rate, 0, sizeof(*rate));
     for (size_t i = 0; i < REDP2P_RATE_KEYS; ++i) {
@@ -6194,9 +6234,9 @@ static int probe_budget_case(void) {
         rate->destinations[i].quota.active = 1;
     }
     next = (redp2p_probe_attempt){0};
-    if (redp2p_probe_rate_take(rate, &next, NULL, host, 36, 120099) ||
+    if (redp2p_probe_rate_take(rate, &next, uid, host, 36, 120099) ||
         next.packets ||
-        !redp2p_probe_rate_take(rate, &next, NULL, host, 36, 120100))
+        !redp2p_probe_rate_take(rate, &next, uid, host, 36, 120100))
         goto done;
     ok = 1;
 done:
@@ -6279,13 +6319,16 @@ static int probe_transport_case(void) {
         redp2p_direct_open(&other, host.host, 0, NULL, 0) ||
         redp2p_direct_local(receiver, &endpoint) ||
         redp2p_direct_local(other, &second) ||
-        redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget, NULL) ||
+        redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget,
+            NULL) != KC_REDP2P_EINVAL ||
+        redp2p_direct_probe(sender, &endpoint, "probe", 5, &budget,
+            "peer") ||
         budget.packets != REDP2P_PROBE_ATTEMPT_PACKETS ||
         budget.bytes != 5u + REDP2P_PROBE_IP_OVERHEAD ||
         redp2p_direct_probe(sender, &second, "blocked", 7, &budget,
             "rotated") != KC_REDP2P_EBUSY ||
         redp2p_direct_probe(sender, &endpoint, "blocked", 7, &budget,
-            NULL) != KC_REDP2P_EBUSY) goto done;
+            "peer") != KC_REDP2P_EBUSY) goto done;
     for (unsigned i = 0; i < 200 && !result.count; ++i) {
         if (redp2p_direct_service(receiver, capture_direct, &result) ||
             redp2p_direct_service(other, capture_direct, &denied))
@@ -6433,77 +6476,57 @@ static int candidate_observe_case(void) {
 }
 
 /**
- * Verify unknown probes cannot create sessions or authorize replies.
+ * Verify malformed and unknown records, silent unenrolled slots,
+ * unchanged deadlines and bounded session ownership.
  * @return Nonzero on success.
  */
 static int session_dispatch_case(void) {
     static const char first[] = "0123456789abcdef0123456789abcdef";
     static const char second[] = "fedcba9876543210fedcba9876543210";
-    uint8_t wire[REDP2P_PROBE_SIZE] = {0x80, 0x52, 1, 2};
+    uint8_t wire[REDP2P_RECORD_HEADER + 1] = {0x81, 0x52, 1};
+    uint8_t legacy[36] = {0x80, 0x52, 1, 2};
     redp2p_direct *direct = NULL;
     redp2p_sessions *sessions = NULL;
-    redp2p_registration remote = {"session", KC_REDP2P_UDP, 1234, 1,
-        {{REDP2P_HOST, 4, 1234, {10, 1, 2, 3}}}};
-    redp2p_udp_endpoint source, advertised;
-    redp2p_udp_endpoint forged = {"198.51.100.99", 2345};
-    redp2p_udp_endpoint route;
+    redp2p_registration remote = {"session", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_udp_endpoint source, route;
     redp2p_candidate_paths paths;
     int ok = 0;
-    memcpy(wire + 4, first, 32);
+    memcpy(wire + 3, first, 32);
+    memcpy(legacy + 4, first, 32);
     if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(direct, &remote) || !remote.count ||
-        redp2p_candidate_endpoint(&remote.candidates[0], &advertised))
-        goto done;
-    source = advertised;
-    source.port = advertised.port == 65535 ? 65534 : advertised.port + 1;
-    if (redp2p_sessions_open(&sessions, direct,
+        redp2p_candidate_endpoint(&remote.candidates[0], &source) ||
+        redp2p_sessions_open(&sessions, direct,
             REDP2P_SESSION_PUBLISHER, 1) ||
-        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 100)
-            != KC_REDP2P_NOT_FOUND ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 100,
+            NULL, NULL) != KC_REDP2P_NOT_FOUND ||
         redp2p_sessions_add(sessions, first, &remote, 100, 500) ||
         redp2p_sessions_add(sessions, first, &remote, 200, 500)
             != KC_REDP2P_EEXIST ||
         redp2p_sessions_add(sessions, second, &remote, 100, 500)
             != KC_REDP2P_EFULL ||
-        redp2p_sessions_input(sessions, &source, wire, sizeof(wire) - 1, 100)
-            != KC_REDP2P_EPROTO ||
-        redp2p_sessions_route(sessions, first, 100, &route)
-            != KC_REDP2P_NOT_FOUND) goto done;
-    wire[3] = REDP2P_SESSION_PUBLISHER;
-    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101)
-        != KC_REDP2P_EPROTO) goto done;
-    wire[3] = REDP2P_SESSION_CONSUMER;
-    memcpy(wire + 4, second, 32);
-    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101)
-        != KC_REDP2P_NOT_FOUND) goto done;
-    memcpy(wire + 4, first, 32);
-    if (redp2p_sessions_input(sessions, &forged, wire, sizeof(wire), 102)
-            != KC_REDP2P_EAUTH ||
-        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 102) ||
-        redp2p_sessions_route(sessions, first, 102, &route) ||
-        route.port != source.port ||
-        redp2p_sessions_input(sessions, &advertised, wire, sizeof(wire), 103) ||
-        redp2p_sessions_route(sessions, first, 103, &route) ||
-        strcmp(route.host, advertised.host) || route.port != advertised.port ||
-        redp2p_sessions_paths(sessions, first, 103, &paths) ||
-        paths.observed_count != 2 || paths.advertised.count != remote.count ||
-        redp2p_sessions_update(sessions, first, &remote, 104) ||
-        redp2p_sessions_route(sessions, first, 104, &route) ||
-        route.port != advertised.port) goto done;
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire) - 1,
+            100, NULL, NULL) != KC_REDP2P_EPROTO ||
+        redp2p_sessions_input(sessions, &source, legacy, sizeof(legacy),
+            100, NULL, NULL) != KC_REDP2P_EPROTO ||
+        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 101,
+            NULL, NULL) != KC_REDP2P_EAUTH ||
+        redp2p_sessions_endpoint(sessions, first, 101, &route)
+            != KC_REDP2P_NOT_FOUND ||
+        redp2p_sessions_paths(sessions, first, 101, &paths) ||
+        paths.observed_count || paths.advertised.count != remote.count)
+        goto done;
     remote.port = remote.port == 65535 ? 65534 : remote.port + 1;
     for (size_t i = 0; i < remote.count; ++i)
         remote.candidates[i].port = remote.port;
     if (redp2p_sessions_update(sessions, first, &remote, 105) ||
-        redp2p_sessions_route(sessions, first, 105, &route)
-            != KC_REDP2P_NOT_FOUND ||
-        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 106))
+        redp2p_sessions_paths(sessions, first, 105, &paths) ||
+        paths.observed_count || paths.advertised.port != remote.port)
         goto done;
     redp2p_sessions_invalidate(sessions, 107);
-    if (redp2p_sessions_route(sessions, first, 107, &route)
-            != KC_REDP2P_NOT_FOUND ||
-        redp2p_sessions_route(sessions, first, 600, &route)
-            != KC_REDP2P_ETIMEOUT ||
-        redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 600)
+    if (redp2p_sessions_input(sessions, &source, wire, sizeof(wire), 600,
+            NULL, NULL) != KC_REDP2P_ETIMEOUT ||
+        redp2p_sessions_endpoint(sessions, first, 600, &route)
             != KC_REDP2P_ETIMEOUT ||
         redp2p_sessions_remove(sessions, first) ||
         redp2p_sessions_add(sessions, second, &remote, 600, 500) ||
@@ -6517,7 +6540,7 @@ done:
 }
 
 /**
- * Exercise three real local sockets and two simultaneous pending routes.
+ * Keep three real UDP sockets silent until their credentials attach.
  * @return Nonzero on success.
  */
 static int session_punch_case(void) {
@@ -6527,7 +6550,10 @@ static int session_punch_case(void) {
     redp2p_sessions *publisher = NULL, *one = NULL, *two = NULL;
     redp2p_registration rp = {"session", KC_REDP2P_UDP, 1, 0, {{0}}};
     redp2p_registration ra = rp, rb = rp;
-    redp2p_udp_endpoint host, pa, pb, ap, bp;
+    redp2p_udp_endpoint host, pa, pb, route;
+    redp2p_candidate_paths paths;
+    direct_result received = {0};
+    uint8_t legacy[36] = {0x80, 0x52, 1, 2};
     int ok = 0;
     if (redp2p_direct_open(&pub, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(pub, &rp) || !rp.count ||
@@ -6544,24 +6570,30 @@ static int session_punch_case(void) {
         redp2p_sessions_add(publisher, second, &rb, 0, 5000) ||
         redp2p_sessions_add(one, first, &rp, 0, 5000) ||
         redp2p_sessions_add(two, second, &rp, 0, 5000)) goto done;
-    for (unsigned i = 0; i < 300; ++i) {
-        uint64_t now = (uint64_t)i * 10;
+    if (redp2p_direct_local(a, &pa) || redp2p_direct_local(b, &pb))
+        goto done;
+    memcpy(legacy + 4, first, 32);
+    if (redp2p_direct_send(a, &host, legacy, sizeof(legacy))) goto done;
+    for (unsigned i = 0; i < 20; ++i) {
+        uint64_t now = (uint64_t)i * 250;
         if (redp2p_sessions_service(publisher, now, NULL, NULL) ||
             redp2p_sessions_service(one, now, NULL, NULL) ||
-            redp2p_sessions_service(two, now, NULL, NULL)) goto done;
-        if (!redp2p_sessions_route(publisher, first, now, &pa) &&
-            !redp2p_sessions_route(publisher, second, now, &pb) &&
-            !redp2p_sessions_route(one, first, now, &ap) &&
-            !redp2p_sessions_route(two, second, now, &bp)) {
-            ok = pa.port == ra.port && pb.port == rb.port &&
-                ap.port == rp.port && bp.port == rp.port &&
-                ra.port != rb.port &&
-                redp2p_sessions_route(one, second, now, &pa)
-                    == KC_REDP2P_NOT_FOUND;
-            break;
-        }
-        pause_ms(10);
+            redp2p_sessions_service(two, now, NULL, NULL) ||
+            redp2p_direct_service(pub, capture_direct, &received) ||
+            redp2p_direct_service(a, capture_direct, &received) ||
+            redp2p_direct_service(b, capture_direct, &received) ||
+            received.count ||
+            redp2p_sessions_paths(publisher, first, now, &paths) ||
+            paths.observed_count ||
+            redp2p_sessions_paths(publisher, second, now, &paths) ||
+            paths.observed_count ||
+            redp2p_sessions_endpoint(publisher, first, now, &route)
+                != KC_REDP2P_NOT_FOUND ||
+            redp2p_sessions_endpoint(publisher, second, now, &route)
+                != KC_REDP2P_NOT_FOUND) goto done;
+        pause_ms(5);
     }
+    ok = pa.port != pb.port;
 done:
     redp2p_sessions_close(publisher);
     redp2p_sessions_close(one);
@@ -9837,7 +9869,7 @@ int main(int argc, char **argv) {
 #ifdef REDP2P_TEST_ENTROPY_WRAP
         {"peer route: OS entropy failure rejects path establishment", entropy_case},
 #endif
-        {"sessions: authenticated concurrent path dispatch", secure_sessions_case},
+        {"sessions: authenticated LAN and translated-port path dispatch", secure_sessions_case},
         {"connection: implicit rendezvous and application admission", connection_case},
         {"connection: expiry revokes owned credentials", connection_timeout_case},
         {"connection: obsolete candidate cancellation", connection_refresh_case},
@@ -9854,8 +9886,8 @@ int main(int argc, char **argv) {
         {"index: durable admission and rendezvous budgets", admission_budget_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},
-        {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},
-        {"sessions: concurrent UDP probes on one publisher socket", session_punch_case},
+        {"sessions: bounded dispatch rejects unenrolled and malformed records", session_dispatch_case},
+        {"sessions: concurrent pending slots remain silent before enrollment", session_punch_case},
         {"UDP: scheduled mapping renewal, withdrawal and recovery", mapping_maintenance_case},
         {"public: persistent publisher and bridge addresses",
             publisher_contract_case},

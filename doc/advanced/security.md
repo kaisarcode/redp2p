@@ -87,13 +87,14 @@ Durable peer trust belongs to the canonical publication and peer UID.
 Each connection uses a fresh 16-byte publisher context and rendezvous
 ID, independent counters and replay state. Invalid retained trust fails
 authentication rather than silently falling back to first enrollment.
-Candidate
-advertisements and provisional observations do not authorize payload.
-Public advertised endpoints must match index-observed STUN evidence;
-private candidates must match the receiving peer's current on-link
-interface and route policy. Raw public observations cannot introduce new
-endpoints, and protected observations cannot introduce a new public IP.
-An eligible local address still does not prove remote ownership.
+Candidate advertisements and authenticated source evidence do not
+authorize payload. Public advertised endpoints must match index-observed
+STUN evidence; private candidates must match the receiving peer's
+current on-link interface and route policy. Only authenticated challenges
+introduce source evidence, and they cannot introduce a new public IP.
+A copied valid record presented from another eligible source still does
+not prove that source is controlled by the credential holder. The
+return-reachability check and pre-verification budgets bound this risk.
 A protected challenge response must match the live token and its
 numeric UDP source before the route is selected.
 
@@ -107,13 +108,12 @@ than substituting predictable randomness.
 
 ## Pre-verification traffic budgets
 
-A pending path may send a fixed provisional probe or a Pact-protected
-challenge or response. Every send attempt is charged before queueing,
+A pending path sends only Pact-protected challenges and responses
+after enrollment. Every send attempt is charged before queueing,
 including failed queue submissions. The same counter follows the
-pending slot across candidate updates, invalidation and Pact attachment.
-A new session cannot reset the process, destination or authenticated
-remote UID balances. Raw probes have no authenticated remote UID yet;
-they consume attempt, destination and process credit.
+pending slot across candidate updates and invalidation. A new session
+cannot reset the process, destination or authenticated remote UID
+balances. Every path check requires an authenticated remote UID.
 
 | Scope | Packet burst | Packets/s | Byte burst | Bytes/s |
 | --- | ---: | ---: | ---: | ---: |

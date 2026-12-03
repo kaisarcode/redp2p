@@ -73,7 +73,7 @@ int redp2p_direct_send(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size);
 
 /**
- * Admit and queue an unverified datagram through the shared process budget.
+ * Admit and queue a protected path-check datagram through shared budgets.
  * Charge every attempted queue operation, including backpressure failures.
  * @return Status; EBUSY indicates exhausted temporary or lifetime credit.
  */

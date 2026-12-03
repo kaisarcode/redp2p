@@ -305,7 +305,7 @@ int redp2p_direct_probe(redp2p_direct *direct,
     redp2p_probe_attempt *attempt, const char *identity) {
     redp2p_registration address = {0};
     redp2p_udp_endpoint canonical;
-    if (!direct || !attempt || !data ||
+    if (!direct || !attempt || !data || !identity || !*identity ||
         redp2p_candidate_add(&address, destination, REDP2P_HOST) ||
         redp2p_candidate_endpoint(&address.candidates[0], &canonical) ||
         !redp2p_candidate_destination(direct, &canonical))

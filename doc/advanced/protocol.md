@@ -270,19 +270,14 @@ publication, mode and candidate validity before accepting the snapshot.
 The consumer respects its pending rendezvous deadline.
 
 UDP sources observed locally are not encoded as advertised candidates.
-An authorized pending session can retain up to eight distinct eligible
-numeric source endpoints as provisional evidence. The collection neither
-authenticates a source nor authorizes a reply. Only authenticated checks
-with replay protection can select a usable established path.
-
-## Provisional probes
-
-A probe is exactly 36 octets: magic 0x80, domain 0x52, version 1,
-sender role (publisher 1 or consumer 2), and the 32 ASCII lowercase
-hexadecimal connection-ID octets. It carries no application bytes.
-The receiver dispatches only to an existing pending session with
-matching connection ID, opposite role and unexpired deadline.
-A probe never authorizes a path or allocates an unknown session.
+Only a successfully authenticated and answered path challenge can add
+source evidence to an existing enrolled pending slot. The slot retains
+up to eight distinct eligible observed endpoints. A protected response
+must match a live outstanding challenge at the exact source address and
+port before that source becomes the selected route. The protected peer
+record header below is the only peer datagram framing. Before Pact
+enrollment completes, the session does not transmit or accept peer
+datagrams.
 
 ## Confirmation binding
 
@@ -339,7 +334,7 @@ wipe buffered messages and revoke abandoned unconfirmed credentials.
 Confirmed or uncertain confirmed trust is retained across channel
 close. The owner separately retires the transient rendezvous grant.
 Local role deletion revokes saved peer trust.
-Credential readiness precedes authenticated direct path verification.
+Credential readiness precedes all direct peer UDP traffic.
 The [connectivity guide](connectivity.md) describes those checks.
 
 ## Authenticated peer records
@@ -360,7 +355,8 @@ big-endian sequence, four-byte big-endian payload length, and the payload.
 - Type 4: close, no payload.
 
 The maximum record payload is 65000 bytes and the complete datagram
-cannot exceed 65507 bytes. Verify the exact Pact entity and authenticated
+cannot exceed 65507 bytes. Before route verification, only protected
+path control is admitted and the datagram limit is 1024 bytes. Verify the exact Pact entity and authenticated
 context, type and size before updating freshness state or returning
 plaintext. Each enrollment owns independent outbound sequence and inbound
 64-record sliding replay window. Sequence zero, duplicates and sequences

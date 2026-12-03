@@ -1,6 +1,6 @@
 /**
  * session.c - Pending direct session dispatch.
- * Summary: Schedule bounded UDP probes and isolate provisional routes.
+ * Summary: Schedule authenticated path checks and isolate pending routes.
  *
  * Author: KaisarCode
  * Website: https://kaisarcode.com
@@ -11,9 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PROBE_MAGIC 0x80u
-#define PROBE_DOMAIN 0x52u
-#define PROBE_VERSION 1u
 #define PROBE_INTERVAL 250u
 #define PROBE_RETRY 25u
 #define PROBE_BUDGET 16u
@@ -124,13 +121,13 @@ redp2p_direct *redp2p_sessions_direct(redp2p_sessions *sessions) {
 }
 
 /**
- * Authorize an observed source against the advertised mapping and the
- * current local route policy. A protected source may use a different
- * port on the verified public IP; a raw public observation cannot.
+ * Restrict advertised and authenticated observed destinations to local
+ * addresses or the verified public IP. A changed UDP source port on
+ * that IP can be tested only after a protected challenge.
  * @return Nonzero when eligible for pre-verification traffic.
  */
 static int destination_provenance(const pending_session *item,
-    const redp2p_udp_endpoint *endpoint, int protected) {
+    const redp2p_udp_endpoint *endpoint) {
     redp2p_registration address = {0};
     if (redp2p_candidate_add(&address, endpoint, REDP2P_HOST)) return 0;
     const redp2p_candidate *source = &address.candidates[0];
@@ -140,8 +137,7 @@ static int destination_provenance(const pending_session *item,
         const redp2p_candidate *candidate = &remote->candidates[i];
         if (candidate->type == REDP2P_REFLEXIVE &&
             candidate->family == source->family &&
-            !memcmp(candidate->address, source->address, 16) &&
-            (protected || candidate->port == source->port)) return 1;
+            !memcmp(candidate->address, source->address, 16)) return 1;
     }
     return 0;
 }
@@ -152,9 +148,8 @@ static int destination_provenance(const pending_session *item,
  * @return Nonzero when eligible.
  */
 static int destination_allowed(const redp2p_sessions *sessions,
-    const pending_session *item, const redp2p_udp_endpoint *endpoint,
-    int protected) {
-    return destination_provenance(item, endpoint, protected) &&
+    const pending_session *item, const redp2p_udp_endpoint *endpoint) {
+    return destination_provenance(item, endpoint) &&
         redp2p_candidate_destination(sessions->direct, endpoint);
 }
 
@@ -230,11 +225,10 @@ int redp2p_sessions_attach(redp2p_sessions *sessions, const char *connection,
     if (strcmp(peer->connection, connection) ||
         strcmp(peer->publication, item->paths.advertised.id) ||
         peer->role != sessions->role) return KC_REDP2P_EAUTH;
-    redp2p_probe_attempt budget = item->route.budget;
     int rc = redp2p_route_open(&item->route, sessions->direct, peer, now);
     if (rc) return rc;
-    item->route.budget = budget;
     if (peer->expires_at < item->expires) item->expires = peer->expires_at;
+    item->route.expires = item->expires;
     item->cursor = 0;
     item->next = now;
     return KC_REDP2P_OK;
@@ -302,93 +296,55 @@ int redp2p_sessions_remove(redp2p_sessions *sessions,
 }
 
 /**
- * Validate a fixed-size probe and retain only provisional source evidence.
- * @return Status.
+ * Dispatch only an authenticated record belonging to an enrolled slot.
+ * A successful pending challenge can introduce an eligible source for
+ * a subsequent exact-endpoint check, but cannot select the route.
+ * @return Status; NOT_FOUND also denotes consumed route control.
  */
 int redp2p_sessions_input(redp2p_sessions *sessions,
     const redp2p_udp_endpoint *source, const void *data, size_t size,
-    uint64_t now) {
+    uint64_t now, redp2p_session_fn receive, void *context) {
     if (!sessions || !source || !data) return KC_REDP2P_EINVAL;
-    const uint8_t *wire = data;
-    if (size != REDP2P_PROBE_SIZE || wire[0] != PROBE_MAGIC ||
-        wire[1] != PROBE_DOMAIN || wire[2] != PROBE_VERSION ||
-        wire[3] != (sessions->role == REDP2P_SESSION_PUBLISHER ?
-            REDP2P_SESSION_CONSUMER : REDP2P_SESSION_PUBLISHER))
-        return KC_REDP2P_EPROTO;
     char connection[33];
-    memcpy(connection, wire + 4, 32);
-    connection[32] = 0;
-    if (!valid_id(connection)) return KC_REDP2P_EPROTO;
+    int rc = redp2p_record_connection(data, size, connection);
+    if (rc) return rc;
     size_t slot = find(sessions, connection);
     if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
     pending_session *item = &sessions->items[slot];
     if (item->failure) return item->failure;
-    if (item->route.endpoint.port) return KC_REDP2P_EEXIST;
-    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
-    if (!memchr(source->host, 0, sizeof(source->host)) ||
-        (strchr(source->host, ':') ? 6 : 4) != sessions->family)
-        return KC_REDP2P_EINVAL;
-    if (!destination_allowed(sessions, item, source, 0))
-        return KC_REDP2P_EAUTH;
-    return redp2p_candidates_observe(&item->paths, source);
-}
-
-/**
- * Route a protected record only to an existing enrolled session.
- * @return void.
- */
-static void receive_record(dispatch_context *dispatch,
-    const redp2p_udp_endpoint *source, const void *data, size_t size) {
-    redp2p_sessions *sessions = dispatch->sessions;
-    char connection[33];
-    if (redp2p_record_connection(data, size, connection)) return;
-    size_t slot = find(sessions, connection);
-    if (slot == sessions->capacity) return;
-    pending_session *item = &sessions->items[slot];
-    if (item->failure || !item->route.peer ||
-        (!item->route.endpoint.port && dispatch->now >= item->expires))
-        return;
+    if (!item->route.endpoint.port && now >= item->expires)
+        return KC_REDP2P_ETIMEOUT;
+    if (!redp2p_enrollment_ready(item->route.peer)) return KC_REDP2P_EAUTH;
     if (!item->route.endpoint.port &&
-        !destination_allowed(sessions, item, source, 1)) return;
+        (size > REDP2P_PROBE_PACKET_MAX ||
+            !destination_allowed(sessions, item, source)))
+        return KC_REDP2P_EAUTH;
     uint8_t kind;
     void *body = NULL;
     size_t length = 0;
-    int rc = redp2p_route_input(&item->route, source, data, size,
-        dispatch->now, &kind, &body, &length);
-    if (!rc && dispatch->receive)
-        dispatch->receive(item->connection, kind, body, length,
-            dispatch->context);
-    if (rc == KC_REDP2P_NOT_FOUND && !item->route.endpoint.port)
-        (void)redp2p_candidates_observe(&item->paths, source);
+    rc = redp2p_route_input(&item->route, source, data, size,
+        now, &kind, &body, &length);
+    if (!rc && receive)
+        receive(item->connection, kind, body, length, context);
+    if (rc == KC_REDP2P_NOT_FOUND && !item->route.endpoint.port) {
+        size_t count = item->paths.observed_count;
+        if (!redp2p_candidates_observe(&item->paths, source) &&
+            item->paths.observed_count > count && now < item->next)
+            item->next = now;
+    }
     kc_pact_free(body);
+    return rc;
 }
 
 /**
- * Separate raw provisional probes from authenticated peer records.
+ * Ignore all non-record traffic and dispatch protected peer datagrams.
  * @return void.
  */
-static void receive_probe(const redp2p_udp_endpoint *source,
+static void receive_record(const redp2p_udp_endpoint *source,
     const void *data, size_t size, void *context) {
     dispatch_context *dispatch = context;
-    const uint8_t *wire = data;
-    if (size && wire[0] == 0x81)
-        receive_record(dispatch, source, data, size);
-    else
-        (void)redp2p_sessions_input(dispatch->sessions, source, data, size,
-            dispatch->now);
-}
-
-/**
- * Send one probe to an advertised compatible target only.
- * @return Status.
- */
-static int send_probe(redp2p_sessions *sessions, pending_session *item) {
-    uint8_t wire[REDP2P_PROBE_SIZE] = {
-        PROBE_MAGIC, PROBE_DOMAIN, PROBE_VERSION, sessions->role};
-    memcpy(wire + 4, item->connection, 32);
-    return redp2p_direct_probe(sessions->direct,
-        &item->targets[item->cursor], wire, sizeof(wire),
-        &item->route.budget, NULL);
+    (void)redp2p_sessions_input(dispatch->sessions, source, data, size,
+        dispatch->now, dispatch->receive, dispatch->context);
 }
 
 /**
@@ -417,40 +373,32 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
     if (!sessions) return KC_REDP2P_EINVAL;
     dispatch_context dispatch = {sessions, now, receive, context};
     int status = redp2p_direct_service(sessions->direct,
-        receive_probe, &dispatch);
+        receive_record, &dispatch);
     if (status) return status;
     size_t sent = 0;
     for (size_t i = 0; i < sessions->capacity && sent < PROBE_BUDGET; ++i) {
         pending_session *item = &sessions->items[sessions->cursor];
         sessions->cursor = (sessions->cursor + 1) % sessions->capacity;
         if (!item->connection[0] || item->failure ||
+            !redp2p_enrollment_ready(item->route.peer) ||
             item->route.endpoint.port || now >= item->expires ||
             now < item->next) continue;
         redp2p_udp_endpoint candidates[REDP2P_ROUTE_LIMIT];
-        size_t count = item->route.peer ? destinations(item, candidates) :
-            item->count;
+        size_t count = destinations(item, candidates);
         if (!count) continue;
         item->cursor %= count;
         ++sent;
-        const redp2p_udp_endpoint *destination = item->route.peer ?
-            &candidates[item->cursor] : &item->targets[item->cursor];
-        if (!destination_provenance(item, destination,
-            item->route.peer != NULL)) {
+        const redp2p_udp_endpoint *destination = &candidates[item->cursor];
+        if (!destination_provenance(item, destination)) {
             item->cursor = (item->cursor + 1) % count;
             item->next = item->cursor ? now : deadline(now, PROBE_INTERVAL);
             continue;
         }
-        if (item->route.peer) {
-            status = redp2p_route_probe(&item->route,
-                &candidates[item->cursor], now);
-            if (status == KC_REDP2P_ENET || status == KC_REDP2P_EAUTH ||
-                status == KC_REDP2P_ECLOSED) {
-                item->failure = status;
-                continue;
-            }
-        } else {
-            status = send_probe(sessions, item);
-            if (status == KC_REDP2P_ECLOSED) return status;
+        status = redp2p_route_probe(&item->route, destination, now);
+        if (status == KC_REDP2P_ENET || status == KC_REDP2P_EAUTH ||
+            status == KC_REDP2P_ECLOSED) {
+            item->failure = status;
+            continue;
         }
         if (status == KC_REDP2P_ENOMEM) {
             item->next = deadline(now, PROBE_RETRY);
@@ -477,40 +425,6 @@ int redp2p_sessions_paths(const redp2p_sessions *sessions,
     if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
     *out = item->paths;
     return KC_REDP2P_OK;
-}
-
-/**
- * Prefer an observed advertised target, otherwise the first observation.
- * @return Status; the endpoint remains provisional.
- */
-int redp2p_sessions_route(const redp2p_sessions *sessions,
-    const char *connection, uint64_t now, redp2p_udp_endpoint *out) {
-    if (!out) return KC_REDP2P_EINVAL;
-    memset(out, 0, sizeof(*out));
-    if (!sessions || !valid_id(connection)) return KC_REDP2P_EINVAL;
-    size_t slot = find(sessions, connection);
-    if (slot == sessions->capacity) return KC_REDP2P_NOT_FOUND;
-    const pending_session *item = &sessions->items[slot];
-    if (now >= item->expires) return KC_REDP2P_ETIMEOUT;
-    if (!item->paths.observed_count) return KC_REDP2P_NOT_FOUND;
-    for (size_t i = 0; i < item->count; ++i) {
-        for (size_t j = 0; j < item->paths.observed_count; ++j) {
-            if (same_endpoint(&item->targets[i], &item->paths.observed[j]) &&
-                destination_allowed(sessions, item, &item->paths.observed[j],
-                    item->route.peer != NULL)) {
-                *out = item->paths.observed[j];
-                return KC_REDP2P_OK;
-            }
-        }
-    }
-    for (size_t i = 0; i < item->paths.observed_count; ++i) {
-        if (destination_allowed(sessions, item, &item->paths.observed[i],
-            item->route.peer != NULL)) {
-            *out = item->paths.observed[i];
-            return KC_REDP2P_OK;
-        }
-    }
-    return KC_REDP2P_NOT_FOUND;
 }
 
 /**

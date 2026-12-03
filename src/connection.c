@@ -142,7 +142,7 @@ static int validate(const redp2p_registration *registration) {
 }
 
 /**
- * Begin a consumer connection and reserve its existing discovery snapshot.
+ * Begin signaling with a silent consumer slot and its discovery snapshot.
  * @return Status.
  */
 int redp2p_connection_consumer_open(redp2p_connection *connection,
@@ -179,7 +179,7 @@ int redp2p_connection_consumer_open(redp2p_connection *connection,
 }
 
 /**
- * Reserve an authorized publisher connection before consuming its mailbox.
+ * Reserve a silent publisher slot before consuming its candidate mailbox.
  * @return Status.
  */
 int redp2p_connection_publisher_open(redp2p_connection *connection,

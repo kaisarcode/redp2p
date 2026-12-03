@@ -26,6 +26,7 @@ typedef struct {
     redp2p_direct *direct;
     redp2p_enrollment *peer;
     redp2p_probe_attempt budget;
+    uint64_t expires;
     redp2p_udp_endpoint endpoint;
     redp2p_route_check checks[REDP2P_ROUTE_LIMIT];
 } redp2p_route;
@@ -40,7 +41,7 @@ int redp2p_route_open(redp2p_route *route, redp2p_direct *direct,
     redp2p_enrollment *peer, uint64_t now);
 
 /**
- * Queue a fresh challenge to one advertised or provisional candidate.
+ * Queue a fresh challenge to one advertised or authenticated source.
  * A live outstanding challenge to the same endpoint is not replaced.
  * @return Status; an entropy failure never queues a challenge.
  */
@@ -49,9 +50,10 @@ int redp2p_route_probe(redp2p_route *route,
 
 /**
  * Handle a protected record on the exact observed numeric source.
- * Only a matching live response establishes a route. Control consumed
- * internally returns NOT_FOUND; payload and close return OK only from
- * the verified endpoint. Release returned bodies with kc_pact_free.
+ * Only a matching live response establishes a route. A successfully
+ * answered challenge or selected response returns NOT_FOUND; payload
+ * and close return OK only from the verified endpoint. Release returned
+ * bodies with kc_pact_free.
  * @return Status.
  */
 int redp2p_route_input(redp2p_route *route,

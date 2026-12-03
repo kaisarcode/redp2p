@@ -132,8 +132,8 @@ int redp2p_candidates_consumer_take(redp2p_rendezvous *pending,
     redp2p_registration *remote);
 
 /**
- * Record one provisional observed source in an existing session.
- * Call only after matching an authorized pending session in the runtime.
+ * Retain one eligible source after authenticating a pending challenge.
+ * The session owner checks provenance, credential and current route policy.
  * This never authenticates a source or authorizes a reply. Observations
  * are not included in the advertised candidate record.
  * @return Status; duplicates are ignored and storage is bounded.

@@ -108,7 +108,7 @@ int redp2p_probe_rate_take(redp2p_probe_rate *rate,
 
 /**
  * Charge the shared process budgets with the actual monotonic clock.
- * Raw probes pass NULL identity; authenticated records pass the peer UID.
+ * An authenticated remote peer UID is required for every path check.
  * @return Nonzero on admission.
  */
 int redp2p_probe_charge(redp2p_probe_attempt *attempt,

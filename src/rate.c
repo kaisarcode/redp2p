@@ -172,8 +172,8 @@ static void rate_commit(redp2p_rate_key *entry, const char *key,
 int redp2p_probe_rate_take(redp2p_probe_rate *rate,
     redp2p_probe_attempt *attempt, const char *identity, const char *host,
     size_t size, uint64_t now) {
-    if (!rate || !attempt || !size || size > REDP2P_PROBE_PACKET_MAX)
-        return 0;
+    if (!rate || !attempt || !identity || !*identity ||
+        !size || size > REDP2P_PROBE_PACKET_MAX) return 0;
     unsigned charge = (unsigned)size + REDP2P_PROBE_IP_OVERHEAD;
     if (attempt->packets >= REDP2P_PROBE_ATTEMPT_PACKETS ||
         attempt->bytes > REDP2P_PROBE_ATTEMPT_BYTES - charge) return 0;
@@ -181,20 +181,18 @@ int redp2p_probe_rate_take(redp2p_probe_rate *rate,
     if (!quota_take(&local, &attempt_limits, charge, now) ||
         !quota_take(&global, &process_limits, charge, now)) return 0;
     redp2p_rate_key *destination = rate_slot(rate->destinations, host, now);
-    redp2p_rate_key *peer = identity ?
-        rate_slot(rate->identities, identity, now) : NULL;
-    if (!destination || (identity && !peer)) return 0;
+    redp2p_rate_key *peer = rate_slot(rate->identities, identity, now);
+    if (!destination || !peer) return 0;
     redp2p_quota ip = rate_snapshot(destination, host);
-    redp2p_quota uid = peer ? rate_snapshot(peer, identity) :
-        (redp2p_quota){0};
+    redp2p_quota uid = rate_snapshot(peer, identity);
     if (!quota_take(&ip, &destination_limits, charge, now) ||
-        (peer && !quota_take(&uid, &identity_limits, charge, now))) return 0;
+        !quota_take(&uid, &identity_limits, charge, now)) return 0;
     attempt->quota = local;
     ++attempt->packets;
     attempt->bytes += charge;
     rate->global = global;
     rate_commit(destination, host, ip);
-    if (peer) rate_commit(peer, identity, uid);
+    rate_commit(peer, identity, uid);
     return 1;
 }
 

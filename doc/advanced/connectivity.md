@@ -40,9 +40,9 @@ and use the declared socket port. Public advertisements require the exact
 index-observed reflexive mapping. Before probing a local destination, the
 receiver checks its current active interface prefixes and selected on-link
 route, rejecting gateway routes and IPv4 subnet network/broadcast edges.
-The same policy applies to observed sources and challenge responses; raw
-public observations must match the verified endpoint, while authenticated
-observations may use another port on that verified IP. The sender checks
+The same policy applies to observed sources and challenge responses.
+Only authenticated challenges introduce observations; these may use
+another port on the index-verified public IP. The sender checks
 eligibility again at each pre-verification transmission. A failed local
 route lookup denies the private destination rather than relaxing policy.
 LAN selection requires no REDP2P configuration. Linux and Android use
@@ -58,8 +58,8 @@ platforms, these checks describe the current route and do not guarantee
 that the network will remain unchanged after the check.
 
 Before route verification, the peer runtime applies cumulative attempt
-limits and shared packet and byte budgets to provisional probes and
-protected challenges and responses. Source and identity rotation do
+limits and shared packet and byte budgets to Pact-protected challenges
+and responses. Source and identity rotation do
 not reset the destination IP or process limits. See [security](security.md)
 for the concrete limits and their scope.
 
@@ -225,26 +225,24 @@ UDP admission, replay and rate limits, and Binding evidence are enforced
 by the index. The shared client and publication/rendezvous components
 use these operations for explicit activation.
 
-## Provisional UDP probes and session dispatch
-
-The pending session accepts only exact provisional probes for an existing
-owner-created session, the opposite role and an unexpired deadline.
-Unknown, malformed and expired probes cannot allocate sessions.
-See [probe encoding](protocol.md#provisional-probes).
+## Authenticated path scheduling
 
 The owner drives a bounded pending table (at most 32 slots) on its
-borrowed UDP transport. Each session probes only validated advertised
-targets matching the bound address family, cycling through candidates
-with at least 250 ms between sweeps. A service call attempts at most
-16 sends and advances each eligible session at most once, round-robin.
-Queue pressure delays retry by 25 ms. The owner removes expired slots.
-A received probe never triggers a reply or adds a probe destination.
+borrowed UDP transport. Candidate exchange reserves a silent slot.
+No peer datagram is sent or accepted until the Pact enrollment is ready
+and attached to that slot. The private STUN mapping runs independently.
 
-Provisional selection prefers an observed source matching an advertised
-endpoint in probe order, then the first eligible observation. This is
-untrusted evidence only. The secure route controller authenticates
-the route and rejects replay before using it as a peer channel. No application bytes are
-delivered by the pending-session module.
+Both peers cycle through eligible advertised and authenticated observed
+destinations with at least 250 ms between sweeps. A service call attempts
+at most 16 checks and advances each eligible session at most once,
+round-robin. Allocation pressure delays retry by 25 ms. The owner removes
+expired slots. Unknown, malformed or unenrolled records cannot create a
+session, add a destination or trigger a reply.
+
+A successfully authenticated and answered challenge may introduce an
+eligible source endpoint for another protected check. This permits a
+different NAT source port to be discovered without a separate probe.
+Only a matching protected response proves return reachability.
 
 ## Mapping maintenance
 
@@ -278,8 +276,8 @@ can invalidate all provisional routes on the same transport. Established routes 
 ## Authenticated direct path
 
 The route verifier borrows a ready peer credential and the same bound
-UDP socket used for provisional probes. Its owner selects an advertised
-or observed candidate and queues a protected challenge with a fresh
+UDP socket used for private STUN. Its owner selects an advertised
+or authenticated observed candidate and queues a protected challenge with a fresh
 16-byte token from the operating system. Keep at most sixteen outstanding
 checks, one per canonical destination. Each expires after one second or
 the original pending deadline, whichever is sooner. Failure to obtain
@@ -299,10 +297,10 @@ credential revocation and application-level admission.
 
 A ready enrollment attaches only to its existing authorized slot with
 matching connection, publication and local role. The earlier pending
-deadline prevails. Before attachment, the session table sends provisional
-probes; afterward it schedules authenticated checks across the bounded
-deduplicated union of advertised and observed destinations. Authenticated
-control received before selection can add provisional source evidence.
+deadline prevails. Before attachment, the session table remains silent;
+afterward it schedules authenticated checks across the bounded
+deduplicated union of advertised and authenticated observed destinations.
+Only a successfully answered pending challenge can add source evidence.
 The UDP receive dispatcher locates protected records by the clear
 connection identifier without creating state. Only the corresponding
 credential and verified source can deliver a payload or close callback.

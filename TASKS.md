@@ -34,12 +34,12 @@
 
 ## Stage 3 - Authenticated hole punching
 
-- [ ] Reorder enrollment and direct checks so Pact credentials are
+- [x] Reorder enrollment and direct checks so Pact credentials are
     available before UDP probing. Remove redundant unauthenticated
     provisional probes, observation paths and obsolete wire definitions.
     Preserve simultaneous direct checks, pending deadlines and retry
     behavior; update protocol tests.
-- [ ] Verify authenticated source observation and exact endpoint
+- [x] Verify authenticated source observation and exact endpoint
     challenge/response selection. Reject unknown sessions, malformed
     records, spoofed sources, replay, expired challenges and application
     traffic before route verification. Test LAN and NAT establishment

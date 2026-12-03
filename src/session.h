@@ -1,6 +1,6 @@
 /**
  * session.h - Pending direct session dispatch.
- * Summary: Bound provisional UDP probes and per-session observations.
+ * Summary: Bound authenticated path checks and per-session observations.
  *
  * Author: KaisarCode
  * Website: https://kaisarcode.com
@@ -15,7 +15,6 @@
 #define REDP2P_SESSION_PUBLISHER 1u
 #define REDP2P_SESSION_CONSUMER 2u
 #define REDP2P_SESSION_LIMIT 32u
-#define REDP2P_PROBE_SIZE 36u
 
 typedef struct redp2p_sessions redp2p_sessions;
 
@@ -85,18 +84,19 @@ int redp2p_sessions_remove(redp2p_sessions *sessions,
     const char *connection);
 
 /**
- * Dispatch an untrusted probe to an existing pending session.
- * No receive operation allocates a session, sends a reply or authenticates
- * a path. Expired sessions reject input until their owner removes them.
- * @return Status; NOT_FOUND denotes an unknown connection.
+ * Dispatch one protected record to an existing enrolled session.
+ * Unknown, unenrolled and expired pending slots cannot reply or observe.
+ * Only authenticated challenges add source evidence; only exact responses
+ * select routes. Delivery occurs only from an established route.
+ * @return Status; NOT_FOUND denotes unknown connection or consumed control.
  */
 int redp2p_sessions_input(redp2p_sessions *sessions,
     const redp2p_udp_endpoint *source, const void *data, size_t size,
-    uint64_t now);
+    uint64_t now, redp2p_session_fn receive, void *context);
 
 /**
- * Drive the shared socket and a bounded round-robin probe budget.
- * Dispatch protected traffic only from selected authenticated routes.
+ * Drive the shared socket and a bounded round-robin challenge budget.
+ * Unenrolled slots are silent; only verified routes deliver payloads.
  * A NULL receive drops verified payloads. Per-peer errors are isolated.
  * @return Shared transport status.
  */
@@ -104,19 +104,11 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
     redp2p_session_fn receive, void *context);
 
 /**
- * Copy a pending session's provisional path evidence.
+ * Copy a pending session's advertised and authenticated source evidence.
  * @return OK, NOT_FOUND for an unknown ID, or ETIMEOUT after expiry.
  */
 int redp2p_sessions_paths(const redp2p_sessions *sessions,
     const char *connection, uint64_t now, redp2p_candidate_paths *out);
-
-/**
- * Return a provisional observed endpoint, preferring an advertised match.
- * This is evidence only, never an authenticated route or send authority.
- * @return OK, NOT_FOUND while absent, or ETIMEOUT after expiry.
- */
-int redp2p_sessions_route(const redp2p_sessions *sessions,
-    const char *connection, uint64_t now, redp2p_udp_endpoint *out);
 
 /**
  * Return only the selected authenticated endpoint for a live session.
