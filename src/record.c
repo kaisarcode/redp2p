@@ -208,9 +208,8 @@ int redp2p_record_read(redp2p_enrollment *peer, const void *wire,
     size -= REDP2P_RECORD_HEADER;
     size_t total = 0;
     void *plain = NULL;
-    if (kc_pact_size(peer->trust, peer->local, sealed, size, &total) ||
-        total != size || kc_pact_unseal(peer->trust, peer->local,
-            sealed, size, &plain, &total)) return KC_REDP2P_EAUTH;
+    if (kc_pact_unseal(peer->trust, peer->local, sealed, size,
+        &plain, &total)) return KC_REDP2P_EAUTH;
     uint8_t expected[PREFIX_MAX];
     size_t n = prefix(peer, 1, expected);
     uint8_t *p = plain;

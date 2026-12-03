@@ -3719,6 +3719,13 @@ static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
         !record_reject(b, w[0], sizes[0] - 1) ||
         !record_reject(a, w[0], sizes[0]) ||
         !record_reject(other, w[0], sizes[0])) goto done;
+    wire = malloc(sizes[0] + 1);
+    if (!wire) goto done;
+    memcpy(wire, w[0], sizes[0]);
+    ((uint8_t *)wire)[sizes[0]] = 0;
+    if (!record_reject(b, wire, sizes[0] + 1)) goto done;
+    free(wire);
+    wire = NULL;
     memcpy((uint8_t *)w[0] + 3, other->connection, 32);
     if (!record_reject(other, w[0], sizes[0])) goto done;
     memcpy((uint8_t *)w[0] + 3, a->connection, 32);

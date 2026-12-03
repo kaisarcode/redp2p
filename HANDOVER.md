@@ -154,6 +154,37 @@ for each outgoing record and Pact size and unseal for each incoming
 record. Profile actual hot functions before changing cryptography,
 KCP or transport timing.
 
+## Confirmed per-datagram Pact overhead
+
+A 40-second syscall capture during a 30-second reverse transfer
+recorded 294936 openat, 294125 close, 325053 fstat, 286742 geteuid
+and 213 clone3 calls, with 6985 sendto calls. Instrumented receiver
+throughput was 1.15 Mbps. A separate openat capture confirmed repeated
+directory traversal of both Pact stores and their peer/local UID files,
+plus 3359 opens of /dev/urandom. The latter transfer received 2 MiB
+in 15 seconds. Instrumentation affects throughput.
+
+Source inspection confirmed that the existing Pact message API reloads
+persistent credentials and performs a fresh Noise K exchange per message.
+REDP2P also called kc_pact_size before kc_pact_unseal on complete UDP
+datagrams, duplicating authenticated length processing and X25519 work.
+The latter operation already rejects any mismatch between the authenticated
+length and the exact supplied protected size.
+
+The REDP2P record decoder now calls only kc_pact_unseal. Extend the record
+regression to reject appended bytes before accepting the original record.
+This optimization preserves wire compatibility and persistent revocation
+semantics. It has not yet been validated locally.
+
+The remaining architectural issue requires a distinct Pact session
+facility: authenticate fresh ephemeral session keys using confirmed
+contracts, retain directional symmetric keys in an explicitly owned
+session and protect independent datagrams without persistent storage
+or asymmetric cryptography in the hot path. Define nonce uniqueness,
+replay handling, transcript binding, expiry, revocation and secure
+key disposal before implementation. Keep the existing message API
+for standalone messages and index signaling. No libpact changes yet.
+
 ## Next validation
 
 Local validation completed successfully at `a35b15c9` using:
