@@ -128,6 +128,32 @@ has not been demonstrated or conclusively excluded.
     captured. The credit changes address confirmed queue limitations;
     the authentication change addresses an independent failure path.
 
+## Live validation after backpressure integration
+
+Both hosts have the rebuilt binaries installed. RTX publisher and local
+consumer were restarted. Unlimited reverse iperf3 transfers through port
+5204 now complete and the listener accepts subsequent connections.
+
+| RTX reverse transfer | Receiver bitrate |
+| --- | --- |
+| REDP2P, 15 seconds | 2.87 Mbps |
+| REDP2P, 60 seconds | 3.83 Mbps |
+| REDP2P, 20 seconds with CPU sampling | 3.46 Mbps |
+| Direct TCP, 15 seconds, port 5202 | 51.3 Gbps |
+
+The REDP2P transfer ramps up and reaches 5.24 Mbps, with occasional
+drops and recovery in the 60-second run. It remains far below direct
+TCP performance. The local process termination was not reproduced.
+
+CPU sampling during the 20-second run showed two principal threads
+reaching 27.5% and 20.5% of one core, with other workers around 1%
+or less during the observed transfer. Sampling ended early relative
+to the transfer because rendezvous preceded the iperf3 interval.
+No CPU saturation was demonstrated. The record path calls Pact seal
+for each outgoing record and Pact size and unseal for each incoming
+record. Profile actual hot functions before changing cryptography,
+KCP or transport timing.
+
 ## Next validation
 
 Local validation completed successfully at `a35b15c9` using:
