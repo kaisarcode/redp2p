@@ -12,15 +12,15 @@ protection of the peer transport, and the security policy of the
 application using that transport.
 
 - **Index:** discovery, rendezvous, publication ownership, admission and
-  authenticated signaling. The index also provides private STUN for NAT
-  traversal. It does not relay application data or establish application
-  identities.
+    authenticated signaling. The index also provides private STUN for NAT
+    traversal. It does not relay application data or establish application
+    identities.
 - **REDP2P:** authenticated and encrypted peer channels, persistent
-  cryptographic relationships, replay protection and authenticated path
-  verification.
+    cryptographic relationships, replay protection and authenticated path
+    verification.
 - **Application:** the confidentiality, identity, integrity and
-  authorization requirements appropriate to its own use case, including
-  any independent end-to-end protection it needs.
+    authorization requirements appropriate to its own use case, including
+    any independent end-to-end protection it needs.
 
 This separation is deliberate. Independent, self-hostable indexes and
 application-owned trust policies preserve decentralized operation without
