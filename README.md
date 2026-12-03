@@ -16,6 +16,23 @@ their own local endpoints.
 - Embed direct channels or endpoint bridges in C and JavaScript applications.
 - Build for Linux, Windows, macOS, Android and iOS targets.
 
+## Security model
+
+REDP2P provides authenticated, encrypted peer transport over a
+self-hostable discovery and rendezvous infrastructure. The index
+coordinates connection establishment; application data travels directly
+between peers.
+
+Applications choose their own confidentiality, identity and authorization
+requirements. A public microblog may use the transport directly, while a
+private messaging application may authenticate its peers and encrypt
+messages independently of REDP2P. Independent indexes and application-owned
+trust policies avoid requiring a common identity authority.
+
+See the [security model](doc/advanced/security.md#trust-model) for the
+initial enrollment trust boundary, application-level protection and
+cryptographic limitations.
+
 ## Quick start
 
 With a running HTTPS index at `index.example.com` and a web service on

@@ -6,23 +6,91 @@ native library and CLI.
 
 ## Trust model
 
+REDP2P is a general-purpose peer communication infrastructure. Its
+security model separates discovery and connection establishment,
+protection of the peer transport, and the security policy of the
+application using that transport.
+
+- **Index:** discovery, rendezvous, publication ownership, admission and
+  authenticated signaling. The index also provides private STUN for NAT
+  traversal. It does not relay application data or establish application
+  identities.
+- **REDP2P:** authenticated and encrypted peer channels, persistent
+  cryptographic relationships, replay protection and authenticated path
+  verification.
+- **Application:** the confidentiality, identity, integrity and
+  authorization requirements appropriate to its own use case, including
+  any independent end-to-end protection it needs.
+
+This separation is deliberate. Independent, self-hostable indexes and
+application-owned trust policies preserve decentralized operation without
+requiring a global identity authority or a particular mechanism for
+exchanging application credentials.
+
+### Initial enrollment and retained trust
+
 Verified HTTPS protects signaling between the client and its TLS
 termination point. With external termination, the proxy and its
-backend hop are part of the trusted deployment. The index coordinates
-the initial peer enrollment and must be trusted for that exchange.
+backend hop are part of the trusted deployment. Authenticated control
+relationships with the index are separate from the peer relationship.
+
+The index coordinates the initial peer enrollment and must be trusted
+for that exchange. An honest index forwards the enrollment messages
+without participating in the resulting peer cryptographic relationship.
+Observing the enrollment does not by itself enable the index to decrypt
+the established peer transport. An actively malicious index could,
+however, substitute enrollment information and induce separate
+relationships with an intermediary during first contact.
+
 Later channels authenticate retained trust against a fresh challenge.
-
+Invalid retained trust fails rather than silently enrolling a replacement.
 Pact authenticates the resulting scoped cryptographic relationship.
-It does not independently establish the remote application's real-world
-identity or rule out a malicious signaling intermediary during initial
-enrollment. Pact records do not provide forward secrecy against later
-compromise of the recipient's static key.
+It does not independently establish the remote application's identity.
+Pact records do not provide forward secrecy against later compromise
+of the recipient's static key.
 
-Applications determine their own admission and identity requirements.
-A public feed may accept any established channel. A private application
-can authenticate its peer using an independently trusted secret or
-credential before exposing protected data. The publication ID is
-discovery information rather than an application access credential.
+Authenticating a previously unknown peer independently of a malicious
+discovery intermediary requires a trust reference established outside
+that intermediary's control. Such a reference may be a previously
+verified public key, a shared secret or a certificate rooted in an
+independently trusted authority. REDP2P leaves the choice and
+distribution of application credentials to the application.
+
+### Application security
+
+Different applications have different security requirements.
+
+**Public microblog or public feed.** Published content is intended to
+be read by anyone, so additional content confidentiality may not be
+necessary. The application may accept any established REDP2P channel
+and use its transport protection directly. If independently verifiable
+authorship or content integrity is required, the application may sign
+publications and distribute or verify author keys according to its own
+trust policy. A public publication does not require a private
+application credential merely to use REDP2P.
+
+**Private messaging.** Two people may exchange a secret in person,
+for example on a piece of paper, before communicating over REDP2P.
+Their applications can use that secret for authenticated encryption
+and independent peer authentication, with appropriate nonce and
+replay handling. Encryption and decryption take place at the
+application endpoints, outside the REDP2P transport. The resulting
+ciphertext is carried as ordinary application data through the
+encrypted peer channel. An intermediary that compromises the
+REDP2P enrollment cannot read or forge those independently protected
+messages without the application credential.
+
+Applications may also use their own authenticated protocols with
+ephemeral key agreement when they require forward secrecy. These
+mechanisms can be added without modifying the REDP2P wire protocol,
+the index or the transport API.
+
+The publication ID is discovery information rather than an application
+access credential. The index's publication admission policy does not
+authorize access to the application behind a publication. Application
+security guarantees depend on the application's own threat model and
+credential handling in addition to the transport guarantees described
+here.
 
 ## Signaling transport
 

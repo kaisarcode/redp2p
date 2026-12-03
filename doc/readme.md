@@ -8,6 +8,8 @@ one that is already available.
 
 - [Quickstart](quickstart.md): establish a first connection.
 - [Run an index](index.md): operate an HTTPS signaling index.
+- [Security model](advanced/security.md#trust-model): understand transport
+  guarantees, initial trust and application security responsibilities.
 
 ## Everyday use
 
