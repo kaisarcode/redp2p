@@ -6089,6 +6089,145 @@ static int candidate_add_case(void) {
 }
 
 /**
+ * Check exact packet and byte credit, identity and destination sharing,
+ * cumulative attempt limits and monotonic recovery.
+ * @return Nonzero on success.
+ */
+static int probe_budget_case(void) {
+    redp2p_probe_rate *rate = calloc(1, sizeof(*rate));
+    if (!rate) return 0;
+    redp2p_probe_attempt attempt = {0}, next = {0};
+    int ok = 0;
+    const char *host = "192.0.2.1";
+    const char *uid = "peer-a";
+    for (unsigned i = 0; i < 24; ++i)
+        if (!redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 0))
+            goto done;
+    if (redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 0) ||
+        redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 83) ||
+        !redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 84) ||
+        attempt.packets != 25 || attempt.bytes != 25u * 84u ||
+        redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 83))
+        goto done;
+    memset(rate, 0, sizeof(*rate));
+    memset(&attempt, 0, sizeof(attempt));
+    for (unsigned i = 0; i < 64; ++i) {
+        next = (redp2p_probe_attempt){0};
+        if (!redp2p_probe_rate_take(rate, &next, uid, host, 36, 100))
+            goto done;
+    }
+    next = (redp2p_probe_attempt){0};
+    if (redp2p_probe_rate_take(rate, &next, uid, "192.0.2.2", 36, 100) ||
+        !redp2p_probe_rate_take(rate, &next, uid, host, 36, 163))
+        goto done;
+    memset(rate, 0, sizeof(*rate));
+    for (unsigned i = 0; i < 128; ++i) {
+        next = (redp2p_probe_attempt){0};
+        if (!redp2p_probe_rate_take(rate, &next, NULL, host, 36, 100))
+            goto done;
+    }
+    next = (redp2p_probe_attempt){0};
+    if (redp2p_probe_rate_take(rate, &next, "rotated-peer", host, 36, 100) ||
+        !redp2p_probe_rate_take(rate, &next, "rotated-peer", host, 36, 132))
+        goto done;
+    memset(rate, 0, sizeof(*rate));
+    memset(&attempt, 0, sizeof(attempt));
+    for (unsigned i = 0; i < 256; ++i)
+        if (!redp2p_probe_rate_take(rate, &attempt, uid, host, 36,
+            (uint64_t)i * 1000u)) goto done;
+    if (redp2p_probe_rate_take(rate, &attempt, uid, host, 36, 300000) ||
+        attempt.packets != REDP2P_PROBE_ATTEMPT_PACKETS ||
+        redp2p_probe_rate_take(rate, &next, uid, host,
+            REDP2P_PROBE_PACKET_MAX + 1u, 300000)) goto done;
+    memset(rate, 0, sizeof(*rate));
+    memset(&attempt, 0, sizeof(attempt));
+    unsigned count = REDP2P_PROBE_ATTEMPT_BYTES /
+        (REDP2P_PROBE_PACKET_MAX + REDP2P_PROBE_IP_OVERHEAD);
+    for (unsigned i = 0; i < count; ++i)
+        if (!redp2p_probe_rate_take(rate, &attempt, uid, host,
+            REDP2P_PROBE_PACKET_MAX, (uint64_t)i * 1000u)) goto done;
+    if (redp2p_probe_rate_take(rate, &attempt, uid, host,
+        REDP2P_PROBE_PACKET_MAX, 300000)) goto done;
+    memset(rate, 0, sizeof(*rate));
+    for (unsigned i = 0; i < 512; ++i) {
+        char key[48];
+        snprintf(key, sizeof(key), "198.18.%u.%u", i / 256, i % 256);
+        next = (redp2p_probe_attempt){0};
+        if (!redp2p_probe_rate_take(rate, &next, NULL, key, 36, 100))
+            goto done;
+    }
+    next = (redp2p_probe_attempt){0};
+    if (redp2p_probe_rate_take(rate, &next, NULL, host, 36, 100) ||
+        !redp2p_probe_rate_take(rate, &next, NULL, host, 36, 108))
+        goto done;
+    memset(rate, 0, sizeof(*rate));
+    for (size_t i = 0; i < REDP2P_RATE_KEYS; ++i) {
+        snprintf(rate->destinations[i].key,
+            sizeof(rate->destinations[i].key), "key%zu", i);
+        rate->destinations[i].quota.updated = 100;
+        rate->destinations[i].quota.active = 1;
+    }
+    next = (redp2p_probe_attempt){0};
+    if (redp2p_probe_rate_take(rate, &next, NULL, host, 36, 120099) ||
+        next.packets ||
+        !redp2p_probe_rate_take(rate, &next, NULL, host, 36, 120100))
+        goto done;
+    ok = 1;
+done:
+    free(rate);
+    return ok;
+}
+
+/**
+ * Verify admission budgets outlive grants and resist source or UID churn.
+ * @return Nonzero on success.
+ */
+static int admission_budget_case(void) {
+    redp2p_admission_rate *rate = calloc(1, sizeof(*rate));
+    if (!rate) return 0;
+    const char *host = "192.0.2.1";
+    int ok = 0;
+    for (unsigned i = 0; i < 64; ++i)
+        if (!redp2p_admission_take(rate, host, 100)) goto done;
+    if (redp2p_admission_take(rate, host, 100) ||
+        !redp2p_admission_take(rate, host, 163)) goto done;
+    for (unsigned i = 0; i < 20; ++i)
+        if (!redp2p_admission_punch(rate, host, "service", 100)) goto done;
+    if (redp2p_admission_punch(rate, host, "other", 100)) goto done;
+    for (unsigned i = 0; i < 20; ++i)
+        if (!redp2p_admission_punch(rate, "192.0.2.2", "service", 100))
+            goto done;
+    if (redp2p_admission_punch(rate, "192.0.2.3", "service", 100) ||
+        !redp2p_admission_punch(rate, "192.0.2.3", "service", 200))
+        goto done;
+    for (unsigned i = 0; i < 8; ++i)
+        if (!redp2p_admission_resume(rate, "persistent", 100)) goto done;
+    if (redp2p_admission_resume(rate, "persistent", 599) ||
+        !redp2p_admission_resume(rate, "persistent", 600)) goto done;
+    memset(rate, 0, sizeof(*rate));
+    for (unsigned i = 0; i < 256; ++i) {
+        char key[48];
+        snprintf(key, sizeof(key), "198.18.0.%u", i);
+        if (!redp2p_admission_take(rate, key, 100)) goto done;
+    }
+    if (redp2p_admission_take(rate, host, 100) ||
+        !redp2p_admission_take(rate, host, 116)) goto done;
+    memset(rate, 0, sizeof(*rate));
+    for (size_t i = 0; i < REDP2P_RATE_KEYS; ++i) {
+        snprintf(rate->sources[i].key, sizeof(rate->sources[i].key),
+            "source%zu", i);
+        rate->sources[i].quota.updated = 100;
+        rate->sources[i].quota.active = 1;
+    }
+    if (redp2p_admission_take(rate, host, 120099) ||
+        !redp2p_admission_take(rate, host, 120100)) goto done;
+    ok = 1;
+done:
+    free(rate);
+    return ok;
+}
+
+/**
  * Verify prefix boundaries, private destination filtering and family checks.
  * @return Nonzero on success.
  */
@@ -9630,6 +9769,8 @@ int main(int argc, char **argv) {
         {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},
         {"candidates: numeric validation and capacity", candidate_add_case},
         {"candidates: on-link destination policy", destination_policy_case},
+        {"peer traffic: cumulative and shared pre-verification budgets", probe_budget_case},
+        {"index: durable admission and rendezvous budgets", admission_budget_case},
         {"candidates: actual bound endpoint snapshots", candidate_collect_case},
         {"candidates: bounded provisional source observations", candidate_observe_case},
         {"sessions: bounded dispatch and provisional route evidence", session_dispatch_case},

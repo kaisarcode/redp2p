@@ -11,6 +11,7 @@
 #define REDP2P_TRANSPORT_H
 
 #include "libredp2p.h"
+#include "rate.h"
 
 #define REDP2P_UDP_MAX 65507u
 #define REDP2P_UDP_QUEUE 16u
@@ -70,6 +71,15 @@ int redp2p_direct_local(const redp2p_direct *direct,
  */
 int redp2p_direct_send(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size);
+
+/**
+ * Admit and queue an unverified datagram through the shared process budget.
+ * Charge every attempted queue operation, including backpressure failures.
+ * @return Status; EBUSY indicates exhausted temporary or lifetime credit.
+ */
+int redp2p_direct_probe(redp2p_direct *direct,
+    const redp2p_udp_endpoint *destination, const void *data, size_t size,
+    redp2p_probe_attempt *attempt, const char *identity);
 
 /**
  * Drive STUN and dispatch a bounded batch of untrusted datagrams.

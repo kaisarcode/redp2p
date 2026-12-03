@@ -20,14 +20,14 @@
 
 ## Stage 2 - Pre-verification traffic budgets
 
-- [ ] Define concrete packet, byte, burst, rate, lifetime and capacity
+- [x] Define concrete packet, byte, burst, rate, lifetime and capacity
     limits with a documented rationale and measurable worst-case local
     traffic bounds for concurrent sessions and identity rotation.
-- [ ] Implement bounded peer-side traffic accounting per attempt,
+- [x] Implement bounded peer-side traffic accounting per attempt,
     identity, destination IP and runtime. Include probes, challenges,
     responses and retransmissions, with fail-closed exhaustion, bounded
     limiter storage and fair scheduling.
-- [ ] Review and strengthen index admission and rendezvous limits against
+- [x] Review and strengthen index admission and rendezvous limits against
     repeated and concurrent attempts. Preserve authenticated STUN PoW,
     lease semantics and cancellation. Test shared budget persistence,
     identity/port rotation, cleanup and capacity exhaustion.

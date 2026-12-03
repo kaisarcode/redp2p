@@ -220,8 +220,10 @@ int redp2p_sessions_attach(redp2p_sessions *sessions, const char *connection,
     if (strcmp(peer->connection, connection) ||
         strcmp(peer->publication, item->paths.advertised.id) ||
         peer->role != sessions->role) return KC_REDP2P_EAUTH;
+    redp2p_probe_attempt budget = item->route.budget;
     int rc = redp2p_route_open(&item->route, sessions->direct, peer, now);
     if (rc) return rc;
+    item->route.budget = budget;
     if (peer->expires_at < item->expires) item->expires = peer->expires_at;
     item->cursor = 0;
     item->next = now;
@@ -374,8 +376,9 @@ static int send_probe(redp2p_sessions *sessions, pending_session *item) {
     uint8_t wire[REDP2P_PROBE_SIZE] = {
         PROBE_MAGIC, PROBE_DOMAIN, PROBE_VERSION, sessions->role};
     memcpy(wire + 4, item->connection, 32);
-    return redp2p_direct_send(sessions->direct,
-        &item->targets[item->cursor], wire, sizeof(wire));
+    return redp2p_direct_probe(sessions->direct,
+        &item->targets[item->cursor], wire, sizeof(wire),
+        &item->route.budget, NULL);
 }
 
 /**
@@ -439,8 +442,7 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
             status = send_probe(sessions, item);
             if (status == KC_REDP2P_ECLOSED) return status;
         }
-        if (status == KC_REDP2P_ENOMEM ||
-            (!item->route.peer && status == KC_REDP2P_EBUSY)) {
+        if (status == KC_REDP2P_ENOMEM) {
             item->next = deadline(now, PROBE_RETRY);
             continue;
         }

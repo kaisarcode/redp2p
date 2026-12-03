@@ -57,6 +57,12 @@ operating system's local network permission policy. As with other
 platforms, these checks describe the current route and do not guarantee
 that the network will remain unchanged after the check.
 
+Before route verification, the peer runtime applies cumulative attempt
+limits and shared packet and byte budgets to provisional probes and
+protected challenges and responses. Source and identity rotation do
+not reset the destination IP or process limits. See [security](security.md)
+for the concrete limits and their scope.
+
 ## Private STUN authorization and activation
 
 The index binds a separate UDP listener through libnetl and passes a borrowed

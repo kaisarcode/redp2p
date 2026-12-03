@@ -105,6 +105,59 @@ discarded. Sequence exhaustion does not wrap. TCP retransmissions use
 fresh protected records. Entropy failure aborts authentication rather
 than substituting predictable randomness.
 
+## Pre-verification traffic budgets
+
+A pending path may send a fixed provisional probe or a Pact-protected
+challenge or response. Every send attempt is charged before queueing,
+including failed queue submissions. The same counter follows the
+pending slot across candidate updates, invalidation and Pact attachment.
+A new session cannot reset the process, destination or authenticated
+remote UID balances. Raw probes have no authenticated remote UID yet;
+they consume attempt, destination and process credit.
+
+| Scope | Packet burst | Packets/s | Byte burst | Bytes/s |
+| --- | ---: | ---: | ---: | ---: |
+| Attempt | 24 | 12 | 12 KiB | 6 KiB |
+| Authenticated remote UID | 64 | 16 | 32 KiB | 8 KiB |
+| Destination IP | 128 | 32 | 64 KiB | 16 KiB |
+| Process | 512 | 128 | 256 KiB | 64 KiB |
+
+Each pending attempt has an absolute lifetime budget of 256 packets
+and 128 KiB, with the existing 30-second pending deadline. The largest
+allowed pre-verification UDP payload is 1024 bytes. Accounting charges
+the actual UDP payload and an additional 48 bytes for IPv6/UDP headers
+(conservative for IPv4, excluding link-layer framing and optional
+network headers). Over any 30-second interval a process can admit at
+most 4352 such datagrams and 2176 KiB, and a destination IP at most
+1088 datagrams and 544 KiB, regardless of session, identity or port
+rotation. Each authenticated UID is capped at 544 datagrams and
+272 KiB over that interval. All scopes must have sufficient credit.
+The burst allows simultaneous checks over several candidates, while
+refill preserves repeated attempts within the pending deadline. The
+round-robin session scheduler continues other destinations when one
+is throttled. Exhausted lifetime credit never refills.
+
+The two process-wide key tables have 4096 entries each. They retain
+keys for at least 120 seconds after the last successful debit, longer
+than every full refill interval. No unexpired key is evicted; a new
+key is denied when its table is full. This is a per-process bound,
+not a system-wide or network-wide bound. Established route payloads
+and index STUN traffic remain outside these provisional quotas.
+
+Index admission has independent global and source buckets for new
+registration challenges, registrations, rendezvous and resume requests
+(256 burst, 64/s globally; 64 burst, 16/s per source). There are at
+most 64 provisional grants per signaling source, including inactive
+publishers and pending consumers. Existing rendezvous limits remain
+20 burst, 5/s per source and 40 burst, 10/s per publication. Publication
+credit is keyed by the canonical publication name, not by its grant;
+authenticated resume credit is 8 burst, 2/s per persistent UID.
+Each keyed index table retains up to 4096 keys for 120 seconds and
+fails closed when full. Cancellation, lease maintenance and cached
+sealed retries are not charged as new allocations. Existing private
+STUN authentication, mandatory proof policy and STUN budgets remain
+independent.
+
 ## Credential storage and cleanup
 
 Invitations are bearer secrets without a built-in Pact expiry. REDP2P

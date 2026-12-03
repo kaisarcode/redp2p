@@ -85,7 +85,13 @@ static int send_record(redp2p_route *route,
     size_t size = 0;
     int rc = redp2p_record_seal(route->peer, kind, body, length,
         &wire, &size);
-    if (!rc) rc = redp2p_direct_send(route->direct, destination, wire, size);
+    if (!rc) {
+        if (route->endpoint.port)
+            rc = redp2p_direct_send(route->direct, destination, wire, size);
+        else
+            rc = redp2p_direct_probe(route->direct, destination, wire, size,
+                &route->budget, route->peer->remote);
+    }
     free(wire);
     return rc;
 }

@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
     redp2p_direct *direct;
     redp2p_enrollment *peer;
+    redp2p_probe_attempt budget;
     redp2p_udp_endpoint endpoint;
     redp2p_route_check checks[REDP2P_ROUTE_LIMIT];
 } redp2p_route;

@@ -94,7 +94,7 @@ typedef struct grant {
     int confirmed;
     int resumed;
     uint8_t session[REDP2P_CONTROL_SESSION];
-    redp2p_bucket rate;
+    char admission_source[48];
     buffer mail[2];
 } grant;
 
@@ -155,7 +155,7 @@ struct kc_redp2p_index {
     resume_challenge resumes[256];
     grant *grants;
     challenge challenges[256];
-    redp2p_source_rate sources[4096];
+    redp2p_admission_rate admission;
     cached cache[64];
     size_t cache_next;
     size_t cache_bytes;
@@ -556,6 +556,8 @@ static int issue(kc_redp2p_index_t *idx, const char *source,
         redp2p_intent_decode(&r, f[1].value, f[1].size))
         return KC_REDP2P_EPROTO;
     if (!idx->effort) return KC_REDP2P_OK;
+    if (!redp2p_admission_take(&idx->admission, source, now_ms()))
+        return KC_REDP2P_EBUSY;
     for (size_t i = 0; i < 256; ++i) {
         challenge *c = &idx->challenges[i];
         if (!c->entity.bytes) available = c;
@@ -606,29 +608,19 @@ static int consume(kc_redp2p_index_t *idx, const char *source,
 }
 
 /**
- * Debit source and publication buckets together.
- * @return Public status.
+ * Count still-live pending admissions from one original signaling source.
+ * Active publications retain their normal lease and do not occupy this
+ * provisional source quota.
+ * @return Nonzero when another provisional grant can be allocated.
  */
-static int admit_source(kc_redp2p_index_t *idx, const char *host, grant *pub) {
-    uint64_t now = now_ms();
-    redp2p_source_rate *source = NULL;
-    for (size_t i = 0; i < 4096; ++i) {
-        redp2p_source_rate *s = &idx->sources[i];
-        if (!strcmp(s->host, host)) {
-            source = s;
-            break;
-        }
-        if (!source && (!s->host[0] || now - s->rate.updated >= 120000))
-            source = s;
+static int source_capacity(kc_redp2p_index_t *idx, const char *source) {
+    size_t count = 0;
+    for (grant *g = idx->grants; g; g = g->next) {
+        if (!strcmp(g->admission_source, source) &&
+            (g->connection[0] || !g->activated) && ++count >= 64)
+            return 0;
     }
-    if (!source) return KC_REDP2P_EFULL;
-    unsigned a = redp2p_rate_credit(source->rate, now, 20000, 5);
-    unsigned b = redp2p_rate_credit(pub->rate, now, 40000, 10);
-    if (a < 1000 || b < 1000) return KC_REDP2P_EBUSY;
-    strcpy(source->host, host);
-    source->rate = (redp2p_bucket){a - 1000, now};
-    pub->rate = (redp2p_bucket){b - 1000, now};
-    return KC_REDP2P_OK;
+    return 1;
 }
 
 /**
@@ -691,6 +683,9 @@ static int register_intent(kc_redp2p_index_t *idx, const char *source,
     if (n != 4 || !layout(f, n, 1) ||
         redp2p_intent_decode(&intent, f[0].value, f[0].size))
         return KC_REDP2P_EPROTO;
+    if (!redp2p_admission_take(&idx->admission, source, now_ms()))
+        return KC_REDP2P_EBUSY;
+    if (!source_capacity(idx, source)) return KC_REDP2P_EFULL;
     for (size_t i = 0; i < idx->vip_count; ++i) {
         if (!strcmp(idx->vips[i].id, intent.id)) {
             password = idx->vips[i].pass;
@@ -711,6 +706,7 @@ static int register_intent(kc_redp2p_index_t *idx, const char *source,
     if (!g) return KC_REDP2P_ENOMEM;
     g->vip = vip;
     g->registration = intent;
+    strcpy(g->admission_source, source);
     return invite(idx, g, reply, cap, size);
 }
 
@@ -727,10 +723,14 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     if (redp2p_id_normalize(id, (const char *)f[0].value, f[0].size))
         return KC_REDP2P_EPROTO;
     memcpy(conn, f[1].value, f[1].size);
+    uint64_t now = now_ms();
+    if (!redp2p_admission_take(&idx->admission, source, now))
+        return KC_REDP2P_EBUSY;
     grant *pub = find_grant(idx, id, "");
-    if (!eligible(pub, now_ms())) return KC_REDP2P_NOT_FOUND;
-    int rc = admit_source(idx, source, pub);
-    if (rc) return rc;
+    if (!eligible(pub, now)) return KC_REDP2P_NOT_FOUND;
+    if (!redp2p_admission_punch(&idx->admission, source, id, now))
+        return KC_REDP2P_EBUSY;
+    if (!source_capacity(idx, source)) return KC_REDP2P_EFULL;
     if (find_grant(idx, id, conn)) return KC_REDP2P_EEXIST;
     size_t count = 0;
     for (grant *g = idx->grants; g; g = g->next)
@@ -742,6 +742,7 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     g->registration.mode = pub->registration.mode;
     strcpy(g->connection, conn);
     g->owner = pub;
+    strcpy(g->admission_source, source);
     return invite(idx, g, reply, cap, size);
 }
 
@@ -850,6 +851,9 @@ static int resume(kc_redp2p_index_t *idx, const char *source,
             }
         }
     }
+    if (!redp2p_admission_take(&idx->admission, source, now_ms()))
+        return KC_REDP2P_EBUSY;
+    if (!source_capacity(idx, source)) return KC_REDP2P_EFULL;
     if (find_grant(idx, intent.id, "")) return KC_REDP2P_EEXIST;
     if (idx->publications >= idx->max_publications) return KC_REDP2P_EFULL;
     if (!owner.vip) {
@@ -904,6 +908,8 @@ static int resume(kc_redp2p_index_t *idx, const char *source,
         memcmp(proof, slot->intent, length))) rc = KC_REDP2P_EAUTH;
     kc_pact_free(proof);
     if (rc) return rc;
+    if (!redp2p_admission_resume(&idx->admission, owner.uid, now))
+        return KC_REDP2P_EBUSY;
     record.sender = owner.local;
     record.recipient = owner.uid;
     record.status = REDP2P_WIRE_OK;
@@ -931,6 +937,7 @@ static int resume(kc_redp2p_index_t *idx, const char *source,
     g->registration = intent;
     g->managed = g->confirmed = g->resumed = 1;
     g->vip = owner.vip;
+    strcpy(g->admission_source, source);
     g->deadline = now + PENDING_MS;
     strcpy(g->remote, owner.uid);
     strcpy(g->local, owner.local);
