@@ -6176,7 +6176,8 @@ static int probe_budget_case(void) {
     memset(rate, 0, sizeof(*rate));
     for (unsigned i = 0; i < 512; ++i) {
         char key[48];
-        snprintf(key, sizeof(key), "198.18.%u.%u", i / 256, i % 256);
+        uint8_t address[4] = {198, 18, (uint8_t)(i / 256), (uint8_t)i};
+        if (!inet_ntop(AF_INET, address, key, sizeof(key))) goto done;
         next = (redp2p_probe_attempt){0};
         if (!redp2p_probe_rate_take(rate, &next, NULL, key, 36, 100))
             goto done;
@@ -6237,7 +6238,8 @@ static int admission_budget_case(void) {
     memset(rate, 0, sizeof(*rate));
     for (unsigned i = 0; i < 256; ++i) {
         char key[48];
-        snprintf(key, sizeof(key), "198.18.0.%u", i);
+        uint8_t address[4] = {198, 18, 0, (uint8_t)i};
+        if (!inet_ntop(AF_INET, address, key, sizeof(key))) goto done;
         if (!redp2p_admission_take(rate, key, 100)) goto done;
     }
     if (redp2p_admission_take(rate, host, 100) ||
