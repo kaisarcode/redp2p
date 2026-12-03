@@ -148,7 +148,7 @@ static int validate(const redp2p_registration *registration) {
 int redp2p_connection_consumer_open(redp2p_connection *connection,
     redp2p_sessions *sessions, const redp2p_index_target *target,
     kc_pact_t *trust, const redp2p_registration *local,
-    const char *directory) {
+    const char *directory, const char *secret) {
     if (!connection || connection->phase || connection->sessions ||
         !sessions || !target || !trust || !local || !directory ||
         !*directory) return KC_REDP2P_EINVAL;
@@ -158,6 +158,7 @@ int redp2p_connection_consumer_open(redp2p_connection *connection,
     if (rc) return rc;
     connection->sessions = sessions;
     connection->directory = directory;
+    connection->secret = secret;
     rc = redp2p_rendezvous_open(&connection->pending, target, trust,
         redp2p_sessions_direct(sessions), local->id, local->mode);
     if (rc) return fail(connection, rc);
@@ -184,7 +185,7 @@ int redp2p_connection_consumer_open(redp2p_connection *connection,
  */
 int redp2p_connection_publisher_open(redp2p_connection *connection,
     redp2p_sessions *sessions, redp2p_publication *publication,
-    const char *id, uint64_t deadline) {
+    const char *id, uint64_t deadline, const char *secret) {
     if (!connection || connection->phase || connection->sessions ||
         !sessions || !publication || !publication->target ||
         !publication->grant.remote || publication->terminal ||
@@ -206,6 +207,7 @@ int redp2p_connection_publisher_open(redp2p_connection *connection,
     if (rc) return rc;
     connection->sessions = sessions;
     connection->publication = publication;
+    connection->secret = secret;
     connection->local = publication->registration;
     memcpy(connection->id, id, 33);
     memcpy(connection->grant_uid, publication->grant.local,
@@ -225,7 +227,8 @@ static int enroll(redp2p_connection *connection,
     redp2p_index_grant *grant = connection->publication ?
         &connection->publication->grant : &connection->pending.grant;
     int rc = redp2p_enrollment_open(&connection->peer, target, grant,
-        connection->id, connection->expires_at, connection->directory);
+        connection->id, connection->expires_at, connection->directory,
+        connection->secret);
     if (!rc) connection->phase = ENROLL;
     return rc;
 }

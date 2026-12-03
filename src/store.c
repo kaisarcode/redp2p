@@ -75,7 +75,9 @@ static int contract_valid(const redp2p_contract *c) {
     char id[KC_REDP2P_ID_MAX + 1];
     if (!c || !role_valid(c->role) || c->vip > 1 ||
         c->phase < REDP2P_CONTRACT_PREPARED ||
-        c->phase > REDP2P_CONTRACT_REVOKING ||
+        c->phase > REDP2P_CONTRACT_AUTHENTICATING ||
+        (c->phase == REDP2P_CONTRACT_AUTHENTICATING &&
+            c->kind != REDP2P_CONTRACT_PEER) ||
         !memchr(c->id, 0, sizeof(c->id)) ||
         !memchr(c->authority, 0, sizeof(c->authority)) ||
         redp2p_id_normalize(id, c->id, strlen(c->id))) return 0;
@@ -200,7 +202,8 @@ static int write_contract(kc_pact_t *trust, const redp2p_contract *c) {
  */
 int redp2p_store_prepare(kc_pact_t *trust, const redp2p_contract *c) {
     if (!trust || !contract_valid(c) ||
-        c->phase != REDP2P_CONTRACT_PREPARED ||
+        (c->phase != REDP2P_CONTRACT_PREPARED &&
+            c->phase != REDP2P_CONTRACT_AUTHENTICATING) ||
         !memchr(c->uid, 0, sizeof(c->uid))) return KC_REDP2P_EINVAL;
     kc_pact_entry_t entry;
     int rc = pact_status(kc_pact_get(trust, c->uid, &entry));
@@ -278,6 +281,21 @@ int redp2p_store_list(kc_pact_t *trust, int role,
 }
 
 /**
+ * Promote a confirmed provisional peer after password authentication.
+ * @return Public status.
+ */
+int redp2p_store_authenticated(kc_pact_t *trust, int role, const char *uid) {
+    redp2p_contract c;
+    int rc = redp2p_store_get(trust, role, uid, &c);
+    if (rc) return rc;
+    if (c.kind != REDP2P_CONTRACT_PEER ||
+        c.phase != REDP2P_CONTRACT_AUTHENTICATING ||
+        c.pact_state != KC_PACT_CONFIRMED) return KC_REDP2P_EAUTH;
+    c.phase = REDP2P_CONTRACT_PREPARED;
+    return write_contract(trust, &c);
+}
+
+/**
  * Make a prepared contract durable only after confirmation succeeds.
  * @return Public status.
  */
@@ -286,7 +304,8 @@ int redp2p_store_commit(kc_pact_t *trust, int role, const char *uid) {
     int rc = redp2p_store_get(trust, role, uid, &c);
     if (rc) return rc;
     if (c.pact_state != KC_PACT_CONFIRMED ||
-        c.phase == REDP2P_CONTRACT_REVOKING) return KC_REDP2P_EAUTH;
+        (c.phase != REDP2P_CONTRACT_PREPARED &&
+            c.phase != REDP2P_CONTRACT_READY)) return KC_REDP2P_EAUTH;
     if (c.phase == REDP2P_CONTRACT_READY) return KC_REDP2P_OK;
     c.phase = REDP2P_CONTRACT_READY;
     return write_contract(trust, &c);

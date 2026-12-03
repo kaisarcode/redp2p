@@ -29,7 +29,8 @@ const indexFields = {
 };
 const peerFields = {
     index: "index", id: "id", bindHost: "bind_host", bindPort: "bind_port",
-    maxQueuedBytes: "max_queued_bytes", connectTimeoutMs: "connect_timeout_ms"
+    maxQueuedBytes: "max_queued_bytes", connectTimeoutMs: "connect_timeout_ms",
+    secret: "secret"
 };
 const callbackNames = ["onConnect", "onReceive", "onRemoteEof",
     "onDisconnect", "onError"];
@@ -118,7 +119,15 @@ function configuration(kind, input) {
     const callbacks = {};
     const config = {};
     for (const key of Object.keys(input)) {
-        if (Object.prototype.hasOwnProperty.call(map, key))
+        if (!index && key === "secret") {
+            const secret = input[key];
+            if (secret === undefined || secret === null) continue;
+            if (typeof secret !== "string" || !secret.length ||
+                secret.includes("\0") ||
+                new TextEncoder().encode(secret).length > 1024)
+                throw new TypeError("Invalid peer secret");
+            config.secret = secret;
+        } else if (Object.prototype.hasOwnProperty.call(map, key))
             config[map[key]] = input[key];
         else if (key === "tls" && index) config.tls = tlsOptions(input.tls);
         else if (key === "vips" && index)

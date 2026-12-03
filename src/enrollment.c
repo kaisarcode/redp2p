@@ -27,9 +27,16 @@
 #define CHALLENGE_SIGNAL 5u
 #define FIRST_SIGNAL 6u
 #define RESUME_SIGNAL 7u
+#define PAKE_SHARE_SIGNAL 8u
+#define PAKE_RESPONSE_SIGNAL 9u
+#define PAKE_CONFIRM_SIGNAL 10u
+#define PAKE_ACK_SIGNAL 11u
 #define CODE_MAX 1024u
 #define HEAD_MAX (2u + KC_REDP2P_ID_MAX + 32u)
 #define PROOF_DOMAIN "REDP2P-ENROLL-v2"
+#define PAKE_DOMAIN "REDP2P-PAKE-v1"
+#define BINDING_MAX (sizeof(PAKE_DOMAIN) + REDP2P_STORE_AUTHORITY + \
+    2u * (2u + REDP2P_SIGNAL_MAX))
 
 enum {
     SEND_CHALLENGE = 1,
@@ -43,6 +50,14 @@ enum {
     WAIT_CONFIRM,
     SEND_ACK,
     WAIT_ACK,
+    SEND_PAKE_SHARE,
+    WAIT_PAKE_SHARE,
+    SEND_PAKE_RESPONSE,
+    WAIT_PAKE_RESPONSE,
+    SEND_PAKE_CONFIRM,
+    WAIT_PAKE_CONFIRM,
+    SEND_PAKE_ACK,
+    WAIT_PAKE_ACK,
     READY,
     FAILED
 };
@@ -146,6 +161,49 @@ static size_t proof(const redp2p_enrollment *peer, uint8_t kind,
 }
 
 /**
+ * Wipe and release the PAKE transcript after initializing the exchange.
+ * @return void.
+ */
+static void binding_close(redp2p_enrollment *peer) {
+    if (peer->binding) {
+        erase(peer->binding, peer->binding_size);
+        free(peer->binding);
+    }
+    peer->binding = NULL;
+    peer->binding_size = 0;
+    peer->binding_count = 0;
+}
+
+/**
+ * Bind the exact ordered Pact request and acknowledgment ciphertexts.
+ * @return Public status.
+ */
+static int bind_signal(redp2p_enrollment *peer, const void *wire,
+    size_t size) {
+    if (!peer->secret) return KC_REDP2P_OK;
+    if (!peer->binding || peer->binding_count >= 2 ||
+        !size || size > REDP2P_SIGNAL_MAX ||
+        peer->binding_size + 2 + size > BINDING_MAX)
+        return KC_REDP2P_EPROTO;
+    uint8_t *out = peer->binding + peer->binding_size;
+    out[0] = (uint8_t)(size >> 8);
+    out[1] = (uint8_t)size;
+    memcpy(out + 2, wire, size);
+    peer->binding_size += 2 + size;
+    ++peer->binding_count;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Identify a Pact signal included in the password-authenticated binding.
+ * @return Nonzero for the request or initial acknowledgment.
+ */
+static int binding_kind(uint8_t kind) {
+    return kind == CONFIRM_SIGNAL || kind == RESUME_SIGNAL ||
+        kind == ACK_SIGNAL;
+}
+
+/**
  * Append a bounded cryptographic proof for the selected remote UID.
  * @return Status.
  */
@@ -162,6 +220,8 @@ static int seal(redp2p_enrollment *peer, uint8_t kind, size_t pos) {
     if (!rc) {
         memcpy(peer->wire + pos, sealed, length);
         peer->size = pos + length;
+        if (binding_kind(kind))
+            rc = bind_signal(peer, peer->wire, peer->size);
     }
     kc_pact_free(sealed);
     return rc;
@@ -204,7 +264,8 @@ static int prepare(redp2p_enrollment *peer) {
     redp2p_contract contract = {0};
     contract.role = (uint8_t)store_role(peer);
     contract.kind = REDP2P_CONTRACT_PEER;
-    contract.phase = REDP2P_CONTRACT_PREPARED;
+    contract.phase = peer->secret ? REDP2P_CONTRACT_AUTHENTICATING :
+        REDP2P_CONTRACT_PREPARED;
     strcpy(contract.uid, peer->remote);
     strcpy(contract.id, peer->publication);
     strcpy(contract.authority, peer->authority);
@@ -265,6 +326,15 @@ static int consumer_contract(redp2p_enrollment *peer) {
         if (item->kind != REDP2P_CONTRACT_PEER ||
             strcmp(item->id, peer->publication) ||
             strcmp(item->authority, peer->authority)) continue;
+        if (item->phase == REDP2P_CONTRACT_AUTHENTICATING) {
+            int retired = redp2p_store_revoke(peer->trust,
+                REDP2P_STORE_CONSUMER, item->uid);
+            if (retired) {
+                rc = retired;
+                break;
+            }
+            continue;
+        }
         if (rc != KC_REDP2P_NOT_FOUND) {
             rc = KC_REDP2P_ESTORE;
             break;
@@ -318,7 +388,7 @@ static int resume_peer(redp2p_enrollment *peer, const uint8_t *wire,
     rc = restore(peer, &contract);
     if (!rc) rc = verify(peer, RESUME_SIGNAL, wire + 2 * KC_PACT_UID_SIZE,
         size - 2 * KC_PACT_UID_SIZE);
-    if (!rc) rc = commit(peer);
+    if (!rc && !peer->secret) rc = commit(peer);
     if (!rc) rc = seal(peer, ACK_SIGNAL,
         header(peer, ACK_SIGNAL, peer->wire));
     return rc;
@@ -409,9 +479,107 @@ static int confirm(redp2p_enrollment *peer, const uint8_t *wire,
         KC_REDP2P_EAUTH : KC_REDP2P_OK;
     erase(code, sizeof(code));
     if (!rc) rc = verify(peer, CONFIRM_SIGNAL, wire + n, size - n);
-    if (!rc) rc = commit(peer);
+    if (!rc && !peer->secret) rc = commit(peer);
     if (!rc) rc = seal(peer, ACK_SIGNAL,
         header(peer, ACK_SIGNAL, peer->wire));
+    return rc;
+}
+
+/**
+ * Start PAKE over the exact verified Pact ciphertext transcript.
+ * @return Public status.
+ */
+static int pake_begin(redp2p_enrollment *peer, int role, uint8_t *share) {
+    if (!peer->secret || peer->pake || !peer->binding ||
+        peer->binding_count != 2) return KC_REDP2P_EPROTO;
+    int rc = kc_pake_open(&peer->pake, role, peer->secret,
+        strlen(peer->secret), peer->binding, peer->binding_size,
+        peer->context, sizeof(peer->context), share);
+    binding_close(peer);
+    return rc == KC_PAKE_OK ? KC_REDP2P_OK : KC_REDP2P_EAUTH;
+}
+
+/**
+ * Verify explicit confirmation and retire the derived intermediate key.
+ * Promote fresh trust only after the bound PAKE has authenticated it.
+ * @return Public status.
+ */
+static int pake_verify(redp2p_enrollment *peer, const uint8_t *tag) {
+    uint8_t key[KC_PAKE_KEY_SIZE];
+    int rc = kc_pake_finish(peer->pake, tag, KC_PAKE_CONFIRM_SIZE, key);
+    erase(key, sizeof(key));
+    kc_pake_close(peer->pake);
+    peer->pake = NULL;
+    if (rc != KC_PAKE_OK) return KC_REDP2P_EAUTH;
+    return peer->resumed ? KC_REDP2P_OK :
+        redp2p_store_authenticated(peer->trust, store_role(peer),
+            peer->remote);
+}
+
+/**
+ * Start the consumer's protected exchange after the initial Pact ack.
+ * @return Public status.
+ */
+static int pake_request(redp2p_enrollment *peer) {
+    size_t pos = header(peer, PAKE_SHARE_SIGNAL, peer->wire);
+    int rc = pake_begin(peer, KC_PAKE_INITIATOR, peer->wire + pos);
+    if (!rc) {
+        peer->size = pos + KC_PAKE_SHARE_SIZE;
+        peer->phase = SEND_PAKE_SHARE;
+    }
+    return rc;
+}
+
+/**
+ * Answer the consumer's public share using the publisher's local secret.
+ * @return Public status.
+ */
+static int pake_response(redp2p_enrollment *peer, const uint8_t *wire,
+    size_t size) {
+    if (size != KC_PAKE_SHARE_SIZE) return KC_REDP2P_EPROTO;
+    size_t pos = header(peer, PAKE_RESPONSE_SIGNAL, peer->wire);
+    int rc = pake_begin(peer, KC_PAKE_RESPONDER, peer->wire + pos);
+    if (!rc && kc_pake_exchange(peer->pake, wire, size,
+        peer->wire + pos + KC_PAKE_SHARE_SIZE) != KC_PAKE_OK)
+        rc = KC_REDP2P_EAUTH;
+    if (!rc) {
+        peer->size = pos + KC_PAKE_SHARE_SIZE + KC_PAKE_CONFIRM_SIZE;
+        peer->phase = SEND_PAKE_RESPONSE;
+    }
+    return rc;
+}
+
+/**
+ * Verify the publisher's bound confirmation and buffer the consumer's.
+ * @return Public status.
+ */
+static int pake_confirm(redp2p_enrollment *peer, const uint8_t *wire,
+    size_t size) {
+    if (size != KC_PAKE_SHARE_SIZE + KC_PAKE_CONFIRM_SIZE)
+        return KC_REDP2P_EPROTO;
+    size_t pos = header(peer, PAKE_CONFIRM_SIGNAL, peer->wire);
+    if (kc_pake_exchange(peer->pake, wire, KC_PAKE_SHARE_SIZE,
+        peer->wire + pos) != KC_PAKE_OK) return KC_REDP2P_EAUTH;
+    int rc = pake_verify(peer, wire + KC_PAKE_SHARE_SIZE);
+    if (!rc) {
+        peer->size = pos + KC_PAKE_CONFIRM_SIZE;
+        peer->phase = SEND_PAKE_CONFIRM;
+    }
+    return rc;
+}
+
+/**
+ * Authenticate the consumer and acknowledge only committed trust.
+ * @return Public status.
+ */
+static int pake_ack(redp2p_enrollment *peer, const uint8_t *wire,
+    size_t size) {
+    if (size != KC_PAKE_CONFIRM_SIZE) return KC_REDP2P_EPROTO;
+    int rc = pake_verify(peer, wire);
+    if (!rc) rc = commit(peer);
+    if (!rc) rc = seal(peer, PAKE_ACK_SIGNAL,
+        header(peer, PAKE_ACK_SIGNAL, peer->wire));
+    if (!rc) peer->phase = SEND_PAKE_ACK;
     return rc;
 }
 
@@ -429,16 +597,26 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
             kind != RESUME_SIGNAL) ||
         (peer->phase == WAIT_INVITE && kind != INVITE_SIGNAL) ||
         (peer->phase == WAIT_CONFIRM && kind != CONFIRM_SIGNAL) ||
-        (peer->phase == WAIT_ACK && kind != ACK_SIGNAL))
+        (peer->phase == WAIT_ACK && kind != ACK_SIGNAL) ||
+        (peer->phase == WAIT_PAKE_SHARE && kind != PAKE_SHARE_SIGNAL) ||
+        (peer->phase == WAIT_PAKE_RESPONSE && kind != PAKE_RESPONSE_SIGNAL) ||
+        (peer->phase == WAIT_PAKE_CONFIRM && kind != PAKE_CONFIRM_SIGNAL) ||
+        (peer->phase == WAIT_PAKE_ACK && kind != PAKE_ACK_SIGNAL))
         return KC_REDP2P_EPROTO;
     size_t pos = header(peer, kind, expected);
     if (size <= pos || memcmp(data, expected, pos)) return KC_REDP2P_EPROTO;
     const uint8_t *wire = (const uint8_t *)data + pos;
     size -= pos;
-    int rc;
+    int rc = binding_kind(kind) ? bind_signal(peer, data, size + pos) :
+        KC_REDP2P_OK;
+    if (rc) return rc;
     if (kind == CHALLENGE_SIGNAL) {
-        if (size != sizeof(peer->context)) return KC_REDP2P_EPROTO;
-        memcpy(peer->context, wire, size);
+        size_t n = sizeof(peer->context);
+        if (size != n && (size != n + 1 || wire[n] != 1))
+            return KC_REDP2P_EPROTO;
+        if ((size == n + 1) != (peer->secret != NULL))
+            return KC_REDP2P_EAUTH;
+        memcpy(peer->context, wire, n);
         rc = request_peer(peer);
     } else if (kind == FIRST_SIGNAL) {
         if (size != 1 || wire[0]) return KC_REDP2P_EPROTO;
@@ -453,11 +631,21 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
     } else if (kind == CONFIRM_SIGNAL) {
         rc = confirm(peer, wire, size);
         if (!rc) peer->phase = SEND_ACK;
-    } else {
-        rc = verify(peer, ACK_SIGNAL, wire, size);
-        if (!rc) rc = commit(peer);
-        if (!rc) peer->phase = READY;
-    }
+    } else if (kind == PAKE_SHARE_SIGNAL) {
+        rc = pake_response(peer, wire, size);
+    } else if (kind == PAKE_RESPONSE_SIGNAL) {
+        rc = pake_confirm(peer, wire, size);
+    } else if (kind == PAKE_CONFIRM_SIGNAL) {
+        rc = pake_ack(peer, wire, size);
+    } else if (kind == ACK_SIGNAL || kind == PAKE_ACK_SIGNAL) {
+        rc = verify(peer, kind, wire, size);
+        if (!rc && kind == ACK_SIGNAL && peer->secret)
+            rc = pake_request(peer);
+        else {
+            if (!rc) rc = commit(peer);
+            if (!rc) peer->phase = READY;
+        }
+    } else rc = KC_REDP2P_EPROTO;
     return rc;
 }
 
@@ -468,6 +656,9 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
 static int revoke(redp2p_enrollment *peer) {
     erase(peer->wire, sizeof(peer->wire));
     peer->size = 0;
+    kc_pake_close(peer->pake);
+    peer->pake = NULL;
+    binding_close(peer);
     if (peer->remote && !peer->persistent) {
         int rc = kc_pact_revoke(peer->trust, peer->remote);
         if (rc != KC_PACT_OK && rc != KC_PACT_NOT_FOUND)
@@ -501,12 +692,14 @@ static int fail(redp2p_enrollment *peer, int status) {
  */
 int redp2p_enrollment_open(redp2p_enrollment *peer,
     const redp2p_index_target *target, redp2p_index_grant *grant,
-    const char *connection, uint64_t deadline, const char *directory) {
+    const char *connection, uint64_t deadline, const char *directory,
+    const char *secret) {
     if (!peer || peer->phase || peer->remote || !target ||
         !target->timeout || !grant || !grant->trust || !grant->remote ||
         !grant->publication[0] ||
         !memchr(grant->publication, 0, sizeof(grant->publication)) ||
         !connection_valid(connection) ||
+        (secret && (!*secret || strlen(secret) > KC_REDP2P_SECRET_MAX)) ||
         (grant->connection[0] && (!directory || !*directory ||
             strcmp(grant->connection, connection))))
         return KC_REDP2P_EINVAL;
@@ -523,15 +716,25 @@ int redp2p_enrollment_open(redp2p_enrollment *peer,
     peer->expires_at = deadline - now > REDP2P_PENDING_MS ?
         now + REDP2P_PENDING_MS : deadline;
     peer->directory = directory;
+    peer->secret = secret;
     peer->phase = grant->connection[0] ? WAIT_CHALLENGE : SEND_CHALLENGE;
     rc = redp2p_store_authority(target->authority, peer->authority);
     if (rc) return fail(peer, rc);
+    if (peer->secret) {
+        peer->binding = malloc(BINDING_MAX);
+        if (!peer->binding) return fail(peer, KC_REDP2P_ENOMEM);
+        memcpy(peer->binding, PAKE_DOMAIN, sizeof(PAKE_DOMAIN));
+        size_t n = strlen(peer->authority) + 1;
+        memcpy(peer->binding + sizeof(PAKE_DOMAIN), peer->authority, n);
+        peer->binding_size = sizeof(PAKE_DOMAIN) + n;
+    }
     if (peer->phase == SEND_CHALLENGE) {
         rc = redp2p_stun_random(peer->context, sizeof(peer->context));
         if (rc) return fail(peer, rc);
         size_t pos = header(peer, CHALLENGE_SIGNAL, peer->wire);
         memcpy(peer->wire + pos, peer->context, sizeof(peer->context));
         peer->size = pos + sizeof(peer->context);
+        if (peer->secret) peer->wire[peer->size++] = 1;
     }
     redp2p_index_target bounded;
     rc = budget(peer, &bounded);
@@ -556,10 +759,13 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
     }
     if (peer->phase == SEND_CHALLENGE || peer->phase == SEND_FIRST ||
         peer->phase == SEND_RESUME || peer->phase == SEND_INVITE ||
-        peer->phase == SEND_CONFIRM || peer->phase == SEND_ACK) {
+        peer->phase == SEND_CONFIRM || peer->phase == SEND_ACK ||
+        peer->phase == SEND_PAKE_SHARE || peer->phase == SEND_PAKE_RESPONSE ||
+        peer->phase == SEND_PAKE_CONFIRM || peer->phase == SEND_PAKE_ACK) {
         rc = redp2p_signal_post(&target, peer->grant, peer->connection,
             peer->wire, peer->size);
-        if (peer->phase == SEND_CONFIRM && rc != KC_REDP2P_EBUSY)
+        if (((peer->phase == SEND_CONFIRM && !peer->secret) ||
+            peer->phase == SEND_PAKE_CONFIRM) && rc != KC_REDP2P_EBUSY)
             peer->persistent = 1;
         if (!rc) {
             erase(peer->wire, sizeof(peer->wire));
@@ -570,6 +776,12 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
             case SEND_INVITE: peer->phase = WAIT_CONFIRM; break;
             case SEND_RESUME:
             case SEND_CONFIRM: peer->phase = WAIT_ACK; break;
+            case SEND_ACK:
+                peer->phase = peer->secret ? WAIT_PAKE_SHARE : READY;
+                break;
+            case SEND_PAKE_SHARE: peer->phase = WAIT_PAKE_RESPONSE; break;
+            case SEND_PAKE_RESPONSE: peer->phase = WAIT_PAKE_CONFIRM; break;
+            case SEND_PAKE_CONFIRM: peer->phase = WAIT_PAKE_ACK; break;
             default: peer->phase = READY; break;
             }
         } else if (rc != KC_REDP2P_EBUSY) return fail(peer, rc);

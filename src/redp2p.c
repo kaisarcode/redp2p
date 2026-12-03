@@ -677,6 +677,7 @@ static void bridge_help(int publishing) {
     puts("  --udp <endpoint>  Local UDP endpoint");
     if (publishing)
         puts("  --pass <pass>     Index authentication password");
+    puts("  --secret <secret> Require shared peer secret");
     puts("  --timeout <ms>    Connection timeout in milliseconds");
     puts("  -l, --list        List retained local addresses");
     puts("  -c, --close       Stop the selected local address");
@@ -708,7 +709,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
     kc_redp2p_publisher_options_t pub = {0};
     kc_redp2p_consumer_options_t con = {0};
     const char *role = publishing ? "pub" : "con";
-    const char *id = NULL, *index = NULL, *pass = NULL;
+    const char *id = NULL, *index = NULL, *pass = NULL, *secret = NULL;
     unsigned timeout = 0;
     int mode = 0, result = 2;
     if (argc == 3 && (!strcmp(argv[2], "--help") ||
@@ -729,6 +730,8 @@ static int run_bridge(int argc, char **argv, int publishing) {
             mode = !strcmp(name, "--tcp") ? KC_REDP2P_TCP : KC_REDP2P_UDP;
         } else if (publishing && !strcmp(name, "--pass") && !pass && *value)
             pass = value;
+        else if (!strcmp(name, "--secret") && !secret && *value &&
+            strlen(value) <= KC_REDP2P_SECRET_MAX) secret = value;
         else if (!strcmp(name, "--timeout") && !timeout) {
             size_t n;
             if (!numeric(value, UINT_MAX, &n) || !n) goto done;
@@ -742,6 +745,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
         pub.id = id;
         pub.protocol = mode;
         pub.password = pass;
+        pub.secret = secret;
         pub.connect_timeout_ms = timeout;
         pub.error = bridge_error;
         pub.userdata = (void *)role;
@@ -750,6 +754,7 @@ static int run_bridge(int argc, char **argv, int publishing) {
         con.index = index;
         con.id = id;
         con.protocol = mode;
+        con.secret = secret;
         con.connect_timeout_ms = timeout;
         con.error = bridge_error;
         con.userdata = (void *)role;

@@ -28,6 +28,11 @@
       "ref": "v1.3.0",
       "path": "lib/kaisarcode/libnetl.c"
     },
+    "libpake": {
+      "repository": "https://gitlab.com/kaisarcode/libpake.c.git",
+      "ref": "v0.1.0",
+      "path": "lib/kaisarcode/libpake.c"
+    },
     "libpact": {
       "repository": "https://gitlab.com/kaisarcode/libpact.c.git",
       "ref": "v1.4.0",

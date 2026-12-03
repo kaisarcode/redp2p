@@ -25,6 +25,7 @@
 #define REDP2P_CONTRACT_PREPARED 1
 #define REDP2P_CONTRACT_READY 2
 #define REDP2P_CONTRACT_REVOKING 3
+#define REDP2P_CONTRACT_AUTHENTICATING 4
 
 typedef struct {
     char uid[KC_PACT_UID_SIZE + 1];
@@ -47,11 +48,18 @@ int redp2p_store_authority(const char *address,
     char out[REDP2P_STORE_AUTHORITY]);
 
 /**
- * Persist a prepared contract for an existing pending or joined Pact.
+ * Persist a prepared or authenticating peer contract for a Pact.
  * Caller serializes role mutations and owns the selected trust context.
  * @return Public status; existing metadata is never overwritten.
  */
 int redp2p_store_prepare(kc_pact_t *trust, const redp2p_contract *contract);
+
+/**
+ * Promote a provisional peer after successful PAKE.
+ * Only a confirmed authenticating Pact may be promoted.
+ * @return Public status.
+ */
+int redp2p_store_authenticated(kc_pact_t *trust, int role, const char *uid);
 
 /**
  * Inspect a role-owned contract, including incomplete relationships.

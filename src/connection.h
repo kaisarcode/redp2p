@@ -21,6 +21,7 @@ typedef struct {
     redp2p_registration local;
     redp2p_candidate_state mapping;
     const char *directory;
+    const char *secret;
     char id[33];
     char grant_uid[KC_PACT_UID_SIZE + 1];
     uint64_t expires_at;
@@ -34,23 +35,23 @@ typedef struct {
 /**
  * Discover and request a consumer channel using the local UDP snapshot.
  * Mode zero selects the discovered mode. Initialize state to zero.
- * Borrow the session table and trust; never move an active controller.
+ * Borrow the session table, trust and optional endpoint secret.
  * @return Status; close the state even after a failed open.
  */
 int redp2p_connection_consumer_open(redp2p_connection *connection,
     redp2p_sessions *sessions, const redp2p_index_target *target,
     kc_pact_t *trust, const redp2p_registration *local,
-    const char *directory);
+    const char *directory, const char *secret);
 
 /**
  * Reserve a publisher slot for an authorized ID returned by polling.
  * The supplied deadline begins at receipt of the pending request.
- * Borrow publication until establishment or cleanup; do not move state.
+ * Borrow publication and optional endpoint secret until cleanup.
  * @return Status; a rejected reservation leaves mailbox ownership unchanged.
  */
 int redp2p_connection_publisher_open(redp2p_connection *connection,
     redp2p_sessions *sessions, redp2p_publication *publication,
-    const char *id, uint64_t deadline);
+    const char *id, uint64_t deadline, const char *secret);
 
 /**
  * Replace the local snapshot before posting it to the peer.

@@ -108,6 +108,7 @@ struct runtime {
     kc_netl_t *listener;
     kc_redp2p_client_t *clients[REDP2P_SESSION_LIMIT];
     char *password;
+    char *secret;
     char bind_host[256];
     char host[256];
     uint16_t port;
@@ -545,7 +546,7 @@ static int consumer_start(kc_redp2p_client_t *c) {
     if (!rc) rc = redp2p_sessions_open(&c->sessions, c->direct,
         REDP2P_SESSION_CONSUMER, 1);
     if (!rc) rc = redp2p_connection_consumer_open(&c->connection,
-        c->sessions, &r->target, r->trust, &local, r->directory);
+        c->sessions, &r->target, r->trust, &local, r->directory, r->secret);
     if (!rc) c->started = 1;
     return rc;
 }
@@ -939,7 +940,7 @@ static void publication_service(runtime *r) {
             continue;
         }
         rc = redp2p_connection_publisher_open(&c->connection, r->sessions,
-            &r->publication, batch.ids[i], now_ms() + r->timeout);
+            &r->publication, batch.ids[i], now_ms() + r->timeout, r->secret);
         c->started = !rc;
         if (rc) {
             lock(r);
@@ -1003,6 +1004,11 @@ static void destroy(runtime *r) {
         volatile char *p = r->password;
         for (size_t i = 0, n = strlen(r->password); i < n; ++i) p[i] = 0;
         free(r->password);
+    }
+    if (r->secret) {
+        volatile char *p = r->secret;
+        for (size_t i = 0, n = strlen(r->secret); i < n; ++i) p[i] = 0;
+        free(r->secret);
     }
 #ifdef _WIN32
     DeleteCriticalSection(&r->mutex);
@@ -1201,12 +1207,13 @@ static void stop_runtime(runtime *r) {
  * @return Status.
  */
 static int configure(runtime *r, const char *index, const char *id,
-    int mode, const char *password,
+    int mode, const char *password, const char *secret,
     size_t limit, unsigned timeout) {
     if ((!r->publishing && (!id || !*id)) ||
         (id && strlen(id) > KC_REDP2P_ID_MAX) ||
         (mode && mode != KC_REDP2P_TCP && mode != KC_REDP2P_UDP) ||
-        (r->publishing && !mode) || limit > 64u * QUEUE_DEFAULT)
+        (r->publishing && !mode) || limit > 64u * QUEUE_DEFAULT ||
+        (secret && (!*secret || strlen(secret) > KC_REDP2P_SECRET_MAX)))
         return KC_REDP2P_EINVAL;
     r->limit = limit ? limit : QUEUE_DEFAULT;
     r->timeout = timeout ? timeout : CONNECT_DEFAULT;
@@ -1223,6 +1230,13 @@ static int configure(runtime *r, const char *index, const char *id,
         if (!r->password) return KC_REDP2P_ENOMEM;
         memcpy(r->password, password, n);
     }
+    if (secret) {
+        size_t n = strlen(secret) + 1;
+        r->secret = malloc(n);
+        if (!r->secret) return KC_REDP2P_ENOMEM;
+        memcpy(r->secret, secret, n);
+    }
+    r->pub.secret = r->con.secret = r->secret;
     const char *scope = r->publishing ? "redp2p-publisher" : "redp2p-consumer";
     rc = redp2p_store_directory(scope, r->directory, sizeof(r->directory));
     if (rc) return rc;
@@ -1261,6 +1275,31 @@ static runtime *allocate(void) {
 }
 
 /**
+ * Retire unfinished password authentication from a previous publication.
+ * The publisher owns the active canonical address before calling this.
+ * @return Public status.
+ */
+static int recover_peer_authentication(runtime *r) {
+    char authority[REDP2P_STORE_AUTHORITY];
+    int rc = redp2p_store_authority(r->target.authority, authority);
+    redp2p_contract *items = NULL;
+    size_t count = 0;
+    if (!rc) rc = redp2p_store_list(r->trust, REDP2P_STORE_PUBLISHER,
+        &items, &count);
+    for (size_t i = 0; i < count && !rc; ++i) {
+        const redp2p_contract *c = &items[i];
+        if (c->kind == REDP2P_CONTRACT_PEER &&
+            c->phase == REDP2P_CONTRACT_AUTHENTICATING &&
+            !strcmp(c->authority, authority) &&
+            !strcmp(c->id, r->registration.id))
+            rc = redp2p_store_revoke(r->trust, REDP2P_STORE_PUBLISHER,
+                c->uid);
+    }
+    free(items);
+    return rc;
+}
+
+/**
  * Initialize the publisher's shared socket, session table and publication.
  * @return Status.
  */
@@ -1295,6 +1334,7 @@ static int publisher_start(runtime *r) {
     if (!rc && !r->management.holder)
         rc = redp2p_role_guard_open(&r->management, r->directory,
             REDP2P_STORE_PUBLISHER, r->address);
+    if (!rc) rc = recover_peer_authentication(r);
     redp2p_owner_unlock(guard);
     return rc;
 }
@@ -1336,7 +1376,8 @@ static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
             return KC_REDP2P_EINVAL;
         }
         return configure(r, pub->index, pub->id, pub->protocol,
-            pub->password, pub->max_queued_bytes, pub->connect_timeout_ms);
+            pub->password, pub->secret, pub->max_queued_bytes,
+            pub->connect_timeout_ms);
     }
     r->con = *con;
     r->capacity = 1;
@@ -1347,7 +1388,7 @@ static int role_config(runtime *r, const kc_redp2p_publisher_options_t *pub,
         r->con.bind_host = r->bind_host;
     }
     return configure(r, con->index, con->id, con->protocol,
-        NULL, con->max_queued_bytes, con->connect_timeout_ms);
+        NULL, con->secret, con->max_queued_bytes, con->connect_timeout_ms);
 }
 
 /**

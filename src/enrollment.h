@@ -11,6 +11,7 @@
 #define REDP2P_ENROLLMENT_H
 
 #include "rendezvous.h"
+#include "libpake.h"
 
 #define REDP2P_PEER_CONTEXT 16u
 
@@ -24,6 +25,11 @@ typedef struct {
     char *remote;
     char authority[264];
     const char *directory;
+    const char *secret;
+    kc_pake_t *pake;
+    uint8_t *binding;
+    size_t binding_size;
+    unsigned binding_count;
     void *guard;
     uint8_t context[REDP2P_PEER_CONTEXT];
     int resumed;
@@ -45,12 +51,14 @@ typedef struct {
  * Consumer directory is captured at store initialization; publisher uses NULL.
  * The owner serializes access to each grant and enrollment.
  * Supply the original absolute monotonic deadline, never a renewed one.
+ * Borrow the optional endpoint secret until enrollment closes.
  * Zero-initialize state and close it even if initialization fails.
  * @return Status.
  */
 int redp2p_enrollment_open(redp2p_enrollment *peer,
     const redp2p_index_target *target, redp2p_index_grant *grant,
-    const char *connection, uint64_t deadline, const char *directory);
+    const char *connection, uint64_t deadline, const char *directory,
+    const char *secret);
 
 /**
  * Drive one scoped mailbox operation and its local transition.

@@ -53,6 +53,7 @@ typedef struct kc_redp2p_bridge kc_redp2p_bridge_t;
 #define KC_REDP2P_ID_MAX 63
 #define KC_REDP2P_ENDPOINT_MAX 63
 #define KC_REDP2P_ADDRESS_MAX 327
+#define KC_REDP2P_SECRET_MAX 1024
 
 #define KC_REDP2P_REASON_REMOTE_CLOSE 1
 #define KC_REDP2P_REASON_LOCAL_CLOSE 2
@@ -318,7 +319,10 @@ typedef struct {
  * ephemeral port. The index supplies private STUN authorization and mapping
  * configuration implicitly. max_queued_bytes bounds each TCP output queue;
  * a send larger than that bound returns KC_REDP2P_ETOOBIG. Zero sizes and
- * durations select library defaults.
+ * durations select library defaults. A nonempty secret requires mutual
+ * password-authenticated peer enrollment for every connection, including
+ * resume. NULL selects public access. The secret is copied during open,
+ * never sent to the index, and limited to KC_REDP2P_SECRET_MAX bytes.
  */
 typedef struct {
     const char *index;
@@ -337,13 +341,16 @@ typedef struct {
     kc_redp2p_client_disconnect_fn disconnect;
     kc_redp2p_error_fn error;
     void *userdata;
+    const char *secret;
 } kc_redp2p_publisher_options_t;
 
 /**
  * Consumer channel configuration and callbacks. Initialize all fields to zero.
  * Protocol zero selects the advertised publisher mode; an explicit TCP or UDP
  * mode must match that publication. password is reserved and ignored;
- * leave it NULL to preserve the existing options ABI.
+ * leave it NULL. A nonempty secret requires mutual password-authenticated
+ * peer enrollment, including resume. NULL selects public access.
+ * The secret is copied during open and never sent to the index.
  * The index is an HTTPS URL or an authority with implicit HTTPS and port 443.
  * A NULL bind_host uses the wildcard address and zero bind_port selects an
  * ephemeral port. The index supplies private STUN authorization and mapping
@@ -366,6 +373,7 @@ typedef struct {
     kc_redp2p_consumer_disconnect_fn disconnect;
     kc_redp2p_error_fn error;
     void *userdata;
+    const char *secret;
 } kc_redp2p_consumer_options_t;
 
 /**

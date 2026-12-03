@@ -4696,7 +4696,7 @@ static int connection_check(int scenario, int mode) {
     if (redp2p_store_directory("redp2p-consumer", directory,
             sizeof(directory)) ||
         redp2p_connection_consumer_open(&c, cs, &target, consumer, &rc,
-            directory) ||
+            directory, NULL) ||
         c.local.mode != mode || redp2p_connection_ready(&c))
         goto done;
     rc = c.local;
@@ -4717,9 +4717,9 @@ static int connection_check(int scenario, int mode) {
     if (redp2p_publication_service(&pub, &batch) || batch.count != 1 ||
         strcmp(batch.ids[0], c.id) ||
         redp2p_connection_publisher_open(&p, ps, &pub, batch.ids[0],
-            c.expires_at) ||
+            c.expires_at, NULL) ||
         redp2p_connection_publisher_open(&duplicate, ps, &pub, batch.ids[0],
-            c.expires_at) != KC_REDP2P_EEXIST ||
+            c.expires_at, NULL) != KC_REDP2P_EEXIST ||
         p.expires_at != c.expires_at ||
         redp2p_connection_update(&p, &rp)) goto done;
     for (unsigned i = 0; i < 400; ++i) {
@@ -5020,9 +5020,9 @@ static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
         fixture_rendezvous_open(pending, target, consumer,
             pub->registration.id, 0) ||
         redp2p_enrollment_open(p, target, &pub->grant,
-            pending->connection, pending->expires_at, NULL) ||
+            pending->connection, pending->expires_at, NULL, NULL) ||
         redp2p_enrollment_open(c, target, &pending->grant,
-            pending->connection, pending->expires_at, directory) ||
+            pending->connection, pending->expires_at, directory, NULL) ||
         redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
         redp2p_enrollment_service(c) != KC_REDP2P_NOT_FOUND ||
         !c->resumed || strcmp(c->remote, uid) || strcmp(c->local, local) ||
@@ -5047,9 +5047,9 @@ static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
         fixture_rendezvous_open(pending, target, consumer,
             pub->registration.id, 0) ||
         redp2p_enrollment_open(p, target, &pub->grant,
-            pending->connection, pending->expires_at, NULL) ||
+            pending->connection, pending->expires_at, NULL, NULL) ||
         redp2p_enrollment_open(c, target, &pending->grant,
-            pending->connection, pending->expires_at, directory) ||
+            pending->connection, pending->expires_at, directory, NULL) ||
         redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
         redp2p_enrollment_service(c) != KC_REDP2P_NOT_FOUND ||
         !memcmp(c->context, context, sizeof(context))) goto done;
@@ -5130,13 +5130,13 @@ static int enrollment_case(int scenario) {
     pub.poll_at = 0;
     if (redp2p_publication_service(&pub, &batch) || batch.count != 2 ||
         redp2p_enrollment_open(&pa, &target, &pub.grant, a.connection,
-            a.expires_at, NULL) ||
+            a.expires_at, NULL, NULL) ||
         redp2p_enrollment_open(&pb, &target, &pub.grant, b.connection,
-            b.expires_at, NULL) ||
+            b.expires_at, NULL, NULL) ||
         redp2p_enrollment_open(&ca, &target, &a.grant, a.connection,
-            a.expires_at, directory) ||
+            a.expires_at, directory, NULL) ||
         redp2p_enrollment_open(&cb, &target, &b.grant, b.connection,
-            b.expires_at, other_directory) ||
+            b.expires_at, other_directory, NULL) ||
         pa.expires_at != a.expires_at || ca.expires_at != a.expires_at)
         goto done;
     redp2p_enrollment *steps[] = {&pa, &ca, &ca, &pa, &pa, &ca, &ca,
@@ -6074,7 +6074,7 @@ static int publication_pending_case(void) {
         redp2p_index_command(&target, &pub.grant, REDP2P_OP_PUNCH_POLL, "",
             NULL, 0, &body, &length) != KC_REDP2P_EAUTH ||
         redp2p_connection_publisher_open(&blocked, sessions, &pub, ids[0],
-            fixture_now() + 5000) != KC_REDP2P_EBUSY ||
+            fixture_now() + 5000, NULL) != KC_REDP2P_EBUSY ||
         redp2p_signal_cancel(&target, &pub.grant, ids[5])) goto done;
     kc_pact_free(body);
     body = NULL;

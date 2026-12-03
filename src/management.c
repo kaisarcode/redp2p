@@ -910,7 +910,8 @@ static int role_list(int role, kc_redp2p_contract_entry_t **out,
     if (!rc && n && !entries) rc = KC_REDP2P_ENOMEM;
     size_t used = 0;
     for (size_t i = 0; i < n && !rc; ++i) {
-        if (items[i].kind != contract_kind(role)) continue;
+        if (items[i].kind != contract_kind(role) ||
+            items[i].phase == REDP2P_CONTRACT_AUTHENTICATING) continue;
         rc = redp2p_role_address(items[i].id, items[i].authority,
             entries[used].address);
         if (!rc) ++used;
