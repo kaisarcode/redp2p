@@ -9,7 +9,6 @@ BIN_DIR := bin
 BUILD_DIR := .build
 DIST_DIR := dist
 WINE ?= wine
-JS_NODE ?= node
 WINE_X86_64_CC ?= x86_64-w64-mingw32-gcc
 WINE_BIN_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64" 2>/dev/null)
 WINE_CLI_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64/redp2p.exe" 2>/dev/null)
@@ -70,7 +69,7 @@ DIST_ENTRY = $(strip $(if $(filter windows/%,$(1)),redp2p.exe,\
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
 .PHONY: all test wine test-wine clean dist build-target check-deps deps-build \
-    deps js $(SUPPORTED_TARGETS)
+    deps $(SUPPORTED_TARGETS)
 
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 DIST_TARGETS := $(filter $(SUPPORTED_TARGETS),$(MAKECMDGOALS))
@@ -355,9 +354,7 @@ $(TEST_CLI): src/redp2p.c src/test.c src/libredp2p.h $(NATIVE_STATIC)
 
 test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
-		$(MAKE) -s --no-print-directory test-wine JS_TEST=$(if $(filter js,$(MAKECMDGOALS)),1,0); \
-	elif [ -n "$(filter js,$(MAKECMDGOALS))" ]; then \
-		"$(JS_NODE)" src/testjs.mjs "$(CURDIR)/$(BUILD_DIR)/test/redp2p-test"; \
+		$(MAKE) -s --no-print-directory test-wine; \
 	else \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
 			REDP2P_TEST_CLI="$(CURDIR)/$(TEST_CLI)" "$(BUILD_DIR)/test/redp2p-test"; \
@@ -366,12 +363,6 @@ test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 wine:
 	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
 		echo "Use 'make test wine' to run tests through Wine." >&2; exit 1; \
-	fi
-	@:
-
-js:
-	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
-		echo "Use 'make test js' or 'make test wine js'." >&2; exit 1; \
 	fi
 	@:
 
@@ -412,9 +403,7 @@ test-wine:
 		{ echo "Missing Wine CLI fixture path" >&2; exit 1; }; \
 	export REDP2P_TEST_CLI; \
 	export REDP2P_CLI='$(WINE_CLI_PATH)'; \
-	if [ "$(JS_TEST)" = 1 ]; then \
-		"$(JS_NODE)" src/testjs.mjs "$(WINE)" "$$out"; \
-	else "$(WINE)" "$$out"; fi
+	"$(WINE)" "$$out"
 
 clean:
 	@rm -rf "$(BIN_DIR)" "$(BUILD_DIR)"

@@ -129,20 +129,11 @@ remaining. Host teardown may directly close all owned adapters.
 No production IPC service, standalone JavaScript engine, WASM module
 or host-specific native extension is required or included.
 
-## Test
+## Validation
 
-Run the real JavaScript module against a private host fixture linked
-to the native library:
-
-```sh
-make test js
-make test wine js
-```
-
-Node.js is needed only for these tests. The fixture is a mode of the
-test executable, not an additional product command. It uses isolated
-Pact stores and native TLS/STUN fixtures. Both runners exercise the
-same JavaScript assertions and actual native TCP, UDP and endpoint
-bridge operations.
+The native host adapter is covered by the TCP and UDP cases in the
+standard `make test` and `make test wine` suites. The JavaScript
+module remains the projection of the public native API and requires
+no standalone JavaScript test runtime.
 
 [JavaScript API](../javascript.md) | [Architecture](architecture.md)

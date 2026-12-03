@@ -32,7 +32,7 @@ recorded below.
 Run from the repository checkout:
 
 ```sh
-make deps && kcs . && make all && make test && make test wine && make test js && make test wine js && make dist all
+make deps && kcs . && make all && make test && make test wine && make dist all
 ```
 
 The operator validated commit `d5ee4ad71f477ce468db3acf6108abd88ff828b5`
@@ -48,11 +48,14 @@ those dependencies.
 | make all | PASS (21 targets). |
 | make test | PASS (94 tests, zero failures). |
 | make test wine | PASS (94 tests, zero failures). |
-| make test js | PASS (five cases). |
-| make test wine js | PASS (five cases). |
+| Historical JavaScript integration (native) | PASS (five cases). |
+| Historical JavaScript integration (Wine) | PASS (five cases). |
 | make dist all | PASS (21 archives, version 0.1.0). |
 
-All 198 automated cases passed. Build and distribution targets:
+All 198 automated cases passed in that historical run, including ten
+JavaScript integration cases from the former standalone test harness.
+The current native and Wine suites include the host adapter cases.
+Build and distribution targets:
 12 Linux architectures, two Windows architectures, two macOS
 architectures, one iOS device target, two iOS simulator targets,
 and two Android architectures.

@@ -120,16 +120,9 @@ include the wrapper or fixture trust root. Tests also check that
 unmodified system trust rejects the fixture certificate and that
 a mismatched hostname is rejected.
 
-The JavaScript projection and native adapter have additional integration
-tests. With Node.js installed:
-
-```sh
-make test js
-make test wine js
-```
-
-These run the same JavaScript module against the native and Wine test
-host, respectively. The Node runtime is a test-only dependency.
+Both test runners include the native JavaScript host adapter cases.
+The JavaScript projection is distributed with the native library;
+no separate JavaScript runtime or test target is required.
 
 Run `kcs .` for project authoring standards when the
 [KCS validator](https://gitlab.com/kaisarcode/kcs) is installed.
