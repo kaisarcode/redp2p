@@ -21,6 +21,7 @@
 #endif
 
 #define OUTPUT_LIMIT (1024u * 1024u)
+#define INPUT_BUDGET 128u
 #define STUN_TIMEOUT 5000u
 #define STUN_KEEPALIVE 15000u
 #define STUN_REFRESH 60000u
@@ -29,7 +30,7 @@
 typedef struct {
     redp2p_udp_endpoint source;
     size_t size;
-    uint8_t bytes[REDP2P_UDP_MAX];
+    uint8_t bytes[];
 } datagram;
 
 struct redp2p_direct {
@@ -53,7 +54,8 @@ struct redp2p_direct {
 #endif
     size_t head;
     size_t count;
-    datagram queue[REDP2P_UDP_QUEUE];
+    size_t bytes;
+    datagram *queue[REDP2P_UDP_QUEUE];
 };
 
 /**
@@ -139,14 +141,21 @@ static void received(kc_netl_peer_t *peer, const void *data, size_t size,
     redp2p_direct *direct = context;
     if (size > REDP2P_UDP_MAX) return;
     lock(direct);
-    if (direct->count < REDP2P_UDP_QUEUE && !direct->failure) {
-        size_t index = (direct->head + direct->count) % REDP2P_UDP_QUEUE;
-        datagram *entry = &direct->queue[index];
-        if (!copy_endpoint(&entry->source, kc_netl_peer_host(peer),
-            kc_netl_peer_port(peer))) {
-            entry->size = size;
-            if (size) memcpy(entry->bytes, data, size);
-            ++direct->count;
+    size_t allocation = sizeof(datagram) + size;
+    if (direct->count < REDP2P_UDP_QUEUE && !direct->failure &&
+        allocation <= REDP2P_UDP_QUEUE_BYTES - direct->bytes) {
+        datagram *entry = malloc(allocation);
+        if (entry) {
+            if (!copy_endpoint(&entry->source, kc_netl_peer_host(peer),
+                kc_netl_peer_port(peer))) {
+                size_t index = (direct->head + direct->count) %
+                    REDP2P_UDP_QUEUE;
+                entry->size = size;
+                if (size) memcpy(entry->bytes, data, size);
+                direct->queue[index] = entry;
+                direct->bytes += allocation;
+                ++direct->count;
+            } else free(entry);
         }
     }
     unlock(direct);
@@ -336,33 +345,43 @@ int redp2p_direct_probe(redp2p_direct *direct,
 
 /**
  * Take one queued datagram and release its slot before dispatch.
- * @return Nonzero when a datagram was available.
+ * @return Owned datagram, or NULL when none is available.
  */
-static int take(redp2p_direct *direct, datagram *out, int mapping_only) {
+static datagram *take(redp2p_direct *direct, int mapping_only) {
     lock(direct);
     size_t offset = 0;
     for (; mapping_only && offset < direct->count; ++offset) {
-        datagram *entry = &direct->queue[(direct->head + offset) %
+        datagram *entry = direct->queue[(direct->head + offset) %
             REDP2P_UDP_QUEUE];
         if (kc_stun_is_message(entry->bytes, entry->size)) break;
     }
-    int available = offset < direct->count;
-    if (available) {
-        datagram *entry = &direct->queue[(direct->head + offset) %
-            REDP2P_UDP_QUEUE];
-        out->source = entry->source;
-        out->size = entry->size;
-        if (out->size) memcpy(out->bytes, entry->bytes, out->size);
+    datagram *packet = NULL;
+    if (offset < direct->count) {
+        packet = direct->queue[(direct->head + offset) % REDP2P_UDP_QUEUE];
+        direct->bytes -= sizeof(datagram) + packet->size;
         while (offset) {
             size_t to = (direct->head + offset) % REDP2P_UDP_QUEUE;
             size_t from = (direct->head + --offset) % REDP2P_UDP_QUEUE;
             direct->queue[to] = direct->queue[from];
         }
+        direct->queue[direct->head] = NULL;
         direct->head = (direct->head + 1) % REDP2P_UDP_QUEUE;
         --direct->count;
     }
     unlock(direct);
-    return available;
+    return packet;
+}
+
+/**
+ * Read the ingress queue length without consuming any datagram.
+ * @return Queued datagram count.
+ */
+size_t redp2p_direct_pending(redp2p_direct *direct) {
+    if (!direct) return 0;
+    lock(direct);
+    size_t count = direct->count;
+    unlock(direct);
+    return count;
 }
 
 /**
@@ -394,20 +413,21 @@ static int service(redp2p_direct *direct, redp2p_datagram_fn receive,
     int failure = direct->failure;
     unlock(direct);
     if (failure) return failure;
-    datagram packet;
-    for (size_t i = 0; i < REDP2P_UDP_QUEUE &&
-        take(direct, &packet, mapping_only); ++i) {
-        if (kc_stun_is_message(packet.bytes, packet.size)) {
+    for (size_t i = 0; i < INPUT_BUDGET; ++i) {
+        datagram *packet = take(direct, mapping_only);
+        if (!packet) break;
+        if (kc_stun_is_message(packet->bytes, packet->size)) {
             if (direct->stun && (!direct->authenticated ||
-                private_response(packet.bytes, packet.size))) {
-                kc_stun_endpoint_t source = {packet.source.host,
-                    packet.source.port};
+                private_response(packet->bytes, packet->size))) {
+                kc_stun_endpoint_t source = {packet->source.host,
+                    packet->source.port};
                 direct->stun_status = kc_stun_client_receive(direct->stun,
-                    &source, packet.bytes, packet.size);
+                    &source, packet->bytes, packet->size);
             }
         } else if (receive) {
-            receive(&packet.source, packet.bytes, packet.size, context);
+            receive(&packet->source, packet->bytes, packet->size, context);
         }
+        free(packet);
     }
     if (direct->stun)
         direct->stun_status = kc_stun_client_poll(direct->stun, 0);
@@ -537,6 +557,8 @@ void redp2p_direct_close(redp2p_direct *direct) {
     if (!direct) return;
     kc_netl_close(direct->net);
     kc_stun_client_close(direct->stun);
+    for (size_t i = 0; i < REDP2P_UDP_QUEUE; ++i)
+        free(direct->queue[i]);
 #ifdef _WIN32
     DeleteCriticalSection(&direct->mutex);
 #else

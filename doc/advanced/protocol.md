@@ -410,6 +410,12 @@ leaving room for the IPv6 minimum MTU of 1280 bytes (including IP and UDP
 headers). This avoids fragmentation on ordinary IPv4 and IPv6 paths.
 Application UDP datagram limits and boundaries remain unchanged.
 
+The shared UDP transport queues at most 256 received datagrams and 1 MiB
+of allocated datagram storage per socket. Storage is allocated according to
+actual datagram size. The owner processes at most 128 datagrams per service
+call. Saturation drops new datagrams rather than growing the queue without
+bound; reliable streams recover through their transport retransmissions.
+
 The ready peer retains a borrowed trust context independently of its
 index grant; the owner can retire the index rendezvous while retaining
 the peer credential. Closing a channel releases its transient context

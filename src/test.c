@@ -4559,6 +4559,91 @@ done:
     return ok && !atomic_load(&server.failed) && !atomic_load(&client.failed);
 }
 
+#define BULK_CHUNK (128u * 1024u)
+#define BULK_ROUNDS 4u
+
+typedef struct {
+    redp2p_stream *stream;
+    const char *id;
+    size_t received;
+    int failure;
+} bulk_result;
+
+/**
+ * Pass an authenticated transport segment to its bulk stream.
+ * @return void.
+ */
+static void bulk_input(const char *id, uint8_t kind, const void *data,
+    size_t size, void *context) {
+    bulk_result *result = context;
+    if (strcmp(id, result->id) || kind != REDP2P_RECORD_PAYLOAD ||
+        redp2p_stream_input(result->stream, data, size))
+        result->failure = 1;
+}
+
+/**
+ * Check every received byte against the original repeated payload.
+ * @return void.
+ */
+static void bulk_receive(unsigned event, const void *data, size_t size,
+    void *context) {
+    bulk_result *result = context;
+    if (event != REDP2P_STREAM_DATA ||
+        size > BULK_CHUNK * BULK_ROUNDS - result->received) {
+        result->failure = 1;
+        return;
+    }
+    const uint8_t *bytes = data;
+    for (size_t i = 0; i < size; ++i)
+        if (bytes[i] != (uint8_t)((result->received + i) % 251u)) {
+            result->failure = 1;
+            return;
+        }
+    result->received += size;
+}
+
+/**
+ * Transfer repeated 128 KiB writes in both directions over real UDP.
+ * @return Nonzero on success.
+ */
+static int bulk_stream_check(redp2p_connection *p, redp2p_connection *c) {
+    bulk_result a = {0}, b = {0};
+    uint8_t *payload = malloc(BULK_CHUNK);
+    unsigned rounds = 0;
+    int ok = 0;
+    a.id = p->id;
+    b.id = c->id;
+    if (!payload || redp2p_stream_open(&a.stream, p) ||
+        redp2p_stream_open(&b.stream, c)) goto done;
+    uint64_t deadline = connection_now() + 20000u;
+    while (connection_now() < deadline) {
+        uint64_t now = connection_now();
+        if (redp2p_sessions_service(p->sessions, now, bulk_input, &a) ||
+            redp2p_sessions_service(c->sessions, now, bulk_input, &b) ||
+            redp2p_stream_service(a.stream, bulk_receive, &a) ||
+            redp2p_stream_service(b.stream, bulk_receive, &b) ||
+            a.failure || b.failure) goto done;
+        if (a.received == rounds * BULK_CHUNK &&
+            b.received == rounds * BULK_CHUNK) {
+            if (rounds == BULK_ROUNDS) {
+                ok = 1;
+                break;
+            }
+            for (size_t i = 0; i < BULK_CHUNK; ++i)
+                payload[i] = (uint8_t)((rounds * BULK_CHUNK + i) % 251u);
+            if (redp2p_stream_send(a.stream, payload, BULK_CHUNK) ||
+                redp2p_stream_send(b.stream, payload, BULK_CHUNK)) goto done;
+            ++rounds;
+        }
+        pause_ms(5);
+    }
+done:
+    redp2p_stream_close(a.stream);
+    redp2p_stream_close(b.stream);
+    free(payload);
+    return ok;
+}
+
 /**
  * Receive exactly one protected application datagram on the owning runtime.
  * @return Nonzero when its boundary and contents match.
@@ -4764,7 +4849,8 @@ static int connection_check(int scenario, int mode) {
             redp2p_sessions_service(ps, now, capture_secure, &received) ||
             redp2p_sessions_service(cs, now, NULL, NULL) ||
             received.count) goto done;
-        if (scenario && scenario != 4 && p.peer.remote && c.peer.remote &&
+        if (scenario >= 1 && scenario <= 3 && p.peer.remote &&
+            c.peer.remote &&
             !p.peer.persistent && !c.peer.persistent &&
             !redp2p_connection_ready(&p) && !redp2p_connection_ready(&c)) {
             strcpy(retired, p.peer.remote);
@@ -4823,7 +4909,7 @@ static int connection_check(int scenario, int mode) {
         }
         pause_ms(10);
     }
-    if ((scenario && scenario != 4) || !ready ||
+    if ((scenario >= 1 && scenario <= 3) || !ready ||
         !redp2p_connection_ready(&p) ||
         !redp2p_connection_ready(&c) ||
         c.pending.grant.remote || p.publication ||
@@ -4840,7 +4926,8 @@ static int connection_check(int scenario, int mode) {
         goto done;
     }
     if (mode == KC_REDP2P_TCP) {
-        ok = stream_check(&p, &c);
+        ok = scenario == 5 ? bulk_stream_check(&p, &c) :
+            stream_check(&p, &c);
         goto done;
     }
     if (redp2p_connection_send(&c, REDP2P_RECORD_PAYLOAD, "proof", 5))
@@ -4923,6 +5010,14 @@ static int connection_mapping_case(void) {
  */
 static int connection_stream_case(void) {
     return connection_check(0, KC_REDP2P_TCP);
+}
+
+/**
+ * Verify sustained reliable-stream transfer in both directions.
+ * @return Nonzero on success.
+ */
+static int connection_bulk_case(void) {
+    return connection_check(5, KC_REDP2P_TCP);
 }
 
 /**
@@ -6320,6 +6415,58 @@ done:
     redp2p_direct_close(a);
     redp2p_direct_close(b);
     redp2p_direct_close(c);
+    return ok;
+}
+
+typedef struct {
+    size_t count;
+    int failure;
+} burst_result;
+
+/**
+ * Verify datagram ordering and contents after delayed owner service.
+ * @return void.
+ */
+static void capture_burst(const redp2p_udp_endpoint *source,
+    const void *data, size_t size, void *context) {
+    burst_result *result = context;
+    const uint8_t *bytes = data;
+    if (!source->port || size != 256u ||
+        bytes[0] != (uint8_t)result->count ||
+        bytes[size - 1] != (uint8_t)result->count)
+        result->failure = 1;
+    ++result->count;
+}
+
+/**
+ * Hold a full reliable-stream window before dispatch and preserve FIFO.
+ * @return Nonzero on success.
+ */
+static int direct_burst_case(void) {
+    redp2p_direct *sender = NULL, *receiver = NULL;
+    redp2p_udp_endpoint target;
+    burst_result result = {0};
+    uint8_t payload[256];
+    int ok = 0;
+    if (redp2p_direct_open(&sender, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_open(&receiver, "127.0.0.1", 0, NULL, 0) ||
+        redp2p_direct_local(receiver, &target)) goto done;
+    for (unsigned i = 0; i < 64; ++i) {
+        memset(payload, (int)i, sizeof(payload));
+        if (redp2p_direct_send(sender, &target, payload, sizeof(payload)))
+            goto done;
+    }
+    for (unsigned i = 0; i < 200 &&
+        redp2p_direct_pending(receiver) < 64; ++i) pause_ms(5);
+    if (redp2p_direct_pending(receiver) != 64 ||
+        redp2p_direct_service_mapping(receiver) ||
+        redp2p_direct_pending(receiver) != 64 ||
+        redp2p_direct_service(receiver, capture_burst, &result)) goto done;
+    ok = result.count == 64 && !result.failure &&
+        !redp2p_direct_pending(receiver);
+done:
+    redp2p_direct_close(sender);
+    redp2p_direct_close(receiver);
     return ok;
 }
 
@@ -10280,9 +10427,11 @@ int main(int argc, char **argv) {
         {"connection: obsolete candidate cancellation", connection_refresh_case},
         {"connection: revoked pending consumer mapping", connection_mapping_case},
         {"TCP: reliable stream on authenticated connection", connection_stream_case},
+        {"TCP: sustained bidirectional 128 KiB writes", connection_bulk_case},
         {"TCP: expired consent blocks queued reliable stream", consent_tcp_case},
         {"UDP: expired consent blocks datagram transmission", consent_udp_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
+        {"UDP: full-window ingress burst and FIFO dispatch", direct_burst_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
         {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},

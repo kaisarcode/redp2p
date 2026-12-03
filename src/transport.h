@@ -14,7 +14,8 @@
 #include "rate.h"
 
 #define REDP2P_UDP_MAX 65507u
-#define REDP2P_UDP_QUEUE 16u
+#define REDP2P_UDP_QUEUE 256u
+#define REDP2P_UDP_QUEUE_BYTES (1024u * 1024u)
 #define REDP2P_UDP_HOST 128u
 
 typedef struct redp2p_direct redp2p_direct;
@@ -91,6 +92,12 @@ int redp2p_direct_probe(redp2p_direct *direct,
     const redp2p_udp_endpoint *destination, const void *data, size_t size,
     redp2p_probe_attempt *attempt, const char *identity,
     uint64_t expires);
+
+/**
+ * Query the current bounded ingress queue length without draining it.
+ * @return Queued datagram count.
+ */
+size_t redp2p_direct_pending(redp2p_direct *direct);
 
 /**
  * Drive STUN and dispatch a bounded batch of untrusted datagrams.
