@@ -43,7 +43,7 @@ int redp2p_discover(const redp2p_index_target *target, const char *id,
  */
 int redp2p_rendezvous_open(redp2p_rendezvous *pending,
     const redp2p_index_target *target, kc_pact_t *trust,
-    redp2p_direct *direct, const char *id, int protocol);
+    redp2p_direct *direct, const char *id, int protocol, int has_secret);
 
 /**
  * Post one opaque signaling record using either participant's grant.

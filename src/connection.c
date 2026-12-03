@@ -160,7 +160,7 @@ int redp2p_connection_consumer_open(redp2p_connection *connection,
     connection->directory = directory;
     connection->secret = secret;
     rc = redp2p_rendezvous_open(&connection->pending, target, trust,
-        redp2p_sessions_direct(sessions), local->id, local->mode);
+        redp2p_sessions_direct(sessions), local->id, local->mode, !!secret);
     if (rc) return fail(connection, rc);
     connection->local = connection->pending.local;
     connection->expires_at = connection->pending.expires_at;
@@ -330,7 +330,9 @@ int redp2p_connection_update(redp2p_connection *connection,
     int rc = validate(&next);
     if (rc) return rc;
     if (strcmp(next.id, connection->local.id) ||
-        next.mode != connection->local.mode) return KC_REDP2P_EINVAL;
+        next.mode != connection->local.mode ||
+        next.requires_secret != connection->local.requires_secret)
+        return KC_REDP2P_EINVAL;
     uint64_t now;
     rc = clock_ms(&now);
     if (rc) return fail(connection, rc);

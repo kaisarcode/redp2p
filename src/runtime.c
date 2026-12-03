@@ -1064,7 +1064,12 @@ static void service_channels(runtime *r, int established_only) {
         if (rc && !reason) {
             reason = rc == KC_REDP2P_ETIMEOUT ?
                 KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
-            if (r->bridging) report(r, rc);
+            if (r->bridging && !r->publishing && !c->admitted &&
+                rc == KC_REDP2P_EAUTH) {
+                lock(r);
+                if (!r->failure) r->failure = rc;
+                unlock(r);
+            } else if (r->bridging) report(r, rc);
         }
         if (reason) channel_close(r, i, reason);
         if (!established_only) r->active_channel = NULL;
@@ -1221,6 +1226,7 @@ static int configure(runtime *r, const char *index, const char *id,
     if (id && *id && redp2p_id_normalize(r->registration.id, id, strlen(id)))
         return KC_REDP2P_EINVAL;
     r->registration.mode = (uint8_t)mode;
+    r->registration.requires_secret = !!secret;
     r->registration.port = 1;
     int rc = redp2p_index_target_init(&r->target, index, r->timeout);
     if (rc) return rc;
@@ -1613,6 +1619,8 @@ int kc_redp2p_bridge_open(kc_redp2p_bridge_t **out,
         redp2p_registration remote;
         rc = redp2p_discover(&r->target, r->registration.id,
             r->registration.mode, &remote);
+        if (!rc && remote.requires_secret != !!r->secret)
+            rc = KC_REDP2P_EAUTH;
         if (!rc) {
             r->registration.mode = remote.mode;
             rc = listener_open(r);

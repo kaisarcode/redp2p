@@ -420,7 +420,8 @@ static int mapping_current(const grant *g, uint64_t now) {
 static int mapping_matches(const grant *g, const redp2p_registration *r) {
     size_t reflexive = 0;
     if (strcmp(r->id, g->registration.id) ||
-        r->mode != g->registration.mode) return 0;
+        r->mode != g->registration.mode ||
+        r->requires_secret != g->registration.requires_secret) return 0;
     for (size_t i = 0; i < r->count; ++i) {
         const redp2p_candidate *candidate = &r->candidates[i];
         if (candidate->type == REDP2P_HOST) {
@@ -740,6 +741,7 @@ static int punch(kc_redp2p_index_t *idx, const char *source,
     if (!g) return KC_REDP2P_ENOMEM;
     strcpy(g->registration.id, id);
     g->registration.mode = pub->registration.mode;
+    g->registration.requires_secret = pub->registration.requires_secret;
     strcpy(g->connection, conn);
     g->owner = pub;
     strcpy(g->admission_source, source);

@@ -11,6 +11,9 @@
 #include "entropy.h"
 #include <string.h>
 
+#define SECRET_REQUIRED 0x80u
+#define MODE_MASK 0x7fu
+
 /**
  * Validate one identifier and copy its canonical ASCII representation.
  * @return Public status.
@@ -130,7 +133,8 @@ int redp2p_registration_encode(const redp2p_registration *r, uint8_t *out,
     if (!size) return KC_REDP2P_EINVAL;
     *size = 0;
     if (!r || !out || !r->port || (r->mode != KC_REDP2P_TCP &&
-        r->mode != KC_REDP2P_UDP) || r->count > REDP2P_CANDIDATES)
+        r->mode != KC_REDP2P_UDP) || r->count > REDP2P_CANDIDATES ||
+        r->requires_secret > 1)
         return KC_REDP2P_EINVAL;
     char canonical[KC_REDP2P_ID_MAX + 1];
     while (n < sizeof(r->id) && r->id[n]) ++n;
@@ -143,7 +147,7 @@ int redp2p_registration_encode(const redp2p_registration *r, uint8_t *out,
     }
     if (required > capacity) return KC_REDP2P_EFULL;
     out[0] = 1;
-    out[1] = r->mode;
+    out[1] = r->mode | (r->requires_secret ? SECRET_REQUIRED : 0);
     out[2] = (uint8_t)(r->port >> 8);
     out[3] = (uint8_t)r->port;
     out[4] = (uint8_t)n;
@@ -173,11 +177,13 @@ int redp2p_registration_decode(redp2p_registration *out,
     redp2p_registration r = {0};
     if (!out || !wire) return KC_REDP2P_EINVAL;
     if (size < 6 || size > REDP2P_INTENT_MAX || wire[0] != 1 ||
-        (wire[1] != KC_REDP2P_TCP && wire[1] != KC_REDP2P_UDP) ||
+        ((wire[1] & MODE_MASK) != KC_REDP2P_TCP &&
+        (wire[1] & MODE_MASK) != KC_REDP2P_UDP) ||
         !(wire[2] | wire[3]) || wire[4] > size - 6 ||
         redp2p_id_normalize(r.id, (const char *)wire + 6, wire[4]) ||
         wire[5] > REDP2P_CANDIDATES) return KC_REDP2P_EPROTO;
-    r.mode = wire[1];
+    r.mode = wire[1] & MODE_MASK;
+    r.requires_secret = !!(wire[1] & SECRET_REQUIRED);
     r.port = (uint16_t)((wire[2] << 8) | wire[3]);
     r.count = wire[5];
     size_t pos = 6 + wire[4];
@@ -209,11 +215,12 @@ int redp2p_intent_encode(const redp2p_registration *r, uint8_t *out,
     *size = 0;
     if (!r || !out || r->count) return KC_REDP2P_EINVAL;
     if (r->id[0]) return redp2p_registration_encode(r, out, capacity, size);
-    if (!r->port || (r->mode != KC_REDP2P_TCP && r->mode != KC_REDP2P_UDP))
+    if (!r->port || r->requires_secret > 1 ||
+        (r->mode != KC_REDP2P_TCP && r->mode != KC_REDP2P_UDP))
         return KC_REDP2P_EINVAL;
     if (capacity < 6) return KC_REDP2P_EFULL;
     out[0] = 1;
-    out[1] = r->mode;
+    out[1] = r->mode | (r->requires_secret ? SECRET_REQUIRED : 0);
     out[2] = (uint8_t)(r->port >> 8);
     out[3] = (uint8_t)r->port;
     out[4] = out[5] = 0;
@@ -229,10 +236,12 @@ int redp2p_intent_decode(redp2p_registration *out, const uint8_t *wire,
     size_t size) {
     if (!out || !wire) return KC_REDP2P_EINVAL;
     if (size == 6 && !wire[4] && !wire[5] && wire[0] == 1 &&
-        (wire[1] == KC_REDP2P_TCP || wire[1] == KC_REDP2P_UDP) &&
+        ((wire[1] & MODE_MASK) == KC_REDP2P_TCP ||
+        (wire[1] & MODE_MASK) == KC_REDP2P_UDP) &&
         (wire[2] || wire[3])) {
         *out = (redp2p_registration){0};
-        out->mode = wire[1];
+        out->mode = wire[1] & MODE_MASK;
+        out->requires_secret = !!(wire[1] & SECRET_REQUIRED);
         out->port = (uint16_t)((wire[2] << 8) | wire[3]);
         return KC_REDP2P_OK;
     }

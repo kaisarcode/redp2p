@@ -31,6 +31,7 @@ typedef struct {
     uint16_t port;
     size_t count;
     redp2p_candidate candidates[REDP2P_CANDIDATES];
+    uint8_t requires_secret;
 } redp2p_registration;
 
 /**

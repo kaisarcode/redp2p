@@ -1070,7 +1070,7 @@ static int registration_case(void) {
     const uint8_t expected[] = {1, 2, 0x12, 0x34, 2, 1, 'a', '9',
         1, 4, 0xab, 0xcd, 10, 1, 2, 3};
     redp2p_registration r = {"A9", KC_REDP2P_UDP, 0x1234, 1,
-        {{REDP2P_HOST, 4, 0xabcd, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 0xabcd, {10, 1, 2, 3}}}, 0};
     redp2p_registration parsed = {0};
     size_t size = 0;
     if (redp2p_registration_encode(&r, wire, sizeof(wire), &size) ||
@@ -1084,6 +1084,15 @@ static int registration_case(void) {
     }
     wire[size] = 0;
     if (!redp2p_registration_decode(&parsed, wire, size + 1)) return 0;
+    r.requires_secret = 1;
+    if (redp2p_registration_encode(&r, wire, sizeof(wire), &size) ||
+        wire[1] != 0x82 ||
+        redp2p_registration_decode(&parsed, wire, size) ||
+        parsed.mode != r.mode || !parsed.requires_secret) return 0;
+    wire[1] = 0xc2;
+    if (redp2p_registration_decode(&parsed, wire, size) !=
+        KC_REDP2P_EPROTO) return 0;
+    wire[1] = 0x82;
     wire[6] = 0;
     if (!redp2p_registration_decode(&parsed, wire, size)) return 0;
     return redp2p_registration_encode(&r, wire, sizeof(expected) - 1,
@@ -1131,7 +1140,7 @@ static int publication_identifier_case(void) {
  */
 static int inactive_registration_case(void) {
     const uint8_t expected[] = {1, 2, 0x12, 0x34, 2, 0, 'a', '9'};
-    redp2p_registration r = {"A9", KC_REDP2P_UDP, 0x1234, 0, {{0}}};
+    redp2p_registration r = {"A9", KC_REDP2P_UDP, 0x1234, 0, {{0}}, 0};
     redp2p_registration parsed = {0};
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t size = 0;
@@ -1165,7 +1174,7 @@ static int destination_case(void) {
     uint8_t forbidden[] = {0, 127, 224, 239, 240, 255};
     size_t size;
     redp2p_registration r = {"publisher", KC_REDP2P_TCP, 1234, 1,
-        {{REDP2P_HOST, 4, 9000, {10, 0, 0, 1}}}};
+        {{REDP2P_HOST, 4, 9000, {10, 0, 0, 1}}}, 0};
     for (size_t i = 0; i < sizeof(forbidden); ++i) {
         r.candidates[0].address[0] = forbidden[i];
         if (!redp2p_registration_encode(&r, wire, sizeof(wire), &size)) return 0;
@@ -1557,7 +1566,7 @@ static int fixture_named_index(kc_redp2p_index_t **idx,
 static int fixture_index_open(kc_redp2p_index_t **idx,
     const kc_redp2p_index_options_t *options) {
     redp2p_direct *direct = NULL;
-    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint endpoint;
     int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
     if (!rc) rc = redp2p_candidates_collect(direct, &snapshot);
@@ -1655,7 +1664,7 @@ static int fixture_rendezvous_open(redp2p_rendezvous *pending,
     redp2p_direct *direct = NULL;
     int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
     if (!rc) rc = redp2p_rendezvous_open(pending, target, trust, direct, id,
-        protocol);
+        protocol, 0);
     if (rc && !pending->direct) redp2p_direct_close(direct);
     return rc;
 }
@@ -1698,7 +1707,7 @@ static redp2p_field bytes(unsigned id, const void *data, size_t size) {
 static int enroll_begin(endpoint ep, participant *p, const char *password,
     int pow, char **confirmation) {
     uint8_t op = REDP2P_OP_REGISTER;
-    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}};
+    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}, 0};
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t length, n;
     redp2p_field args[4], parsed[3];
@@ -1936,7 +1945,7 @@ static int inactive_grant_case(void) {
     participant con = {.publication = "inactive",
         .connection = "0123456789abcdef0123456789abcdef"};
     redp2p_registration reg = {"inactive", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_REFLEXIVE, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_REFLEXIVE, 4, 12345, {10, 1, 2, 3}}}, 0};
     uint8_t generation[8] = {0, 0, 0, 0, 0, 0, 0, 1};
     uint8_t intent[REDP2P_INTENT_MAX], body[REDP2P_INTENT_MAX + 16];
     size_t length, size, count;
@@ -2193,7 +2202,7 @@ static int response_loss_case(void) {
     redp2p_index_grant pub = {0}, con = {0}, abandoned = {0};
     redp2p_direct *dp = NULL, *dc = NULL;
     redp2p_registration reg = {"retry", KC_REDP2P_UDP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     const char *id = "0123456789abcdef0123456789abcdef";
     const uint8_t post[] = {1, 7, 0, 9};
     const uint8_t take = 2, cancel = 3;
@@ -2387,7 +2396,7 @@ static int persistent_index_case(void) {
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_index_grant first = {0}, resumed = {0}, rejected = {0};
-    redp2p_registration reg = {"", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_direct *direct = NULL;
     redp2p_udp_endpoint mapping;
     char address[64], uid[KC_PACT_UID_SIZE + 1];
@@ -2492,7 +2501,7 @@ static int vip_persistence_case(void) {
     kc_redp2p_vip_t conflict = {"STORAGE", "replacement"};
     redp2p_index_target target;
     redp2p_index_grant grant = {0}, rejected = {0};
-    redp2p_registration reg = {"storage", KC_REDP2P_TCP, 12345, 0, {{0}}};
+    redp2p_registration reg = {"storage", KC_REDP2P_TCP, 12345, 0, {{0}}, 0};
     uint16_t port;
     char address[64];
     int ok = 0;
@@ -2551,7 +2560,7 @@ static int index_client_case(int proxied) {
     redp2p_index_reply *reply = malloc(sizeof(*reply));
     kc_pact_t *trust = NULL;
     redp2p_registration reg = {"client", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     redp2p_registration found;
     redp2p_field id = bytes(1, reg.id, strlen(reg.id)), field;
     void *body = NULL;
@@ -2756,7 +2765,7 @@ static int client_pow_case(void) {
     redp2p_index_grant grant = {0};
     kc_pact_t *trust = NULL;
     redp2p_registration reg = {"client", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     uint16_t port;
     char address[64];
     int ok = 0;
@@ -3003,7 +3012,7 @@ static int limits_case(void) {
     participant pub = {.publication = "limit", .connection = ""};
     uint8_t op = REDP2P_OP_REGISTER;
     uint8_t wire[REDP2P_INTENT_MAX], uid[KC_PACT_UID_SIZE] = {0};
-    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}};
+    redp2p_registration reg = {"", KC_REDP2P_TCP, 12345, 0, {{0}}, 0};
     redp2p_field args[2], control[4], punch[2];
     char connection[48];
     size_t length;
@@ -3212,7 +3221,7 @@ static int publication_case(void) {
     redp2p_index_grant a = {0}, b = {0};
     redp2p_direct *da = NULL, *db = NULL;
     redp2p_registration reg = {"lifecycle", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     const char *first = "0123456789abcdef0123456789abcdef";
     const char *second = "1123456789abcdef0123456789abcdef";
     redp2p_pending_batch batch;
@@ -3284,7 +3293,7 @@ static int publication_stale_case(void) {
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_publication pub = {0};
-    redp2p_registration reg = {"recovery", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"recovery", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], uid[KC_PACT_UID_SIZE + 1];
@@ -3329,7 +3338,7 @@ static int publication_rotation_case(void) {
     kc_pact_t *trust = NULL;
     redp2p_index_target target;
     redp2p_publication pub = {0};
-    redp2p_registration reg = {"pubrotation", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"pubrotation", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration found;
     redp2p_udp_endpoint local, after;
     redp2p_pending_batch batch;
@@ -3407,7 +3416,7 @@ static int publication_recovery_case(void) {
     redp2p_index_target target;
     redp2p_publication pub = {0}, other = {0};
     redp2p_registration reg = {"recovery", KC_REDP2P_TCP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], original[KC_PACT_UID_SIZE + 1];
@@ -3460,7 +3469,7 @@ static int consumer_rendezvous_case(void) {
     redp2p_publication pub = {0};
     redp2p_rendezvous a = {0}, b = {0}, invalid = {0};
     redp2p_registration reg = {"rendezvous", KC_REDP2P_UDP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     redp2p_registration found;
     redp2p_pending_batch batch;
     uint16_t port;
@@ -3803,7 +3812,7 @@ static int pending_abuse_check(redp2p_enrollment *sender,
     redp2p_enrollment *receiver) {
     redp2p_direct *direct = NULL, *first = NULL, *second = NULL;
     redp2p_route route = {0};
-    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint host, sources[2], selected;
     response_counter result = {sender, 0, 0, 0};
     uint8_t token[REDP2P_RECORD_TOKEN] = {0};
@@ -3876,7 +3885,7 @@ done:
 static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
     redp2p_direct *da = NULL, *db = NULL;
     redp2p_route ra = {0}, rb = {0};
-    redp2p_registration reg = {"route", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"route", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint host, ea, eb, wrong, selected;
     route_packet packet;
     uint64_t now = a->expires_at - 5000;
@@ -4667,7 +4676,7 @@ static int connection_check(int scenario, int mode) {
     redp2p_publication pub = {0};
     redp2p_connection p = {0}, c = {0}, duplicate = {0};
     redp2p_index_target target;
-    redp2p_registration rp = {"controller", mode, 1, 0, {{0}}};
+    redp2p_registration rp = {"controller", mode, 1, 0, {{0}}, 0};
     redp2p_registration rc = rp;
     redp2p_pending_batch batch;
     redp2p_udp_endpoint host, pe, ce;
@@ -4933,7 +4942,7 @@ static int entropy_check(redp2p_enrollment *a, redp2p_enrollment *b) {
     redp2p_direct *da = NULL, *db = NULL;
     redp2p_sessions *sessions = NULL;
     redp2p_route route = {0};
-    redp2p_registration ra = {"enroll", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration ra = {"enroll", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration rb = ra;
     redp2p_udp_endpoint host, destination, selected;
     route_packet packet;
@@ -5088,7 +5097,7 @@ static int enrollment_case(int scenario) {
     redp2p_rendezvous a = {0}, b = {0};
     redp2p_enrollment pa = {0}, pb = {0}, ca = {0}, cb = {0};
     redp2p_registration reg = {"enroll", KC_REDP2P_UDP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], retired[KC_PACT_UID_SIZE + 1] = {0};
@@ -5240,7 +5249,7 @@ static int protected_enrollment_case(void) {
     redp2p_rendezvous pending = {0};
     redp2p_enrollment p = {0}, c = {0};
     redp2p_registration reg = {"enroll", KC_REDP2P_UDP, 12345, 1,
-        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}};
+        {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
     redp2p_pending_batch batch;
     char address[64], directory[4096];
     char saved_p[KC_PACT_UID_SIZE + 1] = {0};
@@ -5619,8 +5628,8 @@ static int index_stun_security_case(void) {
     redp2p_index_target target;
     redp2p_index_grant a = {0}, b = {0};
     redp2p_stun_credential first = {0}, second = {0}, rotated = {0};
-    redp2p_registration ra = {"stuna", KC_REDP2P_UDP, 1, 0, {{0}}};
-    redp2p_registration rb = {"stunb", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration ra = {"stuna", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
+    redp2p_registration rb = {"stunb", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration found;
     test_socket sa = BAD_SOCKET, sb = BAD_SOCKET;
     uint8_t wire[512], reply[512], cached[512];
@@ -5767,7 +5776,7 @@ static int index_stun_entropy_case(void) {
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
     redp2p_stun_credential credential = {0}, rotated = {0};
-    redp2p_registration reg = {"stunentropy", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"stunentropy", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration found;
     test_socket fd = BAD_SOCKET;
     uint8_t wire[512], reply[512], cached[512];
@@ -5837,7 +5846,7 @@ static int index_stun_capacity_case(void) {
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
     redp2p_stun_credential credential = {0};
-    redp2p_registration reg = {"stunlimit", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"stunlimit", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     test_socket fd = BAD_SOCKET;
     uint8_t wire[512], reply[512], cached[512], first[512];
     size_t size, length, cached_size, first_size;
@@ -6013,7 +6022,7 @@ static int index_stun_loss_case(void) {
     redp2p_index_target target;
     redp2p_index_grant grant = {0};
     redp2p_stun_credential first = {0}, next = {0};
-    redp2p_registration reg = {"stunretry", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"stunretry", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration found;
     loss_fixture fixture = {0};
     test_socket fd = BAD_SOCKET;
@@ -6140,7 +6149,7 @@ static int publication_pending_case(void) {
     redp2p_index_grant consumers[6] = {0};
     redp2p_direct *direct[4] = {0};
     redp2p_stun_credential consumer = {0}, rotation = {0};
-    redp2p_registration reg = {"pending", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration reg = {"pending", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration snapshot, found;
     redp2p_pending_batch batch;
     redp2p_udp_endpoint mapping;
@@ -6437,7 +6446,7 @@ static int direct_private_stun_case(void) {
     redp2p_publication pub = {0};
     redp2p_stun_credential rotated = {0};
     redp2p_registration reg = {"privatemapping", KC_REDP2P_UDP, 1, 0,
-        {{0}}};
+        {{0}}, 0};
     redp2p_direct *peer = NULL;
     redp2p_udp_endpoint local, mapped, refreshed, after, destination;
     direct_result unexpected = {0}, received = {0};
@@ -6709,7 +6718,7 @@ done:
  */
 static int probe_transport_case(void) {
     redp2p_direct *sender = NULL, *receiver = NULL, *other = NULL;
-    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration local = {"budget", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint host, endpoint, second;
     redp2p_probe_attempt budget = {0}, bytes = {0}, expired = {0};
     direct_result result = {0}, denied = {0};
@@ -6896,7 +6905,7 @@ static int destination_policy_case(void) {
         redp2p_candidate_prefix(&c, wifi, 24) != 1 ||
         redp2p_candidate_prefix(&c, wifi, 32)) return 0;
     redp2p_direct *direct = NULL;
-    redp2p_registration local = {"policy", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration local = {"policy", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint endpoint;
     redp2p_udp_endpoint loopback = {"127.0.0.1", 1234};
     redp2p_udp_endpoint multicast = {"224.0.0.1", 1234};
@@ -6920,7 +6929,7 @@ static int candidate_collect_case(void) {
     redp2p_direct *direct = NULL;
     redp2p_udp_endpoint local;
     redp2p_registration r = {"candidate", KC_REDP2P_UDP, 1, 1,
-        {{REDP2P_HOST, 4, 1, {10, 0, 0, 1}}}};
+        {{REDP2P_HOST, 4, 1, {10, 0, 0, 1}}}, 0};
     uint8_t wire[REDP2P_INTENT_MAX];
     size_t size = 0;
     int ok = 0;
@@ -7000,7 +7009,7 @@ static int session_dispatch_case(void) {
     uint8_t legacy[36] = {0x80, 0x52, 1, 2};
     redp2p_direct *direct = NULL;
     redp2p_sessions *sessions = NULL;
-    redp2p_registration remote = {"session", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration remote = {"session", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint source, route;
     redp2p_candidate_paths paths;
     int ok = 0;
@@ -7061,7 +7070,7 @@ static int session_punch_case(void) {
     static const char second[] = "fedcba9876543210fedcba9876543210";
     redp2p_direct *pub = NULL, *a = NULL, *b = NULL;
     redp2p_sessions *publisher = NULL, *one = NULL, *two = NULL;
-    redp2p_registration rp = {"session", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration rp = {"session", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_registration ra = rp, rb = rp;
     redp2p_udp_endpoint host, pa, pb, route;
     redp2p_candidate_paths paths;
@@ -7200,7 +7209,7 @@ static int mapping_maintenance_case(void) {
     redp2p_udp_endpoint local, after;
     redp2p_candidate_state state = {0}, disabled = {0};
     redp2p_registration registration = {"mapping", KC_REDP2P_UDP, 1, 0,
-        {{0}}};
+        {{0}}, 0};
     redp2p_registration host = registration;
     mapping_fixture fixture = {0};
     char authority[REDP2P_UDP_HOST + 6];
@@ -9571,7 +9580,7 @@ static int cli_manage(const char *role, const char *target, const char *id,
  */
 static int process_stun(char value[300]) {
     redp2p_direct *direct = NULL;
-    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint endpoint;
     int rc = redp2p_direct_open(&direct, NULL, 0, NULL, 0);
     if (!rc) rc = redp2p_candidates_collect(direct, &snapshot);
@@ -9907,7 +9916,7 @@ static int script_open(kc_redp2p_js_t **out, int role, int publishing,
     kc_redp2p_consumer_options_t con = {0};
     kc_redp2p_bridge_options_t bridge = {0};
     redp2p_direct *direct = NULL;
-    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}};
+    redp2p_registration snapshot = {"fixture", KC_REDP2P_UDP, 1, 0, {{0}}, 0};
     redp2p_udp_endpoint mapping;
     char address[64];
     options.role = role;

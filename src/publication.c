@@ -287,6 +287,7 @@ int redp2p_publication_update(redp2p_publication *pub,
     if (rc) return rc;
     if (!redp2p_id_equal(pub->registration.id, registration->id) ||
         pub->registration.mode != registration->mode ||
+        pub->registration.requires_secret != registration->requires_secret ||
         pub->registration.port != registration->port) return KC_REDP2P_EINVAL;
     redp2p_registration current = pub->registration;
     rc = redp2p_candidates_collect(pub->direct, &current);

@@ -204,7 +204,7 @@ int redp2p_signal_cancel(const redp2p_index_target *target,
  */
 int redp2p_rendezvous_open(redp2p_rendezvous *pending,
     const redp2p_index_target *target, kc_pact_t *trust,
-    redp2p_direct *direct, const char *id, int protocol) {
+    redp2p_direct *direct, const char *id, int protocol, int has_secret) {
     if (!pending || !target || !trust || !direct || !target->timeout ||
         pending->grant.remote || pending->active) return KC_REDP2P_EINVAL;
     memset(pending, 0, sizeof(*pending));
@@ -217,6 +217,8 @@ int redp2p_rendezvous_open(redp2p_rendezvous *pending,
     int rc = remaining(pending);
     if (!rc) rc = redp2p_discover(&pending->target, id, protocol,
         &pending->publisher);
+    if (!rc && pending->publisher.requires_secret != !!has_secret)
+        rc = KC_REDP2P_EAUTH;
     if (!rc) rc = connection_id(pending->connection);
     if (!rc) rc = remaining(pending);
     if (!rc) rc = redp2p_index_enroll(&pending->target, trust,
