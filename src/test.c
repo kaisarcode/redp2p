@@ -9804,6 +9804,121 @@ static int process_tcp_receive(test_socket fd, const void *data, size_t size) {
     return recv(fd, (char *)buf, 1, 0) == 0;
 }
 
+typedef struct {
+    test_socket fd;
+    const uint8_t *data;
+    size_t size;
+    int ok;
+} bridge_bulk_job;
+
+/**
+ * Feed a burst larger than the bridge queues, ending with ordered EOF.
+ * @return Platform thread result.
+ */
+static THREAD_RESULT bridge_bulk_send(void *context) {
+    bridge_bulk_job *job = context;
+    job->ok = process_tcp_send(job->fd, job->data, job->size);
+    return 0;
+}
+
+/**
+ * Exercise bounded TCP bridges with a burst and a delayed local reader.
+ * @return Nonzero on success.
+ */
+static int bridge_bulk_case(void) {
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_bridge_t *pub = NULL, *con = NULL;
+    kc_netl_t *service = NULL;
+    kc_netl_options_t local = {0};
+    kc_netl_endpoint_t endpoint = {0};
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    kc_redp2p_bridge_options_t bridge = {0};
+    bridge_echo_result echo = {0};
+    test_socket fd = BAD_SOCKET;
+    test_thread sender;
+    int started = 0, ok = 0;
+    char address[64];
+    uint16_t port = 0;
+    const size_t size = 1024u * 1024u;
+    uint8_t *data = malloc(size);
+    bridge_bulk_job job = {BAD_SOCKET, data, size, 0};
+    if (!data || public_index(&idx, address)) goto done;
+    for (size_t i = 0; i < size; ++i) data[i] = (uint8_t)(i ^ (i >> 8));
+    local.host = "127.0.0.1";
+    local.protocol = KC_NETL_TCP;
+    local.tcp_mode = KC_NETL_TCP_LISTEN;
+    local.directional = 1;
+    local.connect = bridge_echo_connect;
+    local.remote_eof = bridge_echo_eof;
+    if (kc_netl_open(&service, &local, bridge_echo_receive, NULL,
+        bridge_echo_error, &echo) || kc_netl_local(service, &endpoint))
+        goto done;
+    p.index = c.index = address;
+    p.id = c.id = "bridge";
+    p.password = "fixture";
+    p.protocol = c.protocol = KC_REDP2P_TCP;
+    p.max_queued_bytes = c.max_queued_bytes = 16384u;
+    p.error = c.error = bridge_echo_error;
+    p.userdata = c.userdata = &echo;
+    bridge.publisher = &p;
+    bridge.port = endpoint.port;
+    if (!use_store("publisher") || kc_redp2p_bridge_open(&pub, &bridge))
+        goto done;
+    bridge.publisher = NULL;
+    bridge.consumer = &c;
+    bridge.port = 0;
+    if (!use_store("consumer") || kc_redp2p_bridge_open(&con, &bridge) ||
+        kc_redp2p_bridge_port(con, &port)) goto done;
+    fd = dial(port);
+    if (fd == BAD_SOCKET) goto done;
+#ifdef _WIN32
+    DWORD timeout = 20000;
+#else
+    struct timeval timeout = {20, 0};
+#endif
+    int small = 8192;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+        sizeof(timeout)) || setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
+        (const char *)&timeout, sizeof(timeout)) ||
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&small,
+        sizeof(small))) goto done;
+    job.fd = fd;
+    if (!start_thread(&sender, bridge_bulk_send, &job)) goto done;
+    started = 1;
+    pause_ms(500);
+    if (!process_tcp_receive(fd, data, size)) goto done;
+    join_thread(&sender);
+    started = 0;
+    if (!job.ok || kc_redp2p_bridge_status(con) ||
+        kc_redp2p_bridge_status(pub) || atomic_load(&echo.failure)) goto done;
+    close_socket(fd);
+    fd = dial(port);
+    if (fd == BAD_SOCKET) goto done;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
+        sizeof(timeout)) || !process_tcp_send(fd, "next", 4) ||
+        !process_tcp_receive(fd, "next", 4) ||
+        kc_redp2p_bridge_status(con) || kc_redp2p_bridge_status(pub) ||
+        atomic_load(&echo.failure)) goto done;
+    ok = 1;
+done:
+    if (started) {
+#ifdef _WIN32
+        shutdown(fd, SD_BOTH);
+#else
+        shutdown(fd, SHUT_RDWR);
+#endif
+        join_thread(&sender);
+    }
+    if (fd != BAD_SOCKET) close_socket(fd);
+    kc_redp2p_bridge_close(con);
+    kc_redp2p_bridge_close(pub);
+    kc_netl_close(service);
+    kc_redp2p_index_close(idx);
+    free(data);
+    return ok;
+}
+
 /**
  * Reject missing secrets early and release a rejected consumer listener.
  * @return Nonzero on success.
@@ -10465,6 +10580,8 @@ int main(int argc, char **argv) {
         {"management: interrupted deletion and concurrent instance removal",
             interrupted_deletion_case},
         {"bridge: concurrent TCP peers and directional EOF", public_bridge_tcp_case},
+        {"bridge: sustained TCP pressure and subsequent listener reuse",
+            bridge_bulk_case},
         {"bridge: concurrent UDP peers and datagram boundaries", public_bridge_udp_case},
         {"bridge: early secret rejection and automatic listener release",
             bridge_secret_rejection_case},

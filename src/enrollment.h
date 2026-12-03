@@ -38,6 +38,7 @@ typedef struct {
     unsigned phase;
     unsigned role;
     int failure;
+    int secret_rejected;
     uint64_t sent;
     uint64_t received;
     uint64_t replay;

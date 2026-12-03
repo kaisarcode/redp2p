@@ -8,6 +8,7 @@
  */
 
 #include "stream.h"
+#include "byte-queue.h"
 #include "librstrm.h"
 #include <stdlib.h>
 #include <string.h>
@@ -17,16 +18,16 @@
 #include <pthread.h>
 #endif
 
-#define STREAM_OUTPUT 4u
 #define STREAM_QUEUE_BYTES (1024u * 1024u)
 #define STREAM_QUEUE_COUNT 1024u
 #define STREAM_BUDGET 64u
 #define STREAM_INPUT_MAX 1200u
+#define STREAM_READ_BYTES (256u * 1024u)
+#define STREAM_READ_CHUNK 32768u
 
 typedef struct stream_event {
     struct stream_event *next;
     size_t size;
-    unsigned kind;
     uint8_t data[];
 } stream_event;
 
@@ -42,7 +43,12 @@ struct redp2p_stream {
     stream_event *tail;
     size_t bytes;
     size_t count;
+    redp2p_byte_queue incoming;
+    int manual_credit;
     int failure;
+    int remote_eof;
+    int ended;
+    int eof_delivered;
     int disconnected;
 };
 
@@ -110,23 +116,21 @@ static int failure(redp2p_stream *stream) {
 }
 
 /**
- * Copy a worker callback into the bounded runtime event queue.
- * @return Status; saturation is a terminal association error.
+ * Queue an emitted datagram. Saturation is ordinary transport loss.
+ * @return Zero when accepted or dropped for reliable retransmission.
  */
-static int enqueue(redp2p_stream *stream, unsigned kind,
-    const void *data, size_t size) {
+static int output(const void *data, size_t size, void *context) {
+    redp2p_stream *stream = context;
     lock(stream);
     int rc = stream->failure;
-    if (!rc && (size > STREAM_QUEUE_BYTES - stream->bytes ||
-        stream->count == STREAM_QUEUE_COUNT)) rc = KC_REDP2P_EFULL;
-    if (!rc) {
+    if (!rc && size <= STREAM_QUEUE_BYTES - stream->bytes &&
+        stream->count < STREAM_QUEUE_COUNT) {
         stream_event *event = malloc(sizeof(*event) + size);
         if (!event) rc = KC_REDP2P_ENOMEM;
         else {
             event->next = NULL;
             event->size = size;
-            event->kind = kind;
-            if (size) memcpy(event->data, data, size);
+            memcpy(event->data, data, size);
             if (stream->tail) stream->tail->next = event;
             else stream->head = event;
             stream->tail = event;
@@ -140,36 +144,41 @@ static int enqueue(redp2p_stream *stream, unsigned kind,
 }
 
 /**
- * Copy an emitted reliable-stream datagram for owner-side protection.
- * @return Zero when accepted by the owner queue.
- */
-static int output(const void *data, size_t size, void *context) {
-    return enqueue(context, STREAM_OUTPUT, data, size);
-}
-
-/**
- * Queue ordered received bytes without calling application code.
+ * Store ordered bytes in the reserved receive-credit window.
  * @return void.
  */
 static void received(const void *data, size_t size, void *context) {
-    (void)enqueue(context, REDP2P_STREAM_DATA, data, size);
+    redp2p_stream *stream = context;
+    lock(stream);
+    if (!stream->failure)
+        stream->failure = redp2p_byte_queue_append(&stream->incoming,
+            data, size);
+    unlock(stream);
 }
 
 /**
- * Queue remote EOF after the preceding ordered bytes.
+ * Record remote EOF after all preceding data.
  * @return void.
  */
 static void eof(void *context) {
-    (void)enqueue(context, REDP2P_STREAM_EOF, NULL, 0);
+    redp2p_stream *stream = context;
+    lock(stream);
+    stream->remote_eof = 1;
+    unlock(stream);
 }
 
 /**
- * Publish the final connection outcome after all earlier stream events.
+ * Publish final outcome after all earlier worker callbacks.
  * @return void.
  */
 static void disconnected(int rc, void *context) {
-    if (rc) (void)failed(context, status(rc));
-    else (void)enqueue(context, REDP2P_STREAM_DISCONNECT, NULL, 0);
+    redp2p_stream *stream = context;
+    if (rc) (void)failed(stream, status(rc));
+    else {
+        lock(stream);
+        stream->ended = 1;
+        unlock(stream);
+    }
 }
 
 /**
@@ -195,14 +204,39 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     stream->connection = connection;
     kc_rstrm_options_t options = {0};
     options.mtu = redp2p_record_stream_mtu(&connection->peer);
-    int rc = status(kc_rstrm_open(&stream->reliable, &options, received,
+    int rc = redp2p_byte_queue_open(&stream->incoming, STREAM_READ_BYTES);
+    if (!rc) rc = status(kc_rstrm_open(&stream->reliable, &options, received,
         output, eof, disconnected, stream));
+    if (!rc) rc = status(kc_rstrm_set_read_credit(stream->reliable,
+        stream->incoming.capacity));
     if (rc) {
         redp2p_stream_close(stream);
         return rc;
     }
     *out = stream;
     return KC_REDP2P_OK;
+}
+
+/**
+ * Limit receive credit before input and make the owner replenish it.
+ * @return Status.
+ */
+int redp2p_stream_limit(redp2p_stream *stream, size_t bytes) {
+    if (!stream || !bytes) return KC_REDP2P_EINVAL;
+    if (bytes > stream->incoming.capacity) bytes = stream->incoming.capacity;
+    int rc = status(kc_rstrm_set_read_credit(stream->reliable, bytes));
+    if (!rc) stream->manual_credit = 1;
+    return rc;
+}
+
+/**
+ * Restore credit after downstream acceptance.
+ * @return Status.
+ */
+int redp2p_stream_grant(redp2p_stream *stream, size_t bytes) {
+    if (!stream) return KC_REDP2P_EINVAL;
+    int rc = status(kc_rstrm_grant_read(stream->reliable, bytes));
+    return rc == KC_REDP2P_ECLOSED ? failure(stream) : rc;
 }
 
 /**
@@ -249,29 +283,50 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
             if (!stream->head) stream->tail = NULL;
         }
         unlock(stream);
-        if (!event) return rc;
-        if (event->kind == STREAM_OUTPUT) {
-            rc = redp2p_connection_send(stream->connection,
-                REDP2P_RECORD_PAYLOAD, event->data, event->size);
-            if (rc == KC_REDP2P_EBUSY) {
-                lock(stream);
-                event->next = stream->head;
-                stream->head = event;
-                if (!stream->tail) stream->tail = event;
-                unlock(stream);
-                return KC_REDP2P_OK;
-            }
-        } else if (event->kind == REDP2P_STREAM_DISCONNECT) {
-            stream->disconnected = 1;
-            receive(event->kind, event->data, event->size, context);
-        } else if (!stream->disconnected)
-            receive(event->kind, event->data, event->size, context);
+        if (rc) return rc;
+        if (!event) break;
+        rc = redp2p_connection_send(stream->connection,
+            REDP2P_RECORD_PAYLOAD, event->data, event->size);
+        if (rc == KC_REDP2P_EBUSY) {
+            lock(stream);
+            event->next = stream->head;
+            stream->head = event;
+            if (!stream->tail) stream->tail = event;
+            unlock(stream);
+            break;
+        }
         lock(stream);
         stream->bytes -= event->size;
         --stream->count;
         unlock(stream);
         free(event);
         if (rc) return failed(stream, rc);
+    }
+    for (unsigned i = 0; i < STREAM_BUDGET; ++i) {
+        const uint8_t *data;
+        lock(stream);
+        int rc = stream->failure;
+        size_t size = redp2p_byte_queue_peek(&stream->incoming, &data);
+        int eof = !size && stream->remote_eof && !stream->eof_delivered;
+        int end = !size && !eof && stream->ended && !stream->head &&
+            !stream->disconnected;
+        if (eof) stream->eof_delivered = 1;
+        if (end) stream->disconnected = 1;
+        unlock(stream);
+        if (rc) return rc;
+        if (size) {
+            if (size > STREAM_READ_CHUNK) size = STREAM_READ_CHUNK;
+            receive(REDP2P_STREAM_DATA, data, size, context);
+            lock(stream);
+            redp2p_byte_queue_pop(&stream->incoming, size);
+            unlock(stream);
+            if (!stream->manual_credit) {
+                rc = redp2p_stream_grant(stream, size);
+                if (rc) return failed(stream, rc);
+            }
+        } else if (eof) receive(REDP2P_STREAM_EOF, NULL, 0, context);
+        else if (end) receive(REDP2P_STREAM_DISCONNECT, NULL, 0, context);
+        else break;
     }
     return failure(stream);
 }
@@ -294,6 +349,7 @@ int redp2p_stream_shutdown(redp2p_stream *stream) {
 void redp2p_stream_close(redp2p_stream *stream) {
     if (!stream) return;
     kc_rstrm_close(stream->reliable);
+    redp2p_byte_queue_close(&stream->incoming);
     while (stream->head) {
         stream_event *event = stream->head;
         stream->head = event->next;

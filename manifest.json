@@ -25,7 +25,7 @@
     },
     "libnetl": {
       "repository": "https://gitlab.com/kaisarcode/libnetl.c.git",
-      "ref": "v1.3.0",
+      "ref": "v1.4.0",
       "path": "lib/kaisarcode/libnetl.c"
     },
     "libpake": {
@@ -45,7 +45,7 @@
     },
     "librstrm": {
       "repository": "https://gitlab.com/kaisarcode/librstrm.c.git",
-      "ref": "v1.1.0",
+      "ref": "v1.2.0",
       "path": "lib/kaisarcode/librstrm.c"
     },
     "libstun": {

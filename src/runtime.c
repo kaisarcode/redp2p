@@ -13,6 +13,7 @@
 #include "runtime.h"
 #include "connection.h"
 #include "stream.h"
+#include "byte-queue.h"
 #include "libnetl.h"
 #include "management.h"
 #include <stdio.h>
@@ -73,6 +74,8 @@ struct kc_redp2p_client {
     uint16_t port;
     queue outgoing;
     queue incoming;
+    redp2p_byte_queue tcp_outgoing;
+    redp2p_byte_queue tcp_incoming;
     size_t rejected;
     uint64_t activity;
     int started;
@@ -299,6 +302,22 @@ static void channel_fail(kc_redp2p_client_t *c, int rc) {
 }
 
 /**
+ * Reserve local TCP input capacity before the first socket read.
+ * The runtime lock is held by the connection callback.
+ * @return void.
+ */
+static void bridge_tcp_peer(kc_redp2p_client_t *c, kc_netl_peer_t *peer) {
+    c->peer = peer;
+    int rc = redp2p_byte_queue_open(&c->tcp_outgoing, c->owner->limit);
+    if (!rc) rc = net_status(kc_netl_peer_set_read_credit(peer,
+        c->tcp_outgoing.capacity));
+    if (rc) {
+        channel_fail(c, rc);
+        kc_netl_peer_abort(peer);
+    }
+}
+
+/**
  * Copy local service or listener input into the matching outgoing queue.
  * @return void.
  */
@@ -307,7 +326,9 @@ static void local_input(kc_redp2p_client_t *c, const void *data, size_t size) {
     if (c->reason || c->failure || c->write_closed) return;
     if (r->registration.mode == KC_REDP2P_UDP && size > REDP2P_RECORD_MAX)
         return;
-    int rc = append(&c->outgoing, r->limit, data, size);
+    int rc = r->registration.mode == KC_REDP2P_TCP ?
+        redp2p_byte_queue_append(&c->tcp_outgoing, data, size) :
+        append(&c->outgoing, r->limit, data, size);
     if (rc && (r->registration.mode == KC_REDP2P_TCP ||
         rc == KC_REDP2P_ENOMEM)) channel_fail(c, rc);
     c->activity = now_ms();
@@ -320,7 +341,7 @@ static void local_input(kc_redp2p_client_t *c, const void *data, size_t size) {
 static void service_connect(kc_netl_peer_t *peer, void *context) {
     kc_redp2p_client_t *c = context;
     lock(c->owner);
-    c->peer = peer;
+    bridge_tcp_peer(c, peer);
     unlock(c->owner);
 }
 
@@ -395,7 +416,7 @@ static void listener_connect(kc_netl_peer_t *peer, void *context) {
     runtime *r = context;
     lock(r);
     kc_redp2p_client_t *c = reserve(r);
-    if (c) c->peer = peer;
+    if (c) bridge_tcp_peer(c, peer);
     else kc_netl_peer_abort(peer);
     unlock(r);
 }
@@ -625,6 +646,10 @@ static int admit(kc_redp2p_client_t *c) {
     int rc = KC_REDP2P_OK;
     if (c->connection.local.mode == KC_REDP2P_TCP)
         rc = redp2p_stream_open(&c->stream, &c->connection);
+    if (!rc && r->bridging && c->stream) {
+        rc = redp2p_byte_queue_open(&c->tcp_incoming, r->limit);
+        if (!rc) rc = redp2p_stream_limit(c->stream, r->limit);
+    }
     if (!rc && r->bridging && r->publishing) rc = service_open(c);
     if (rc) return rc;
     lock(r);
@@ -710,7 +735,7 @@ static void stream_event(unsigned event, const void *data, size_t size,
     if (live && event == REDP2P_STREAM_EOF) c->remote_eof = 1;
     if (live && event == REDP2P_STREAM_DISCONNECT) c->stream_ended = 1;
     if (live && r->bridging && event == REDP2P_STREAM_DATA) {
-        int rc = append(&c->incoming, r->limit, data, size);
+        int rc = redp2p_byte_queue_append(&c->tcp_incoming, data, size);
         if (rc) channel_fail(c, rc);
     }
     unlock(r);
@@ -720,11 +745,49 @@ static void stream_event(unsigned event, const void *data, size_t size,
 }
 
 /**
+ * Drain local TCP input into the reliable stream and restore read credit.
+ * @return Status.
+ */
+static int bridge_tcp_send(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
+        const uint8_t *data;
+        lock(r);
+        int live = !c->reason && !c->failure && !r->stop;
+        size_t size = redp2p_byte_queue_peek(&c->tcp_outgoing, &data);
+        int shutdown = live && !size && c->write_closed &&
+            !c->shutdown_sent;
+        unlock(r);
+        if (!live) return KC_REDP2P_OK;
+        if (shutdown) {
+            int rc = redp2p_stream_shutdown(c->stream);
+            if (!rc) c->shutdown_sent = 1;
+            return rc;
+        }
+        if (!size) break;
+        if (size > IO_CHUNK) size = IO_CHUNK;
+        int rc = redp2p_stream_send(c->stream, data, size);
+        if (rc == KC_REDP2P_EBUSY) break;
+        if (rc) return rc;
+        lock(r);
+        redp2p_byte_queue_pop(&c->tcp_outgoing, size);
+        if (c->peer && !c->write_closed && !c->reason && !c->failure) {
+            rc = net_status(kc_netl_peer_grant_read(c->peer, size));
+            if (rc == KC_REDP2P_ECLOSED) rc = KC_REDP2P_OK;
+        }
+        unlock(r);
+        if (rc) return rc;
+    }
+    return KC_REDP2P_OK;
+}
+
+/**
  * Transfer accepted output in bounded chunks on the runtime owner.
  * @return Status.
  */
 static int send_queue(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
+    if (r->bridging && c->stream) return bridge_tcp_send(c);
     for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
         lock(r);
         packet *p = c->outgoing.head;
@@ -779,16 +842,16 @@ static int local_output(kc_redp2p_client_t *c) {
                 unlock(r);
                 return KC_REDP2P_OK;
             }
-            if (p) {
-                size_t n = p->size - p->offset;
+            const uint8_t *data;
+            size_t n = redp2p_byte_queue_peek(&c->tcp_incoming, &data);
+            had_data = n != 0;
+            if (n) {
                 if (n > IO_CHUNK) n = IO_CHUNK;
-                if (n > r->limit) n = r->limit;
-                rc = net_status(kc_netl_peer_send(c->peer,
-                    p->data + p->offset, n));
+                rc = net_status(kc_netl_peer_send(c->peer, data, n));
                 if (rc == KC_REDP2P_EBUSY) c->local_blocked = 1;
                 if (!rc) {
-                    p->offset += n;
-                    if (p->offset == p->size) pop(&c->incoming);
+                    redp2p_byte_queue_pop(&c->tcp_incoming, n);
+                    rc = redp2p_stream_grant(c->stream, n);
                 }
             } else if (c->remote_eof && !c->local_shutdown) {
                 rc = net_status(kc_netl_peer_shutdown_write(c->peer));
@@ -845,7 +908,7 @@ static int channel_service(kc_redp2p_client_t *c) {
     if (!rc && c->stream_ended) {
         lock(r);
         if (!c->reason && !c->failure &&
-            (!r->bridging || (c->local_ended && !c->incoming.head))) {
+            (!r->bridging || (c->local_ended && !c->tcp_incoming.size))) {
             c->graceful = 1;
             c->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
         }
@@ -906,6 +969,8 @@ static void channel_close(runtime *r, size_t i, int reason) {
     r->clients[i] = NULL;
     clear(&c->outgoing);
     clear(&c->incoming);
+    redp2p_byte_queue_close(&c->tcp_outgoing);
+    redp2p_byte_queue_close(&c->tcp_incoming);
     unlock(r);
     free(c);
 }
@@ -1065,7 +1130,7 @@ static void service_channels(runtime *r, int established_only) {
             reason = rc == KC_REDP2P_ETIMEOUT ?
                 KC_REDP2P_REASON_TIMEOUT : KC_REDP2P_REASON_TRANSPORT_FAILURE;
             if (r->bridging && !r->publishing && !c->admitted &&
-                rc == KC_REDP2P_EAUTH) {
+                rc == KC_REDP2P_EAUTH && c->connection.peer.secret_rejected) {
                 lock(r);
                 if (!r->failure) r->failure = rc;
                 unlock(r);

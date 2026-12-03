@@ -35,6 +35,18 @@ typedef void (*redp2p_stream_fn)(unsigned event, const void *data,
 int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection);
 
 /**
+ * Limit delivery before supplying input, using explicit owner credit.
+ * @return Status.
+ */
+int redp2p_stream_limit(redp2p_stream *stream, size_t bytes);
+
+/**
+ * Replenish credit after downstream consumption.
+ * @return Status.
+ */
+int redp2p_stream_grant(redp2p_stream *stream, size_t bytes);
+
+/**
  * Queue ordered application bytes through librstrm.
  * @return Status; EBUSY means temporary output saturation.
  */

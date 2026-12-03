@@ -510,7 +510,10 @@ static int pake_verify(redp2p_enrollment *peer, const uint8_t *tag) {
     erase(key, sizeof(key));
     kc_pake_close(peer->pake);
     peer->pake = NULL;
-    if (rc != KC_PAKE_OK) return KC_REDP2P_EAUTH;
+    if (rc != KC_PAKE_OK) {
+        peer->secret_rejected = 1;
+        return KC_REDP2P_EAUTH;
+    }
     return peer->resumed ? KC_REDP2P_OK :
         redp2p_store_authenticated(peer->trust, store_role(peer),
             peer->remote);

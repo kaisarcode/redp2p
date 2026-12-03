@@ -66,7 +66,8 @@ set(KC_SOURCES src/libredp2p.c src/registration.c src/protocol.c
     src/listener.c src/control.c src/index.c src/index-client.c src/publication.c
     src/rendezvous.c src/transport.c src/candidate.c src/session.c
     src/enrollment.c src/record.c src/route.c src/connection.c src/rate.c
-    src/entropy.c src/stream.c src/runtime.c src/libredp2p-js.c src/store.c
+    src/entropy.c src/byte-queue.c src/stream.c src/runtime.c
+    src/libredp2p-js.c src/store.c
     src/ownership.c src/management.c)
 
 set(KC_CORE_LIB "${CMAKE_CURRENT_BINARY_DIR}/libredp2p-core.a")

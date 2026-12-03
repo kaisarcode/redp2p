@@ -416,6 +416,17 @@ actual datagram size. The owner processes at most 128 datagrams per service
 call. Saturation drops new datagrams rather than growing the queue without
 bound; reliable streams recover through their transport retransmissions.
 
+TCP bridges reserve bounded byte queues and propagate read credit from the
+local TCP socket to the reliable stream and from that stream to the local
+destination. Local socket reads stop when outgoing capacity is exhausted.
+Reliable delivery stops when downstream receive credit is exhausted, so KCP
+retains remaining records in its bounded receive window. Capacity is restored
+only after the next layer accepts bytes. Byte queues preserve ordered data
+independently of callback boundaries. Saturated UDP output may discard
+datagrams for reliable retransmission. EOF and channel cleanup remain ordered;
+a canceled rendezvous does not close an independent consumer listener. Only
+explicit shared-secret confirmation failure is fatal to that listener.
+
 The ready peer retains a borrowed trust context independently of its
 index grant; the owner can retire the index rendezvous while retaining
 the peer credential. Closing a channel releases its transient context
