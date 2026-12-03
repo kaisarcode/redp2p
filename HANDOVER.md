@@ -2,10 +2,11 @@
 
 ## Current objective
 
-Resolve TCP bridge throughput degradation and connection termination under
-load. Preserve bounded resource use, authenticated direct routes, consent
-deadlines, the existing public API and the wire protocol. Work on the
-`slave` branch. Do not publish a new REDP2P release until validated.
+Reduce TCP feedback delay, starting with the measured libnetl UDP
+output wakeup gap. Preserve bounded resource use, authenticated direct
+routes, consent deadlines, the public API and wire protocol. Work on
+`slave`. Any implementation change in a dependency needs separate
+authorization.
 
 ## Repository state
 
@@ -14,7 +15,10 @@ deadlines, the existing public API and the wire protocol. Work on the
     suites passed 100 tests each on 2026-12-03, including the sustained TCP
     pressure and listener reuse regression. KCS, all 21 builds and all
     21 distributions passed.
-- Live throughput validation of the new integration remains pending.
+- The live diagnostic checkpoint is `b7e91169025624b5e28ae5a476d025becdb43785`;
+    the installed RTX peers and a scratch native rebuild matched byte for
+    byte. See [Performance diagnosis](PERFORMANCE.md) for the measurements,
+    dependency commits, and remaining gaps.
 - libnetl v1.4.0 and librstrm v1.2.0 have been validated, pushed and tagged
     by the operator. Their new versions are pinned in the REDP2P manifest.
 - No separate JavaScript test target is required. Native adapter coverage
@@ -50,10 +54,10 @@ L15:
 redp2p con w476uv9p@index.redp2p.com --tcp 5203
 ```
 
-The same-host consumer on RTX uses port 5204. It terminated during
-the unlimited throughput test and must be restarted before reuse.
-Check and stop any surviving old processes before installing and
-starting the updated binaries. Retain the same publication identity.
+The same-host consumer on RTX uses port 5204. Both existing RTX
+peers survived the diagnostic runs. Port 5202 needs a dedicated
+iperf3 server; the diagnostic instance was temporary. Retain the
+publication identity across deployments.
 
 ## Observations before the latest integration
 
@@ -128,106 +132,52 @@ has not been demonstrated or conclusively excluded.
     captured. The credit changes address confirmed queue limitations;
     the authentication change addresses an independent failure path.
 
-## Live validation after backpressure integration
+## Confirmed live diagnosis
 
-Both hosts have the rebuilt binaries installed. RTX publisher and local
-consumer were restarted. Unlimited reverse iperf3 transfers through port
-5204 now complete and the listener accepts subsequent connections.
+RTX reverse TCP delivered about 2.8-3.1 Mbps over 15 seconds, rising
+to about 5.24 Mbps in the final second. Bulk UDP used the Tailscale
+address via the Linux local route on `lo`. The KCP congestion window
+grew from one segment to around 60, then the configured 64-segment
+send window became limiting. Real data-to-ACK feedback took around
+65-74 ms median. In a steady trace, sealing-to-UDP-send delay alone
+was 15.64 ms median and 23.82 ms p95, versus 0.012 ms median for
+loopback transfer into the receiving UDP worker. The isolated
+libnetl experiment reduced enqueue-to-wire p95 from about 24 ms
+to 0.10 ms by supplying a separate readable wakeup. An unchanged
+librstrm pair reproduces the rate difference when controlled
+delivery delay is added to the harness.
 
-| RTX reverse transfer | Receiver bitrate |
-| --- | --- |
-| REDP2P, 15 seconds | 2.87 Mbps |
-| REDP2P, 60 seconds | 3.83 Mbps |
-| REDP2P, 20 seconds with CPU sampling | 3.46 Mbps |
-| Direct TCP, 15 seconds, port 5202 | 51.3 Gbps |
+The measured send/receive gap is primarily buffered accepted bytes.
+At timed receiver reset the bridge discarded data that could no
+longer drain to that receiver, including a full 1 MiB ring and
+about 4 MiB in librstrm admission. Finite 8 MiB transfers with
+directional EOF verified exact delivery in both directions. The
+early control closures and timeout outliers remain open.
 
-The REDP2P transfer ramps up and reaches 5.24 Mbps, with occasional
-drops and recovery in the 60-second run. It remains far below direct
-TCP performance. The local process termination was not reproduced.
+Pact still does persistent lookup and a Noise K exchange per
+record. `b7e9116` removed the duplicate `kc_pact_size` call in
+REDP2P's datagram receive path. X25519 dominates the owners'
+on-CPU samples; total protection occupied about 21-25% of their
+wall-time budgets during the steady sample. A Pact session is
+an unvalidated alternative, not the next implementation objective.
 
-CPU sampling during the 20-second run showed two principal threads
-reaching 27.5% and 20.5% of one core, with other workers around 1%
-or less during the observed transfer. Sampling ended early relative
-to the transfer because rendezvous preceded the iperf3 interval.
-No CPU saturation was demonstrated. The record path calls Pact seal
-for each outgoing record and Pact size and unseal for each incoming
-record. Profile actual hot functions before changing cryptography,
-KCP or transport timing.
+## Next implementation and validation
 
-## Confirmed per-datagram Pact overhead
+First seek authorization for a libnetl wakeup change that allows
+new UDP output interests to interrupt an already sleeping poll.
+Validate the unchanged harness against the same RTX baseline.
+Require p95 enqueue-to-wire below 5 ms, a lower observed KCP
+feedback delay, and a repeatable receiver-goodput improvement.
+Then measure the remaining REDP2P owner-pass and ACK timing before
+changing any KCP defaults. Keep graceful-drain and abort
+accounting independent of throughput acceptance. See
+[implementation objectives and acceptance criteria](PERFORMANCE.md#implementation-objectives-and-acceptance-criteria).
 
-A 40-second syscall capture during a 30-second reverse transfer
-recorded 294936 openat, 294125 close, 325053 fstat, 286742 geteuid
-and 213 clone3 calls, with 6985 sendto calls. Instrumented receiver
-throughput was 1.15 Mbps. A separate openat capture confirmed repeated
-directory traversal of both Pact stores and their peer/local UID files,
-plus 3359 opens of /dev/urandom. The latter transfer received 2 MiB
-in 15 seconds. Instrumentation affects throughput.
-
-Source inspection confirmed that the existing Pact message API reloads
-persistent credentials and performs a fresh Noise K exchange per message.
-REDP2P also called kc_pact_size before kc_pact_unseal on complete UDP
-datagrams, duplicating authenticated length processing and X25519 work.
-The latter operation already rejects any mismatch between the authenticated
-length and the exact supplied protected size.
-
-The REDP2P record decoder now calls only kc_pact_unseal. Extend the record
-regression to reject appended bytes before accepting the original record.
-This optimization preserves wire compatibility and persistent revocation
-semantics. It has not yet been validated locally.
-
-The remaining architectural issue requires a distinct Pact session
-facility: authenticate fresh ephemeral session keys using confirmed
-contracts, retain directional symmetric keys in an explicitly owned
-session and protect independent datagrams without persistent storage
-or asymmetric cryptography in the hot path. Define nonce uniqueness,
-replay handling, transcript binding, expiry, revocation and secure
-key disposal before implementation. Keep the existing message API
-for standalone messages and index signaling. No libpact changes yet.
-
-## Next validation
-
-Local validation completed successfully at `a35b15c9` using:
-
-```sh
-git pull --ff-only origin slave
-make deps && kcs . && make all && make test && make test wine && make dist all
-```
-
-All 100 tests passed in both native and Wine environments. The new
-bridge bulk regression passed in both suites.
-
-Then deploy the rebuilt binary to RTX and L15. Restart the publisher and
-consumers using the same publication address. Run diagnostics one at a
-time, specifying the host for each command.
-
-1. First repeat the previously failing unlimited TCP transfer within RTX.
-
-    ```sh
-    iperf3 -c 127.0.0.1 -p 5204 -t 15 -R
-    ```
-
-2. Confirm the consumer survives and accepts subsequent connections.
-3. Repeat both directions between RTX and L15 at 1 Mbps.
-
-    ```sh
-    iperf3 -c 127.0.0.1 -p 5203 -t 15 -R -b 1M
-    ```
-
-    ```sh
-    iperf3 -c 127.0.0.1 -p 5203 -t 15 -b 1M
-    ```
-
-4. Measure unrestricted transfer across the LAN, then retry the website
-    and its concurrent resource requests.
-
-If throughput remains low, inspect actual KCP RTT, window utilization,
-retransmission counts, queue occupancy and service timing under load.
-The 20 ms KCP update interval, 25 ms network poll timeout, runtime
-scheduling, per-record Pact cost and concurrent rendezvous operations
-are investigation candidates, not established causes. Compare captures
-against the direct LAN baseline. Add realistic latency and loss tests
-before changing transport scheduling or increasing queue limits.
+The original full native/Wine matrix passed at `a35b15c9`. The
+current checkpoint is runtime diagnostic and documentation evidence,
+not a new release validation. Repeat the build/test matrix before
+any release and validate RTT, loss and concurrency between RTX
+and L15 once a change is under test.
 
 ## Working conventions
 
