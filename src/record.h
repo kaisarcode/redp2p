@@ -19,6 +19,13 @@
 #define REDP2P_RECORD_RESPONSE 3u
 #define REDP2P_RECORD_CLOSE 4u
 #define REDP2P_RECORD_TOKEN 16u
+#define REDP2P_RECORD_SAFE_UDP 1232u
+
+/**
+ * Compute the reliable-stream MTU within the protected UDP budget.
+ * @return Maximum stream datagram size for this peer.
+ */
+size_t redp2p_record_stream_mtu(const redp2p_enrollment *peer);
 
 /**
  * Extract only the untrusted connection dispatch identifier.

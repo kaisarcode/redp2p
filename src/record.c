@@ -16,6 +16,8 @@
 #define PREFIX_MAX (sizeof(DOMAIN) + REDP2P_RECORD_HEADER + 2u + \
     KC_REDP2P_ID_MAX + 2u * KC_PACT_UID_SIZE + REDP2P_PEER_CONTEXT)
 #define RECORD_FIELDS 13u
+/* Pact v1.4.0: Noise K (48), protected length (24), one MAC (16). */
+#define RECORD_PACT_OVERHEAD 88u
 
 /**
  * Encode one fixed-width unsigned integer in network byte order.
@@ -70,6 +72,18 @@ static size_t prefix(const redp2p_enrollment *peer, int incoming,
     n += KC_PACT_UID_SIZE;
     memcpy(out + n, incoming ? peer->local : peer->remote, KC_PACT_UID_SIZE);
     return n + KC_PACT_UID_SIZE;
+}
+
+/**
+ * Reserve the complete protected envelope within an IPv6 minimum-MTU
+ * packet (1280 bytes minus 40 bytes IP and 8 bytes UDP).
+ * @return Maximum reliable-stream datagram size.
+ */
+size_t redp2p_record_stream_mtu(const redp2p_enrollment *peer) {
+    uint8_t context[PREFIX_MAX];
+    size_t overhead = REDP2P_RECORD_HEADER + prefix(peer, 0, context) +
+        RECORD_FIELDS + RECORD_PACT_OVERHEAD;
+    return REDP2P_RECORD_SAFE_UDP - overhead;
 }
 
 /**

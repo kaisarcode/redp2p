@@ -21,7 +21,7 @@
 #define STREAM_QUEUE_BYTES (1024u * 1024u)
 #define STREAM_QUEUE_COUNT 1024u
 #define STREAM_BUDGET 64u
-#define STREAM_MTU 1200u
+#define STREAM_INPUT_MAX 1200u
 
 typedef struct stream_event {
     struct stream_event *next;
@@ -194,7 +194,7 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
 #endif
     stream->connection = connection;
     kc_rstrm_options_t options = {0};
-    options.mtu = STREAM_MTU;
+    options.mtu = redp2p_record_stream_mtu(&connection->peer);
     int rc = status(kc_rstrm_open(&stream->reliable, &options, received,
         output, eof, disconnected, stream));
     if (rc) {
@@ -224,7 +224,7 @@ int redp2p_stream_send(redp2p_stream *stream, const void *data, size_t size) {
  * @return Status.
  */
 int redp2p_stream_input(redp2p_stream *stream, const void *data, size_t size) {
-    if (!stream || !data || !size || size > STREAM_MTU)
+    if (!stream || !data || !size || size > STREAM_INPUT_MAX)
         return KC_REDP2P_EINVAL;
     int rc = failure(stream);
     if (rc) return rc;

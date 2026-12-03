@@ -403,6 +403,13 @@ window are accepted. A successful seal consumes one sequence; a failed
 seal returns no datagram. Exhausted counters never wrap. Retransmitted
 transport segments must be sealed as new records.
 
+Reliable TCP streams reserve the complete authenticated record envelope,
+including the variable publication identifier and Pact protection, before
+choosing the KCP MTU. The resulting UDP payload is at most 1232 bytes,
+leaving room for the IPv6 minimum MTU of 1280 bytes (including IP and UDP
+headers). This avoids fragmentation on ordinary IPv4 and IPv6 paths.
+Application UDP datagram limits and boundaries remain unchanged.
+
 The ready peer retains a borrowed trust context independently of its
 index grant; the owner can retire the index rendezvous while retaining
 the peer credential. Closing a channel releases its transient context

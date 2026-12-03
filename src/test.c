@@ -3675,6 +3675,24 @@ static int record_reject(redp2p_enrollment *to, const void *wire,
 }
 
 /**
+ * Check the complete encrypted stream datagram in both directions.
+ * @return Nonzero on success.
+ */
+static int stream_record_budget(redp2p_enrollment *a, redp2p_enrollment *b) {
+    uint8_t payload[REDP2P_RECORD_SAFE_UDP] = {0};
+    size_t mtu = redp2p_record_stream_mtu(a);
+    size_t size = 0;
+    void *wire = NULL;
+    int ok = mtu >= 512u && mtu <= sizeof(payload) &&
+        mtu == redp2p_record_stream_mtu(b) &&
+        !redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, payload, mtu,
+            &wire, &size) && size == REDP2P_RECORD_SAFE_UDP &&
+        record_body(b, wire, size, REDP2P_RECORD_PAYLOAD, payload, mtu);
+    free(wire);
+    return ok;
+}
+
+/**
  * Exercise protected control, out-of-order input and replay isolation.
  * @return Nonzero on success.
  */
@@ -3689,6 +3707,7 @@ static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
     size_t size = 0;
     int ok = 0;
     if (a->grant || b->grant || other->grant ||
+        !stream_record_budget(a, b) || !stream_record_budget(b, a) ||
         redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, payload,
             sizeof(payload), &w[0], &sizes[0]) ||
         redp2p_record_seal(a, REDP2P_RECORD_CHALLENGE, token,
@@ -4248,7 +4267,7 @@ static uint64_t connection_now(void) {
 #endif
 }
 
-#define TCP_CHUNK 320u
+#define TCP_CHUNK 2048u
 
 typedef struct {
     atomic_flag guard;
@@ -4444,7 +4463,10 @@ static void drop_stream_packet(const redp2p_udp_endpoint *source,
     (void)source;
     const uint8_t *wire = data;
     int *dropped = context;
-    if (size && wire[0] == 0x81) ++*dropped;
+    if (size && wire[0] == 0x81) {
+        if (size > REDP2P_RECORD_SAFE_UDP) *dropped = -1;
+        else if (*dropped >= 0) ++*dropped;
+    }
 }
 
 /**
@@ -4466,8 +4488,8 @@ static int stream_check(redp2p_connection *p, redp2p_connection *c) {
     options.tcp_mode = KC_NETL_TCP_LISTEN;
     options.directional = 1;
     options.max_active_connections = 1;
-    options.max_queued_bytes = 600;
-    options.max_total_queued_bytes = 600;
+    options.max_queued_bytes = 2 * TCP_CHUNK - 1;
+    options.max_total_queued_bytes = 2 * TCP_CHUNK - 1;
     options.connect_timeout_ms = 2000;
     options.connect = tcp_connected;
     options.remote_eof = tcp_eof;
@@ -4494,7 +4516,7 @@ static int stream_check(redp2p_connection *p, redp2p_connection *c) {
             redp2p_sessions_service(c->sessions, now, stream_input, &b) ||
             redp2p_stream_service(a.stream, stream_receive, &a) ||
             redp2p_stream_service(b.stream, stream_receive, &b) ||
-            a.failure || b.failure) goto done;
+            a.failure || b.failure || dropped < 0) goto done;
         if (!forwarded && atomic_load(&server.eof)) {
             if (atomic_load(&server.eof) != 1 ||
                 atomic_load(&client.drained) != 1 ||
@@ -5098,6 +5120,10 @@ static int enrollment_case(int scenario) {
     redp2p_enrollment pa = {0}, pb = {0}, ca = {0}, cb = {0};
     redp2p_registration reg = {"enroll", KC_REDP2P_UDP, 12345, 1,
         {{REDP2P_HOST, 4, 12345, {10, 1, 2, 3}}}, 0};
+    if (scenario == 3) {
+        memset(reg.id, 'a', KC_REDP2P_ID_MAX);
+        reg.id[KC_REDP2P_ID_MAX] = 0;
+    }
     redp2p_pending_batch batch;
     uint16_t port;
     char address[64], retired[KC_PACT_UID_SIZE + 1] = {0};
