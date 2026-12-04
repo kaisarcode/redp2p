@@ -169,7 +169,9 @@ appropriate platform signing and deployment setup. iOS supports
 in-process library handles, not detached CLI startup.
 
 Packaging uses existing artifacts and does not rebuild them. To remove
-generated binaries and intermediates, run `make clean`; dependency
-repositories and distribution archives remain.
+generated binaries and intermediates, including dependency build caches
+under `.build/`, run `make clean`. Dependency source checkouts and
+distribution archives remain. REDP2P does not reuse build caches inside
+dependency checkouts.
 
 [Documentation](readme.md)

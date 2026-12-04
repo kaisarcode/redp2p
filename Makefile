@@ -241,11 +241,14 @@ deps-build: deps
 	log=$$(mktemp) || exit 1; \
 	for spec in $(foreach dep,$(DEP_NAMES),$(dep):$(call dep_path,$(dep))); do \
 		name=$${spec%%:*}; path=$${spec#*:}; \
-		if ! $(MAKE) -s --no-print-directory -C "$$path" "$(TARGET)" > "$$log" 2>&1; then \
+		back=$$(printf '%s\n' "$$path" | sed 's|[^/][^/]*|..|g'); \
+		out="$(BUILD_DIR)/dependency-build/lib$$name"; \
+		if ! $(MAKE) -s --no-print-directory -C "$$path" "$(TARGET)" \
+			BUILD_DIR="$$back/$$out/build" BIN_DIR="$$back/$$out/bin" > "$$log" 2>&1; then \
 			echo "redp2p: dependency lib$$name failed for $(TARGET)" >&2; \
 			cat "$$log" >&2; rm -f "$$log"; exit 1; \
 		fi; \
-		source="$$path/bin/$(TARGET)/lib$$name.a"; \
+		source="$$out/bin/$(TARGET)/lib$$name.a"; \
 		target="$(DEP_LIB_DIR)/lib$$name.a"; \
 		test -f "$$source" || { echo "redp2p: missing dependency for $(TARGET): $$source" >&2; rm -f "$$log"; exit 1; }; \
 		if ! cmp -s "$$source" "$$target"; then cp "$$source" "$$target" || { rm -f "$$log"; exit 1; }; fi; \
