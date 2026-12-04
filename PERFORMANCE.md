@@ -8,7 +8,9 @@ The libnetl v1.4.1 A/B below lifts the same-host receiver goodput to
 removes the measured enqueue-to-wire tail, and leaves KCP feedback and
 owner handoff as the dominant remaining stages. The rest of this
 section and the baseline tables diagnose the v1.4.0 state; the
-validation section records the resolved behaviour.
+validation section records the resolved behaviour. The
+[librstrm v1.2.1 checkpoint](#librstrm-v121-integration-checkpoint)
+records the later same-host A/B.
 
 The RTX same-host TCP bridge is limited by KCP's effective flight
 window and the time it takes to recycle that window. During startup,
@@ -44,43 +46,107 @@ REDP2P owner passes, libnetl polling, and KCP flushes.
 ## librstrm v1.2.1 integration checkpoint
 
 The complete functional validation matrix passed at `ff15db70`,
-as confirmed by the operator. The focused REDP2P performance comparison
-is pending. The baseline is `57df45c` with librstrm v1.2.0 and the
-candidate is `ff15db70` with librstrm v1.2.1. Both manifests pin
-libnetl v1.4.1. The revision diff contains only the librstrm pin and
-handover changes.
+as confirmed by the operator. The performance baseline is
+`57df45c` with librstrm v1.2.0 (`53f51f1`), and the candidate is
+`ff15db70` with librstrm v1.2.1 (`34fa612`). Both pin libnetl
+v1.4.1 (`3dee742`) and use identical REDP2P production sources.
 
-The RTX session denied both IPv4 TCP and UDP socket creation with
-`EPERM`. The existing `run_runs.sh` preflight could not open the
-iperf3 listener on loopback and recorded no receiver intervals.
-`bridge-experiment.mjs tcp` also failed at the loopback listener
-before starting its fixture. The trace harness requires privileged
-tracefs access, which this session denied. Its `sudo -n` prerequisite
-failed under the session's no-new-privileges policy.
+### Same-host unprivileged A/B
 
-The saved v1.2.0 measurements below remain the historical reference.
-In the 60-second reverse trial, receiver goodput was 8.388 Mbps.
-Over the 28-second trace window, receiver ACK generation was
-16.54 / 31.70 ms (p50 / p95), data-to-ACK feedback was
-35.24 / 59.69 ms, and KCP emit to owner seal start was
-8.56 / 18.94 ms. The trace recorded zero KCP retransmissions and
-39.9% / 33.4% publisher / consumer owner CPU utilization. Receiver
-ACK generation was the largest measured individual feedback stage
-in that trace. The dominant stage after the v1.2.1 change remains
-unverified.
+Measured on RTX on 2026-12-04 (Debian 13.8, Linux
+`6.12.118+deb13-amd64`, Ryzen 7 5700, GCC 14.2.0, iperf3 3.18).
+IPv4 TCP and UDP loopback binds passed. The existing private
+TLS/index/STUN bridge fixture ran the index, publisher and consumer
+in separate processes with fresh stores and ephemeral ports. Both
+variants used the same fixture source, default stream parameters,
+and same-host TCP endpoints on loopback. The historical live
+benchmark below used the public index.
 
-The pending run consists of three 15-second single-stream TCP
-transfers per direction, one 60-second reverse transfer with a
-matched steady trace window, and exact 8 MiB transfers with
-directional EOF in both directions for each revision. Record receiver
-bytes and elapsed time, the ACK and owner handoff stages, KCP
-retransmissions, and peer CPU utilization. Compute CPU seconds per
-delivered MiB from the peer CPU seconds and receiver bytes in the
-same observation window. The existing harnesses are in
-`/var/tmp/redp2p-performance-libnetl-141`. The matrix requires an
-RTX session with local TCP and UDP sockets and access to the tracefs
-probes. No A/B goodput, latency, retransmission, CPU cost or finite
-delivery result was collected in this session.
+The candidate used the staged native archive. Recompiling the
+pinned v1.2.1 source with the native Release flags reproduced the
+staged librstrm object byte for byte. For the baseline, the pinned
+v1.2.0 source was compiled with the same flags and its own version
+defines, and the resulting object replaced the candidate object in
+a scratch copy of the archive. The header and KCP sources were
+identical across pins. Member-by-member comparison verified that
+only `8_librstrm.c.o` differed among the 126 archive members.
+The fixture executable SHA-256 hashes were
+`ce50bec40050f5a54265b1ac2758e3fd5886f279ff9e69f0f3426df8cac4a016`
+for v1.2.0 and
+`12ea80dd00ef9720b34a052c83da873d30938a94349b168209cd82418c3a6822`
+for v1.2.1.
+
+Forward is consumer to publisher. Receiver totals and intervals
+came from the iperf3 server in forward mode and client in reverse
+mode. The CPU windows were receiver seconds 5–13 for each 15 s
+trial and 15–45 for each 60 s reverse trial. The sampler read
+user and system ticks from `/proc/<pid>/stat` and
+`/proc/<pid>/task/<tid>/stat` at the two receiver reports
+(100 ticks/s). Percentages are relative to one logical CPU.
+The thread column gives the busiest thread present at both
+boundaries for each peer. The process counters include all peer
+threads. CPU s/MiB sums publisher and consumer CPU seconds and
+divides by receiver MiB in the same window.
+
+| librstrm | Trial | Receiver bytes | Receiver s | Mbps | Window bytes | Peer CPU % | Busiest thread % | CPU s/MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1.2.0 | Forward 1 | 11,927,552 | 15.090 | 6.324 | 7,471,104 | 35.0 / 40.6 | 32.6 / 38.5 | 0.849 |
+| v1.2.0 | Reverse 1 | 11,534,336 | 15.001 | 6.151 | 7,471,104 | 40.9 / 33.7 | 38.4 / 31.9 | 0.838 |
+| v1.2.0 | Forward 2 | 11,665,408 | 15.076 | 6.190 | 7,602,176 | 34.4 / 40.4 | 32.1 / 38.2 | 0.825 |
+| v1.2.0 | Reverse 2 | 11,403,264 | 15.001 | 6.081 | 7,208,960 | 40.1 / 33.1 | 37.5 / 31.4 | 0.852 |
+| v1.2.0 | Forward 3 | 11,665,408 | 15.041 | 6.205 | 7,340,032 | 34.0 / 40.0 | 31.9 / 38.0 | 0.846 |
+| v1.2.0 | Reverse 3 | 11,665,408 | 15.000 | 6.221 | 7,340,032 | 40.9 / 33.6 | 38.4 / 32.0 | 0.851 |
+| v1.2.0 | Reverse 60 s | 62,390,272 | 60.001 | 8.319 | 33,685,504 | 48.4 / 39.7 | 45.5 / 37.8 | 0.823 |
+| v1.2.1 | Forward 1 | 24,510,464 | 15.036 | 13.041 | 14,155,776 | 65.3 / 76.4 | 61.8 / 73.3 | 0.839 |
+| v1.2.1 | Reverse 1 | 24,641,536 | 15.001 | 13.141 | 14,155,776 | 76.0 / 64.5 | 72.4 / 62.0 | 0.833 |
+| v1.2.1 | Forward 2 | 24,379,392 | 15.056 | 12.954 | 13,762,560 | 63.9 / 75.7 | 60.7 / 72.2 | 0.851 |
+| v1.2.1 | Reverse 2 | 24,772,608 | 15.001 | 13.211 | 14,286,848 | 76.9 / 65.5 | 72.9 / 62.9 | 0.836 |
+| v1.2.1 | Forward 3 | 24,510,464 | 15.067 | 13.014 | 14,155,776 | 65.1 / 76.9 | 61.9 / 73.5 | 0.841 |
+| v1.2.1 | Reverse 3 | 24,510,464 | 15.001 | 13.071 | 14,024,704 | 76.1 / 64.5 | 72.5 / 62.0 | 0.841 |
+| v1.2.1 | Reverse 60 s | 104,071,168 | 60.001 | 13.876 | 53,084,160 | 76.6 / 65.2 | 72.8 / 62.5 | 0.840 |
+
+CPU pairs are publisher / consumer. Over the 30 s steady window,
+receiver goodput was 8.983 Mbps at baseline and 14.156 Mbps on the
+candidate. The peer processes used 14.52 / 11.92 CPU seconds at
+baseline and 22.97 / 19.55 on the candidate. Each other paired
+thread used at most 2.8% of one logical CPU. Four baseline publisher
+TIDs appeared at only one boundary, so their CPU time is included
+in the process total but has no individual window measurement.
+
+Median 15 s receiver goodput rose from 6.205 to 13.014 Mbps
+forward and from 6.151 to 13.141 Mbps reverse. The 60 s reverse
+rate rose from 8.319 to 13.876 Mbps (+66.8%). Combined peer CPU
+cost in the 30 s reverse window rose from 0.823 to 0.840 CPU s/MiB
+(+2.0%).
+
+### Exact TCP delivery
+
+Every trial received 8,388,608 bytes with the same SHA-256
+digest and observed EOF in both directions. The reverse trials
+used a two-byte request and an explicit send half-close before
+the publisher sent the payload. The times below include setup
+and both EOFs.
+
+| librstrm | Forward elapsed | Reverse elapsed | Exact with EOF |
+| --- | ---: | ---: | ---: |
+| v1.2.0 | 13.61 s / 13.68 s | 13.77 s / 13.28 s | 4/4 |
+| v1.2.1 | 6.79 s / 6.88 s | 6.86 s / 7.03 s | 4/4 |
+
+The payload SHA-256 digest was
+`f13d15daf73f02dbfafec0c0424cdbc251193fc529739b2ace088e87db2395d2`.
+
+### Instrumentation limits
+
+The documented tracefs probes require privileged access on RTX.
+Internal ACK generation and data-to-ACK latency, owner handoff
+latency, and KCP retransmission counts are unavailable for this
+A/B. The per-thread CPU samples show utilization only. The
+dominant remaining feedback stage and behavior under shaped loss
+or across hosts still need measurement.
+
+Raw receiver and sender intervals, per-TID snapshots, finite job
+results, and the scratch fixture are retained on RTX under
+`/home/kaisar/dump/codex/2026-12-04/plaintext-work-in-home-kaisar-work/work/redp2p-rstrm-121`.
 
 ## libnetl v1.4.1 validation
 

@@ -4,9 +4,9 @@
 
 The libnetl v1.4.1 wakeup change is validated on the same-host RTX
 bridge. The complete functional matrix passed for the librstrm v1.2.1
-integration at `ff15db70`. The focused performance comparison remains
-pending. Measure the integration before changing the runtime owner
-handoff. Preserve bounded resource use, authenticated direct routes,
+integration at `ff15db70`. The same-host performance comparison is
+complete. The dominant feedback stage on v1.2.1 is still unverified.
+Preserve bounded resource use, authenticated direct routes,
 consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
 authorization. Do not change KCP parameters, the protocol or the
@@ -16,8 +16,8 @@ security mechanism without its own scope.
 
 - REDP2P version: 0.2.0.
 - Previous performance checkpoint: `57df45c` with libnetl v1.4.1
-    and librstrm v1.2.0. This integration changes only the librstrm pin
-    and this handover; REDP2P production sources are unchanged.
+    and librstrm v1.2.0. The integration at `ff15db70` changes only
+    the librstrm pin and the handover.
 - The libnetl v1.4.1 integration at `fdd1438` is now validated live.
     The documented checkpoint is `7cd3f38`; the measured executable is
     `c354f5954e991d7bdf4c14ef81362fa2da832d4228e6055676a5887b4c7a1283`.
@@ -191,16 +191,19 @@ TCP output p95 fell from 23.887 to 0.226 ms and credit resumption
 p95 from 20.286 to 0.106 ms. Two seconds of idle process CPU time
 rounded to 0.000 s, versus 0.002 s before.
 
-Run the focused same-host A/B between `57df45c` and `ff15db70`
-using the existing RTX harnesses. This session denied IPv4 TCP and UDP
-sockets and privileged tracefs access. The iperf3 and finite-transfer
-preflights stopped at listener setup. Candidate goodput, feedback
-latency, owner handoff, retransmissions, CPU cost and exact 8 MiB
-delivery are still unmeasured. Receiver ACK generation was the
-largest individual feedback stage at the historical baseline.
-The dominant bottleneck on the candidate is unverified. See the
-[librstrm v1.2.1 integration checkpoint](PERFORMANCE.md#librstrm-v121-integration-checkpoint)
-for the pending matrix and runtime requirements.
+The private RTX bridge A/B between `57df45c` and `ff15db70`
+completed three 15 s single-stream runs in each direction and one
+60 s reverse run per pin. Median 15 s receiver goodput rose from
+6.205 to 13.014 Mbps forward and from 6.151 to 13.141 Mbps reverse.
+The 60 s reverse rate rose from 8.319 to 13.876 Mbps. Combined peer
+CPU in the matched steady window rose from 0.823 to 0.840 CPU s/MiB.
+All eight finite 8 MiB trials delivered the exact payload and
+directional EOF. See the [librstrm v1.2.1 integration checkpoint](PERFORMANCE.md#librstrm-v121-integration-checkpoint).
+
+Internal ACK latency, owner handoff latency, and KCP retransmissions
+were unavailable without privileged tracefs access. The candidate's
+dominant feedback stage remains open. The shaped-loss and cross-host
+RTX–L15 measurements also remain open.
 
 ## Working conventions
 
