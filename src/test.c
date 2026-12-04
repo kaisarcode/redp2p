@@ -8278,6 +8278,7 @@ static int persistent_peer_check(int mode, const char *secret) {
     trust = NULL;
     atomic_store(&result.size, 0);
     if (kc_redp2p_consumer_open(&con, &c) ||
+        !public_count(&publisher.connected, 4) ||
         kc_redp2p_consumer_send(con, "new", 3) ||
         !public_bytes(&result, "new") ||
         !saved_peer("consumer", REDP2P_STORE_CONSUMER, c.id, &current) ||
@@ -9554,6 +9555,13 @@ static void bridge_tcp_connect(kc_netl_peer_t *peer, void *context) {
         atomic_store(&side->failed, 1);
 }
 
+typedef struct {
+    atomic_int ready;
+    atomic_int failed;
+    atomic_uint size;
+    uint8_t bytes[3];
+} bridge_udp_result;
+
 /**
  * Capture one exact UDP response on a local consumer peer.
  * @return void.
@@ -9561,9 +9569,13 @@ static void bridge_tcp_connect(kc_netl_peer_t *peer, void *context) {
 static void bridge_udp_receive(kc_netl_peer_t *peer, const void *data,
     size_t size, void *context) {
     (void)peer;
-    public_consumer_result *result = context;
+    bridge_udp_result *result = context;
     if (size != 3) {
         atomic_store(&result->failed, 1);
+        return;
+    }
+    if (!memcmp(data, "syn", 3)) {
+        atomic_store(&result->ready, 1);
         return;
     }
     if (!atomic_load(&result->size)) {
@@ -9577,8 +9589,30 @@ static void bridge_udp_receive(kc_netl_peer_t *peer, const void *data,
  * @return void.
  */
 static void bridge_udp_error(int status, void *context) {
-    public_consumer_result *result = context;
+    bridge_udp_result *result = context;
     atomic_store(&result->failed, status ? status : 1);
+}
+
+/**
+ * Wait for one UDP association without competing setup work.
+ * @return Nonzero once the local echo crosses the bridge.
+ */
+static int bridge_udp_ready(kc_netl_t *peer, bridge_udp_result *result,
+    bridge_echo_result *echo) {
+    uint64_t deadline = connection_now() + REDP2P_PENDING_MS + 1000u;
+    uint64_t retry = 0;
+    while (connection_now() < deadline) {
+        if (atomic_load(&echo->failure) || atomic_load(&result->failed))
+            return 0;
+        if (atomic_load(&result->ready)) return 1;
+        uint64_t now = connection_now();
+        if (now >= retry) {
+            retry = now + 500u;
+            if (kc_netl_send(peer, "syn", 3, NULL)) return 0;
+        }
+        pause_ms(10);
+    }
+    return 0;
 }
 
 /**
@@ -9599,7 +9633,7 @@ static int public_bridge_check(int mode, int proxied) {
     bridge_echo_result echo = {0};
     tcp_side a = {.guard = ATOMIC_FLAG_INIT, .client = 1};
     tcp_side b = {.guard = ATOMIC_FLAG_INIT, .client = 1};
-    public_consumer_result ua = {0}, ub = {0};
+    bridge_udp_result ua = {0}, ub = {0};
     char address[64];
     uint16_t port;
     int ok = 0;
@@ -9678,8 +9712,11 @@ static int public_bridge_check(int mode, int proxied) {
         if (kc_netl_open(&one, &local, bridge_udp_receive, NULL,
             bridge_udp_error, &ua) ||
             kc_netl_open(&two, &local, bridge_udp_receive, NULL,
-                bridge_udp_error, &ub)) goto done;
-        for (unsigned i = 0; i < 600; ++i) {
+                bridge_udp_error, &ub) || !bridge_udp_ready(one, &ua, &echo) ||
+            !bridge_udp_ready(two, &ub, &echo)) goto done;
+        uint64_t deadline = connection_now() + 6000u;
+        uint64_t retry = 0;
+        while (connection_now() < deadline) {
             if (atomic_load(&echo.failure) || atomic_load(&ua.failed) ||
                 atomic_load(&ub.failed)) goto done;
             if (atomic_load(&ua.size) && atomic_load(&ub.size)) {
@@ -9687,7 +9724,9 @@ static int public_bridge_check(int mode, int proxied) {
                     !memcmp(ub.bytes, "two", 3);
                 break;
             }
-            if (!(i % 50)) {
+            uint64_t now = connection_now();
+            if (now >= retry) {
+                retry = now + 500u;
                 if (!atomic_load(&ua.size) &&
                     kc_netl_send(one, "one", 3, NULL)) goto done;
                 if (!atomic_load(&ub.size) &&
@@ -10164,7 +10203,7 @@ static int bridge_secret_rejection_case(void) {
         kc_redp2p_bridge_port(con, &port) || !port) goto done;
     fd = dial(port);
     if (fd == BAD_SOCKET) goto done;
-    uint64_t deadline = connection_now() + 15000;
+    uint64_t deadline = connection_now() + REDP2P_PENDING_MS + 1000u;
     int status = KC_REDP2P_OK;
     while (!(status = kc_redp2p_bridge_status(con)) &&
         connection_now() < deadline) pause_ms(10);
@@ -10192,9 +10231,9 @@ static int bridge_secret_rejection_case(void) {
     fd = dial(port);
     if (fd == BAD_SOCKET) goto done;
 #ifdef _WIN32
-    DWORD timeout = 15000;
+    DWORD timeout = REDP2P_PENDING_MS + 1000u;
 #else
-    struct timeval timeout = {15, 0};
+    struct timeval timeout = {REDP2P_PENDING_MS / 1000u + 1u, 0};
 #endif
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
         sizeof(timeout)) || !process_tcp_send(fd, "peer", 4) ||
