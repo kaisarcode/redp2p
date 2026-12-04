@@ -1015,6 +1015,29 @@ node "$evidence/bridge-experiment.mjs" tcp
 node "$evidence/bridge-experiment.mjs" udp
 ```
 
+## Runtime scheduler implementation checkpoint
+
+The authorized owner scheduler replaces the unconditional steady
+5 ms runtime sleep with coalesced notifications and monotonic deadline
+waits. Publication, candidate collection, index polling, rendezvous,
+probe, consent, management and UDP idle deadlines are composed on the
+runtime owner. Worker queues notify on input, output, EOF, disconnect
+and failure. Local endpoint callbacks and public operations use the
+same event without taking the runtime lock from transport or stream
+workers. Bounded passes schedule immediate continuation, with rotating
+channel traversal and the existing queue and batch limits.
+
+The pinned libstun API does not expose its next poll deadline, and
+librstrm send admission and UDP output do not expose capacity events.
+The former 5 ms retry cadence remains scoped to these pending or
+blocked operations. TCP destination output waits for its drain event.
+Synchronous opens and final close drains are unchanged.
+
+No dependency, public API, wire, security or KCP configuration change
+is included. The complete functional matrix and focused same-host A/B
+against the preceding v1.2.1 checkpoint are pending. No scheduler
+throughput, CPU or handoff improvement is claimed before measurement.
+
 ## Implementation objectives and acceptance criteria
 
 1. **Reduce wakeup and feedback latency first - validated.** The

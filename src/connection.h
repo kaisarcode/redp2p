@@ -74,6 +74,14 @@ int redp2p_connection_update(redp2p_connection *connection,
 int redp2p_connection_service(redp2p_connection *connection);
 
 /**
+ * Return the next pending signaling or mapping maintenance deadline.
+ * Established route consent is scheduled by the session table.
+ * @return Absolute deadline or UINT64_MAX for established connections.
+ */
+uint64_t redp2p_connection_deadline(const redp2p_connection *connection,
+    uint64_t now);
+
+/**
  * Check whether the controller has completed authenticated establishment.
  * This query does not service signaling or impose application trust.
  * @return Nonzero when established.

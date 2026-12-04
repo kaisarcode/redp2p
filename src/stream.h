@@ -35,6 +35,18 @@ typedef void (*redp2p_stream_fn)(unsigned event, const void *data,
 int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection);
 
 /**
+ * Borrow an owner notification until the stream worker is joined.
+ * @return void.
+ */
+void redp2p_stream_set_wake(redp2p_stream *stream, redp2p_wake *wake);
+
+/**
+ * Return the deadline of an output retry without a transport drain event.
+ * @return Absolute deadline or UINT64_MAX when not blocked.
+ */
+uint64_t redp2p_stream_deadline(const redp2p_stream *stream);
+
+/**
  * Limit delivery before supplying input, using explicit owner credit.
  * @return Status.
  */

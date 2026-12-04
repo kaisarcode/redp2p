@@ -27,6 +27,7 @@
 #include "route.h"
 #include "connection.h"
 #include "stream.h"
+#include "wake.h"
 #include "libstun.h"
 #include "libnetl.h"
 #include "registration.h"
@@ -1529,6 +1530,7 @@ static int fixture_named_index(kc_redp2p_index_t **idx,
         "mapping",
         "public",
         "heldpoll",
+        "scheduler",
         "load",
         "bridge",
         "script",
@@ -1593,6 +1595,62 @@ static uint64_t fixture_now(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 #endif
+}
+
+typedef struct {
+    redp2p_wake *wake;
+    atomic_int done;
+} wake_job;
+
+/**
+ * Publish a burst while the owner independently consumes notifications.
+ * @return Platform thread result.
+ */
+static THREAD_RESULT wake_producer(void *context) {
+    wake_job *job = context;
+    for (unsigned i = 0; i < 128; ++i) redp2p_wake_notify(job->wake);
+    atomic_store(&job->done, 1);
+    redp2p_wake_notify(job->wake);
+    return 0;
+}
+
+/**
+ * Verify pre-wait coalescing, concurrent notification and monotonic timeout.
+ * @return Nonzero on success.
+ */
+static int wake_case(void) {
+    redp2p_wake *wake = NULL;
+    wake_job jobs[2] = {0};
+    test_thread threads[2];
+    unsigned started = 0;
+    int ok = 0;
+    if (redp2p_wake_open(&wake)) return 0;
+    for (unsigned i = 0; i < 128; ++i) redp2p_wake_notify(wake);
+    if (redp2p_wake_wait(wake, fixture_now()) ||
+        redp2p_wake_wait(wake, fixture_now()) != KC_REDP2P_NOT_FOUND)
+        goto done;
+    for (unsigned i = 0; i < 2; ++i) {
+        jobs[i].wake = wake;
+        atomic_init(&jobs[i].done, 0);
+        if (!start_thread(&threads[i], wake_producer, &jobs[i])) goto done;
+        ++started;
+    }
+    uint64_t deadline = fixture_now() + 2000;
+    while (!atomic_load(&jobs[0].done) || !atomic_load(&jobs[1].done)) {
+        if (redp2p_wake_wait(wake, deadline)) goto done;
+        if (fixture_now() >= deadline) goto done;
+    }
+    for (unsigned i = 0; i < started; ++i) join_thread(&threads[i]);
+    started = 0;
+    int rc = redp2p_wake_wait(wake, fixture_now());
+    if (rc != KC_REDP2P_OK && rc != KC_REDP2P_NOT_FOUND) goto done;
+    deadline = fixture_now() + 30;
+    ok = redp2p_wake_wait(wake, deadline) == KC_REDP2P_NOT_FOUND &&
+        fixture_now() >= deadline;
+done:
+    for (unsigned i = 0; i < started; ++i) join_thread(&threads[i]);
+    redp2p_wake_close(wake);
+    return ok;
 }
 
 /**
@@ -6451,29 +6509,42 @@ static void capture_burst(const redp2p_udp_endpoint *source,
  */
 static int direct_burst_case(void) {
     redp2p_direct *sender = NULL, *receiver = NULL;
+    redp2p_wake *wake = NULL;
     redp2p_udp_endpoint target;
     burst_result result = {0};
     uint8_t payload[256];
     int ok = 0;
-    if (redp2p_direct_open(&sender, "127.0.0.1", 0, NULL, 0) ||
+    if (redp2p_wake_open(&wake) ||
+        redp2p_direct_open(&sender, "127.0.0.1", 0, NULL, 0) ||
         redp2p_direct_open(&receiver, "127.0.0.1", 0, NULL, 0) ||
         redp2p_direct_local(receiver, &target)) goto done;
-    for (unsigned i = 0; i < 64; ++i) {
+    redp2p_direct_set_wake(receiver, wake);
+    for (unsigned i = 0; i < 192; ++i) {
         memset(payload, (int)i, sizeof(payload));
         if (redp2p_direct_send(sender, &target, payload, sizeof(payload)))
             goto done;
+        if ((i + 1) % 32) continue;
+        uint64_t deadline = fixture_now() + 2000;
+        while (redp2p_direct_pending(receiver) < i + 1)
+            if (redp2p_wake_wait(wake, deadline)) goto done;
     }
-    for (unsigned i = 0; i < 200 &&
-        redp2p_direct_pending(receiver) < 64; ++i) pause_ms(5);
-    if (redp2p_direct_pending(receiver) != 64 ||
+    if (redp2p_direct_pending(receiver) != 192 ||
         redp2p_direct_service_mapping(receiver) ||
+        redp2p_direct_pending(receiver) != 192) goto done;
+    int rc = redp2p_wake_wait(wake, fixture_now());
+    if (rc != KC_REDP2P_OK && rc != KC_REDP2P_NOT_FOUND) goto done;
+    if (redp2p_direct_service(receiver, capture_burst, &result) ||
+        result.count != 128 || result.failure ||
         redp2p_direct_pending(receiver) != 64 ||
+        redp2p_wake_wait(wake, fixture_now()) ||
         redp2p_direct_service(receiver, capture_burst, &result)) goto done;
-    ok = result.count == 64 && !result.failure &&
-        !redp2p_direct_pending(receiver);
+    ok = result.count == 192 && !result.failure &&
+        !redp2p_direct_pending(receiver) &&
+        redp2p_wake_wait(wake, fixture_now()) == KC_REDP2P_NOT_FOUND;
 done:
     redp2p_direct_close(sender);
     redp2p_direct_close(receiver);
+    redp2p_wake_close(wake);
     return ok;
 }
 
@@ -7981,6 +8052,82 @@ static int public_udp_case(void) {
  */
 static int public_tcp_case(void) {
     return public_channels_check(KC_REDP2P_TCP, 0);
+}
+
+/**
+ * Exercise idle maintenance, independent bursts past the owner budget,
+ * directional shutdown and callback producer retirement.
+ * @return Nonzero on success.
+ */
+static int public_scheduler_case(void) {
+    kc_redp2p_index_options_t options = {0};
+    kc_redp2p_index_t *idx = NULL;
+    kc_redp2p_publisher_t *pub = NULL;
+    kc_redp2p_consumer_t *one = NULL, *two = NULL;
+    kc_redp2p_publisher_options_t p = {0};
+    kc_redp2p_consumer_options_t c = {0};
+    public_publisher_result publisher = {0};
+    public_consumer_result a = {0}, b = {0};
+    char address[64], first[49], second[49];
+    uint16_t port;
+    int ok = 0;
+    options.tls = &identity;
+    options.lease_ms = 4000;
+    if (!use_store("index") || fixture_index_open(&idx, &options) ||
+        kc_redp2p_index_port(idx, &port)) goto done;
+    snprintf(address, sizeof(address), "localhost:%u", (unsigned)port);
+    p.index = c.index = address;
+    p.id = c.id = "scheduler";
+    p.password = "fixture";
+    p.protocol = c.protocol = KC_REDP2P_TCP;
+    p.max_clients = 2;
+    p.max_queued_bytes = c.max_queued_bytes = 64;
+    p.connect = public_connect;
+    p.receive = public_echo;
+    p.remote_eof = public_eof;
+    p.disconnect = public_disconnect;
+    p.error = public_pub_error;
+    p.userdata = &publisher;
+    c.receive = public_receive;
+    c.remote_eof = public_consumer_eof;
+    c.disconnect = public_consumer_disconnect;
+    c.error = public_con_error;
+    c.userdata = &a;
+    if (!use_store("publisher") || kc_redp2p_publisher_open(&pub, &p) ||
+        !use_store("consumer") || kc_redp2p_consumer_open(&one, &c))
+        goto done;
+    c.userdata = &b;
+    if (kc_redp2p_consumer_open(&two, &c) ||
+        !public_count(&publisher.connected, 2)) goto done;
+    pause_ms(4200);
+    kc_redp2p_index_entry_t *entries = NULL;
+    size_t count = 0;
+    int rc = kc_redp2p_index_list(idx, &entries, &count);
+    int visible = !rc && count == 1 && !strcmp(entries[0].id, p.id);
+    kc_redp2p_free(entries);
+    if (!visible) goto done;
+    for (unsigned i = 0; i < 48; ++i) {
+        first[i] = (char)('a' + i % 26);
+        second[i] = (char)('A' + i % 26);
+        if (kc_redp2p_consumer_send(one, first + i, 1) ||
+            kc_redp2p_consumer_send(two, second + i, 1)) goto done;
+    }
+    first[48] = second[48] = 0;
+    if (kc_redp2p_consumer_shutdown_write(one) ||
+        kc_redp2p_consumer_shutdown_write(two) ||
+        !public_bytes(&a, first) || !public_bytes(&b, second) ||
+        !public_count(&a.eof, 1) || !public_count(&b.eof, 1) ||
+        !public_count(&a.disconnected, 1) ||
+        !public_count(&b.disconnected, 1) ||
+        !public_count(&publisher.disconnected, 2)) goto done;
+    ok = !atomic_load(&a.failed) && !atomic_load(&b.failed) &&
+        !atomic_load(&publisher.failed);
+done:
+    kc_redp2p_consumer_close(two);
+    kc_redp2p_consumer_close(one);
+    kc_redp2p_publisher_close(pub);
+    kc_redp2p_index_close(idx);
+    return ok;
 }
 
 /**
@@ -10553,7 +10700,8 @@ int main(int argc, char **argv) {
         {"TCP: expired consent blocks queued reliable stream", consent_tcp_case},
         {"UDP: expired consent blocks datagram transmission", consent_udp_case},
         {"UDP: strict binding and independent destinations", direct_bind_case},
-        {"UDP: full-window ingress burst and FIFO dispatch", direct_burst_case},
+        {"runtime: coalesced owner wakeups and monotonic timeout", wake_case},
+        {"UDP: bounded ingress continuation and FIFO dispatch", direct_burst_case},
         {"UDP: borrowed STUN mapping and refresh", direct_stun_case},
         {"UDP: mapping timeout preserves the bound socket", direct_stun_timeout_case},
         {"UDP: private STUN refresh and revoked credential timeout", direct_private_stun_case},
@@ -10572,6 +10720,8 @@ int main(int argc, char **argv) {
             publisher_contract_case},
         {"public: default role stores, concurrent UDP channels and close", public_udp_case},
         {"public: concurrent TCP channels and directional EOF", public_tcp_case},
+        {"runtime: idle renewal, concurrent bursts and graceful shutdown",
+            public_scheduler_case},
         {"public: persistent peer trust and restart over TCP", persistent_peer_tcp_case},
         {"public: persistent peer trust and restart over UDP", persistent_peer_udp_case},
         {"public: protected peer trust and restart over UDP",

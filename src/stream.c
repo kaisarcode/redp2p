@@ -34,6 +34,8 @@ typedef struct stream_event {
 struct redp2p_stream {
     redp2p_connection *connection;
     kc_rstrm_t *reliable;
+    redp2p_wake *wake;
+    uint64_t retry_at;
 #ifdef _WIN32
     CRITICAL_SECTION mutex;
 #else
@@ -98,7 +100,10 @@ static int status(int rc) {
  */
 static int failed(redp2p_stream *stream, int rc) {
     lock(stream);
-    if (!stream->failure) stream->failure = rc;
+    if (!stream->failure) {
+        stream->failure = rc;
+        redp2p_wake_notify(stream->wake);
+    }
     rc = stream->failure;
     unlock(stream);
     return rc;
@@ -136,9 +141,13 @@ static int output(const void *data, size_t size, void *context) {
             stream->tail = event;
             stream->bytes += size;
             ++stream->count;
+            redp2p_wake_notify(stream->wake);
         }
     }
-    if (rc && !stream->failure) stream->failure = rc;
+    if (rc && !stream->failure) {
+        stream->failure = rc;
+        redp2p_wake_notify(stream->wake);
+    }
     unlock(stream);
     return rc;
 }
@@ -153,6 +162,7 @@ static void received(const void *data, size_t size, void *context) {
     if (!stream->failure)
         stream->failure = redp2p_byte_queue_append(&stream->incoming,
             data, size);
+    redp2p_wake_notify(stream->wake);
     unlock(stream);
 }
 
@@ -164,6 +174,7 @@ static void eof(void *context) {
     redp2p_stream *stream = context;
     lock(stream);
     stream->remote_eof = 1;
+    redp2p_wake_notify(stream->wake);
     unlock(stream);
 }
 
@@ -177,6 +188,7 @@ static void disconnected(int rc, void *context) {
     else {
         lock(stream);
         stream->ended = 1;
+        redp2p_wake_notify(stream->wake);
         unlock(stream);
     }
 }
@@ -215,6 +227,27 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     }
     *out = stream;
     return KC_REDP2P_OK;
+}
+
+/**
+ * Attach the notification under the callback queue lock.
+ * @return void.
+ */
+void redp2p_stream_set_wake(redp2p_stream *stream, redp2p_wake *wake) {
+    if (!stream) return;
+    lock(stream);
+    stream->wake = wake;
+    if (stream->head || stream->incoming.size || stream->remote_eof ||
+        stream->ended || stream->failure) redp2p_wake_notify(wake);
+    unlock(stream);
+}
+
+/**
+ * Return the owner-only transport retry deadline.
+ * @return Absolute monotonic deadline.
+ */
+uint64_t redp2p_stream_deadline(const redp2p_stream *stream) {
+    return stream && stream->retry_at ? stream->retry_at : UINT64_MAX;
 }
 
 /**
@@ -274,7 +307,11 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
     if (!stream || !receive) return KC_REDP2P_EINVAL;
     int consent = redp2p_connection_status(stream->connection);
     if (consent) return failed(stream, consent);
-    for (unsigned i = 0; i < STREAM_BUDGET; ++i) {
+    unsigned i = 0;
+    uint64_t now = redp2p_wake_now();
+    int retry = !stream->retry_at || now >= stream->retry_at;
+    if (retry) stream->retry_at = 0;
+    for (; retry && i < STREAM_BUDGET; ++i) {
         lock(stream);
         int rc = stream->failure;
         stream_event *event = rc ? NULL : stream->head;
@@ -293,6 +330,8 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
             stream->head = event;
             if (!stream->tail) stream->tail = event;
             unlock(stream);
+            stream->retry_at = redp2p_deadline_after(redp2p_wake_now(),
+                REDP2P_WAKE_RETRY_MS);
             break;
         }
         lock(stream);
@@ -302,7 +341,8 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
         free(event);
         if (rc) return failed(stream, rc);
     }
-    for (unsigned i = 0; i < STREAM_BUDGET; ++i) {
+    if (i == STREAM_BUDGET) redp2p_wake_notify(stream->wake);
+    for (i = 0; i < STREAM_BUDGET; ++i) {
         const uint8_t *data;
         lock(stream);
         int rc = stream->failure;
@@ -328,6 +368,7 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
         else if (end) receive(REDP2P_STREAM_DISCONNECT, NULL, 0, context);
         else break;
     }
+    if (i == STREAM_BUDGET) redp2p_wake_notify(stream->wake);
     return failure(stream);
 }
 

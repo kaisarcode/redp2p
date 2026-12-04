@@ -6,8 +6,9 @@ The libnetl v1.4.1 wakeup change is validated on the same-host RTX
 bridge. The complete functional matrix passed for the librstrm v1.2.1
 integration at `ff15db70`. The same-host performance comparison is
 complete, including the operator's subsequent privileged live trace.
-The next authorized change is the event-driven runtime owner scheduler.
-No scheduler implementation has been committed.
+The event-driven runtime owner scheduler is implemented in this
+checkpoint. Local functional validation and performance comparison
+remain pending.
 Preserve bounded resource use, authenticated direct routes,
 consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
@@ -213,9 +214,12 @@ cross-host validation remain open.
 
 ## Authorized implementation
 
-Continue directly on slave from the source checkpoint 8ec245ec.
-This handover is documentation only. Earlier implementation
-attempts reviewed source but made no production changes.
+The scheduler implementation is based on source checkpoint `8ec245ec`
+(documented at `e013ae90`). The private wake event coalesces worker
+notifications, and the owner waits for the earliest actionable deadline.
+The steady periodic sleep is removed; synchronous establishment and
+final close drains retain their previous cadence. The scope below is
+implemented, with functional and performance acceptance still pending.
 
 - Replace unconditional steady owner sleeps in src/runtime.c
     with coalesced event notifications and deadline-driven waits.
@@ -241,6 +245,19 @@ attempts reviewed source but made no production changes.
 - Add portable regression coverage for wakeups, bounded work,
     backpressure, concurrency, maintenance and safe shutdown.
     Keep existing tests and standard test output intact.
+
+The existing 5 ms service cadence is retained only for pending STUN
+transactions and blocked output without a dependency readiness event,
+including reliable-stream send admission and UDP output. The pinned
+libraries do not expose those deadlines or capacity notifications.
+TCP destination pressure resumes from the existing drain callbacks.
+A full runtime, stream or ingress batch requests another bounded pass;
+channel traversal rotates between passes. Notification state is released
+after callback producers have joined. Two regression cases exercise
+coalescing, monotonic waits, idle publication renewal, concurrent
+transfer and graceful shutdown. The ingress burst case also verifies
+128-datagram continuation and FIFO delivery. Existing pressure, consent,
+management, held-signaling and self-close tests remain in the suite.
 
 Validate with KCS, all builds, matching Linux/Wine test counts
 and distributions. The operator executes local validation.

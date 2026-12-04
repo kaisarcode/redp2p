@@ -35,6 +35,7 @@ typedef struct {
 
 struct redp2p_direct {
     kc_netl_t *net;
+    redp2p_wake *wake;
     kc_stun_client_t *stun;
     redp2p_udp_endpoint local;
     int stun_status;
@@ -155,6 +156,7 @@ static void received(kc_netl_peer_t *peer, const void *data, size_t size,
                 direct->queue[index] = entry;
                 direct->bytes += allocation;
                 ++direct->count;
+                redp2p_wake_notify(direct->wake);
             } else free(entry);
         }
     }
@@ -169,6 +171,7 @@ static void failed(int status, void *context) {
     redp2p_direct *direct = context;
     lock(direct);
     direct->failure = net_status(status);
+    redp2p_wake_notify(direct->wake);
     unlock(direct);
 }
 
@@ -232,6 +235,18 @@ int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
 error:
     redp2p_direct_close(direct);
     return status;
+}
+
+/**
+ * Register a notification without missing input queued before attachment.
+ * @return void.
+ */
+void redp2p_direct_set_wake(redp2p_direct *direct, redp2p_wake *wake) {
+    if (!direct) return;
+    lock(direct);
+    direct->wake = wake;
+    if (direct->count || direct->failure) redp2p_wake_notify(wake);
+    unlock(direct);
 }
 
 /**
@@ -431,6 +446,8 @@ static int service(redp2p_direct *direct, redp2p_datagram_fn receive,
     }
     if (direct->stun)
         direct->stun_status = kc_stun_client_poll(direct->stun, 0);
+    if (!mapping_only && redp2p_direct_pending(direct))
+        redp2p_wake_notify(direct->wake);
     return KC_REDP2P_OK;
 }
 
@@ -547,6 +564,22 @@ int redp2p_direct_maintain(redp2p_direct *direct, uint64_t now,
     }
     if (!direct->maintenance_status) *endpoint = direct->maintained;
     return direct->maintenance_status;
+}
+
+/**
+ * Schedule only live mapping work; libstun does not expose its next retry.
+ * Preserve the former poll cadence while a transaction is pending.
+ * @return Absolute monotonic deadline.
+ */
+uint64_t redp2p_direct_deadline(const redp2p_direct *direct, uint64_t now) {
+    if (!direct || !direct->stun) return UINT64_MAX;
+    if (direct->stun_status == KC_STUN_PENDING)
+        return redp2p_deadline_after(now, REDP2P_WAKE_RETRY_MS);
+    if (!direct->maintenance_ready || direct->maintenance_pending) return now;
+    uint64_t at = direct->refresh_at;
+    if (!direct->authenticated && !direct->maintenance_status)
+        at = redp2p_deadline_min(at, direct->keepalive_at);
+    return at;
 }
 
 /**

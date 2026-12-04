@@ -14,6 +14,7 @@
 #include "connection.h"
 #include "stream.h"
 #include "byte-queue.h"
+#include "wake.h"
 #include "libnetl.h"
 #include "management.h"
 #include <stdio.h>
@@ -78,6 +79,8 @@ struct kc_redp2p_client {
     redp2p_byte_queue tcp_incoming;
     size_t rejected;
     uint64_t activity;
+    uint64_t send_retry_at;
+    uint64_t local_retry_at;
     int started;
     int admitted;
     int write_closed;
@@ -106,6 +109,8 @@ struct runtime {
     char directory[4096];
     redp2p_role_guard management;
     uint64_t management_at;
+    uint64_t publication_retry_at;
+    redp2p_wake *wake;
     redp2p_direct *direct;
     redp2p_sessions *sessions;
     kc_netl_t *listener;
@@ -117,6 +122,7 @@ struct runtime {
     uint16_t port;
     size_t limit;
     size_t capacity;
+    size_t service_cursor;
     unsigned timeout;
     unsigned idle;
     int publishing;
@@ -153,7 +159,7 @@ static uint64_t now_ms(void) {
 }
 
 /**
- * Yield to network and reliable-stream workers.
+ * Preserve the synchronous open and final transport drain cadence.
  * @return void.
  */
 static void pause_owner(void) {
@@ -342,6 +348,7 @@ static void service_connect(kc_netl_peer_t *peer, void *context) {
     kc_redp2p_client_t *c = context;
     lock(c->owner);
     bridge_tcp_peer(c, peer);
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -355,6 +362,7 @@ static void service_receive(kc_netl_peer_t *peer, const void *data,
     kc_redp2p_client_t *c = context;
     lock(c->owner);
     local_input(c, data, size);
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -367,6 +375,7 @@ static void service_drain(kc_netl_peer_t *peer, void *context) {
     kc_redp2p_client_t *c = context;
     lock(c->owner);
     c->local_blocked = 0;
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -379,6 +388,7 @@ static void service_eof(kc_netl_peer_t *peer, void *context) {
     kc_redp2p_client_t *c = context;
     lock(c->owner);
     c->write_closed = 1;
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -394,6 +404,7 @@ static void service_disconnect(kc_netl_peer_t *peer, int reason,
     c->local_ended = 1;
     if (reason != KC_NETL_REASON_REMOTE_CLOSE || !c->write_closed ||
         !c->local_shutdown) channel_fail(c, KC_REDP2P_ENET);
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -405,6 +416,7 @@ static void service_error(int status, void *context) {
     kc_redp2p_client_t *c = context;
     lock(c->owner);
     channel_fail(c, net_status(status));
+    redp2p_wake_notify(c->owner->wake);
     unlock(c->owner);
 }
 
@@ -418,6 +430,7 @@ static void listener_connect(kc_netl_peer_t *peer, void *context) {
     kc_redp2p_client_t *c = reserve(r);
     if (c) bridge_tcp_peer(c, peer);
     else kc_netl_peer_abort(peer);
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -442,6 +455,7 @@ static void listener_receive(kc_netl_peer_t *peer, const void *data,
         }
     }
     if (c) local_input(c, data, size);
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -454,6 +468,7 @@ static void listener_drain(kc_netl_peer_t *peer, void *context) {
     lock(r);
     kc_redp2p_client_t *c = local_find(r, peer);
     if (c) c->local_blocked = 0;
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -466,6 +481,7 @@ static void listener_eof(kc_netl_peer_t *peer, void *context) {
     lock(r);
     kc_redp2p_client_t *c = local_find(r, peer);
     if (c) c->write_closed = 1;
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -486,6 +502,7 @@ static void listener_disconnect(kc_netl_peer_t *peer, int reason,
             !c->local_shutdown) channel_fail(c, KC_REDP2P_ENET);
         break;
     }
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -497,6 +514,7 @@ static void listener_error(int status, void *context) {
     runtime *r = context;
     lock(r);
     if (!r->failure) r->failure = net_status(status);
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 
@@ -562,6 +580,7 @@ static int consumer_start(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
     int rc = redp2p_direct_open(&c->direct, r->con.bind_host,
         r->con.bind_port, NULL, 0);
+    if (!rc) redp2p_direct_set_wake(c->direct, r->wake);
     redp2p_registration local = r->registration;
     if (!rc) rc = redp2p_candidates_collect(c->direct, &local);
     if (!rc) rc = redp2p_sessions_open(&c->sessions, c->direct,
@@ -586,6 +605,7 @@ static int send_locked(kc_redp2p_client_t *c, const void *data, size_t size) {
     if (tcp && !size) return KC_REDP2P_OK;
     int rc = append(&c->outgoing, r->limit, data, size);
     if (rc == KC_REDP2P_EBUSY && tcp) c->rejected = size;
+    if (!rc) redp2p_wake_notify(r->wake);
     return rc;
 }
 
@@ -598,6 +618,7 @@ static int shutdown_locked(kc_redp2p_client_t *c) {
         return KC_REDP2P_ECLOSED;
     if (c->connection.local.mode != KC_REDP2P_TCP) return KC_REDP2P_EINVAL;
     c->write_closed = 1;
+    redp2p_wake_notify(c->owner->wake);
     return KC_REDP2P_OK;
 }
 
@@ -646,6 +667,7 @@ static int admit(kc_redp2p_client_t *c) {
     int rc = KC_REDP2P_OK;
     if (c->connection.local.mode == KC_REDP2P_TCP)
         rc = redp2p_stream_open(&c->stream, &c->connection);
+    if (!rc && c->stream) redp2p_stream_set_wake(c->stream, r->wake);
     if (!rc && r->bridging && c->stream) {
         rc = redp2p_byte_queue_open(&c->tcp_incoming, r->limit);
         if (!rc) rc = redp2p_stream_limit(c->stream, r->limit);
@@ -750,6 +772,8 @@ static void stream_event(unsigned event, const void *data, size_t size,
  */
 static int bridge_tcp_send(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
+    if (now_ms() < c->send_retry_at) return KC_REDP2P_OK;
+    c->send_retry_at = 0;
     for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
         const uint8_t *data;
         lock(r);
@@ -764,10 +788,14 @@ static int bridge_tcp_send(kc_redp2p_client_t *c) {
             if (!rc) c->shutdown_sent = 1;
             return rc;
         }
-        if (!size) break;
+        if (!size) return KC_REDP2P_OK;
         if (size > IO_CHUNK) size = IO_CHUNK;
         int rc = redp2p_stream_send(c->stream, data, size);
-        if (rc == KC_REDP2P_EBUSY) break;
+        if (rc == KC_REDP2P_EBUSY) {
+            c->send_retry_at = redp2p_deadline_after(now_ms(),
+                REDP2P_WAKE_RETRY_MS);
+            return KC_REDP2P_OK;
+        }
         if (rc) return rc;
         lock(r);
         redp2p_byte_queue_pop(&c->tcp_outgoing, size);
@@ -778,6 +806,7 @@ static int bridge_tcp_send(kc_redp2p_client_t *c) {
         unlock(r);
         if (rc) return rc;
     }
+    redp2p_wake_notify(r->wake);
     return KC_REDP2P_OK;
 }
 
@@ -788,6 +817,8 @@ static int bridge_tcp_send(kc_redp2p_client_t *c) {
 static int send_queue(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
     if (r->bridging && c->stream) return bridge_tcp_send(c);
+    if (now_ms() < c->send_retry_at) return KC_REDP2P_OK;
+    c->send_retry_at = 0;
     for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
         lock(r);
         packet *p = c->outgoing.head;
@@ -801,13 +832,17 @@ static int send_queue(kc_redp2p_client_t *c) {
             if (!rc) c->shutdown_sent = 1;
             return rc;
         }
-        if (!p) break;
+        if (!p) return KC_REDP2P_OK;
         size_t n = p->size - p->offset;
         if (c->stream && n > IO_CHUNK) n = IO_CHUNK;
         int rc = c->stream ? redp2p_stream_send(c->stream,
             p->data + p->offset, n) : redp2p_connection_send(&c->connection,
             REDP2P_RECORD_PAYLOAD, p->data, p->size);
-        if (rc == KC_REDP2P_EBUSY && c->stream) break;
+        if (rc == KC_REDP2P_EBUSY && c->stream) {
+            c->send_retry_at = redp2p_deadline_after(now_ms(),
+                REDP2P_WAKE_RETRY_MS);
+            return KC_REDP2P_OK;
+        }
         if (rc && rc != KC_REDP2P_EBUSY) return rc;
         lock(r);
         p->offset += n;
@@ -819,6 +854,7 @@ static int send_queue(kc_redp2p_client_t *c) {
         unlock(r);
         if (drain && !r->bridging) notify_drain(c);
     }
+    redp2p_wake_notify(r->wake);
     return KC_REDP2P_OK;
 }
 
@@ -828,6 +864,8 @@ static int send_queue(kc_redp2p_client_t *c) {
  */
 static int local_output(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
+    if (now_ms() < c->local_retry_at) return KC_REDP2P_OK;
+    c->local_retry_at = 0;
     for (unsigned i = 0; i < SERVICE_BUDGET; ++i) {
         lock(r);
         if (c->reason || c->failure || r->stop) {
@@ -864,11 +902,17 @@ static int local_output(kc_redp2p_client_t *c) {
                 r->publishing ? NULL : &target));
             if (!rc || rc == KC_REDP2P_EBUSY) pop(&c->incoming);
         }
+        int blocked = c->local_blocked;
         unlock(r);
-        if (rc == KC_REDP2P_EBUSY) return KC_REDP2P_OK;
+        if (rc == KC_REDP2P_EBUSY) {
+            if (!blocked) c->local_retry_at = redp2p_deadline_after(now_ms(),
+                REDP2P_WAKE_RETRY_MS);
+            return KC_REDP2P_OK;
+        }
         if (rc) return rc;
-        if (!had_data) break;
+        if (!had_data) return KC_REDP2P_OK;
     }
+    redp2p_wake_notify(r->wake);
     return KC_REDP2P_OK;
 }
 
@@ -981,7 +1025,9 @@ static void channel_close(runtime *r, size_t i, int reason) {
  */
 static void publication_service(runtime *r) {
     redp2p_pending_batch batch;
-    if (r->publication.terminal) return;
+    if (r->publication.terminal || now_ms() < r->publication_retry_at)
+        return;
+    r->publication_retry_at = 0;
     int rc = redp2p_publication_service(&r->publication, &batch);
     lock(r);
     int stopped = r->stop || r->failure;
@@ -990,6 +1036,8 @@ static void publication_service(runtime *r) {
     if (rc) {
         if (r->index_error != rc) report(r, rc);
         r->index_error = rc;
+        r->publication_retry_at = redp2p_deadline_after(now_ms(),
+            REDP2P_WAKE_RETRY_MS);
         return;
     }
     r->index_error = 0;
@@ -1075,6 +1123,7 @@ static void destroy(runtime *r) {
         for (size_t i = 0, n = strlen(r->secret); i < n; ++i) p[i] = 0;
         free(r->secret);
     }
+    redp2p_wake_close(r->wake);
 #ifdef _WIN32
     DeleteCriticalSection(&r->mutex);
 #else
@@ -1105,7 +1154,11 @@ static int publisher_service(runtime *r) {
  * @return void.
  */
 static void service_channels(runtime *r, int established_only) {
-    for (size_t i = 0; i < r->capacity; ++i) {
+    size_t start = r->service_cursor;
+    if (r->capacity && !established_only)
+        r->service_cursor = (start + 1) % r->capacity;
+    for (size_t n = 0; n < r->capacity; ++n) {
+        size_t i = (start + n) % r->capacity;
         lock(r);
         kc_redp2p_client_t *c = r->clients[i];
         int stop = r->stop || r->failure;
@@ -1175,6 +1228,49 @@ static void signaling_progress(void *context) {
 }
 
 /**
+ * Select the next owner deadline after a bounded fair pass.
+ * Asynchronous queue changes are independently retained by the wake event.
+ * @return Absolute monotonic deadline.
+ */
+static uint64_t runtime_deadline(runtime *r) {
+    uint64_t now = now_ms();
+    uint64_t at = r->management_at;
+    if (r->publishing) {
+        uint64_t pub = redp2p_publication_deadline(&r->publication, now);
+        if (pub < r->publication_retry_at) pub = r->publication_retry_at;
+        at = redp2p_deadline_min(at, pub);
+        at = redp2p_deadline_min(at,
+            redp2p_sessions_deadline(r->sessions, now));
+    }
+    lock(r);
+    if (r->stop || r->failure) at = now;
+    for (size_t i = 0; i < r->capacity; ++i) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (!c) continue;
+        if (!c->started || c->reason || c->failure) {
+            at = now;
+            continue;
+        }
+        if (!c->admitted)
+            at = redp2p_deadline_min(at,
+                redp2p_connection_deadline(&c->connection, now));
+        if (!r->publishing)
+            at = redp2p_deadline_min(at,
+                redp2p_sessions_deadline(c->sessions, now));
+        if (r->bridging && r->registration.mode == KC_REDP2P_UDP)
+            at = redp2p_deadline_min(at,
+                redp2p_deadline_after(c->activity, r->idle));
+        if (c->send_retry_at)
+            at = redp2p_deadline_min(at, c->send_retry_at);
+        if (c->local_retry_at)
+            at = redp2p_deadline_min(at, c->local_retry_at);
+        at = redp2p_deadline_min(at, redp2p_stream_deadline(c->stream));
+    }
+    unlock(r);
+    return at;
+}
+
+/**
  * Run the owning runtime, serializing channel state and callbacks.
  * @return Platform thread result.
  */
@@ -1193,7 +1289,9 @@ static void *worker(void *context) {
         int launched = r->launched;
         unlock(r);
         if (launched) break;
-        pause_owner();
+        int rc = redp2p_wake_wait(r->wake,
+            redp2p_deadline_after(now_ms(), 100));
+        if (rc != KC_REDP2P_OK && rc != KC_REDP2P_NOT_FOUND) pause_owner();
     }
     r->target.progress = signaling_progress;
     r->target.progress_context = r;
@@ -1208,7 +1306,12 @@ static void *worker(void *context) {
         }
         if (r->publishing) publication_service(r);
         if (!publisher_service(r)) service_channels(r, 0);
-        pause_owner();
+        int rc = redp2p_wake_wait(r->wake, runtime_deadline(r));
+        if (rc != KC_REDP2P_OK && rc != KC_REDP2P_NOT_FOUND) {
+            lock(r);
+            if (!r->failure) r->failure = rc;
+            unlock(r);
+        }
     }
     lock(r);
     r->stop = 1;
@@ -1245,6 +1348,7 @@ static int launch(runtime *r) {
 #endif
     lock(r);
     r->launched = 1;
+    redp2p_wake_notify(r->wake);
     unlock(r);
     return KC_REDP2P_OK;
 }
@@ -1259,6 +1363,7 @@ static void stop_runtime(runtime *r) {
     r->stop = 1;
     int self = on_owner(r);
     if (self) r->self_release = 1;
+    redp2p_wake_notify(r->wake);
     unlock(r);
     if (self) return;
     if (r->launched) {
@@ -1339,6 +1444,15 @@ static runtime *allocate(void) {
         return NULL;
     }
 #endif
+    if (redp2p_wake_open(&r->wake)) {
+#ifdef _WIN32
+        DeleteCriticalSection(&r->mutex);
+#else
+        pthread_mutex_destroy(&r->mutex);
+#endif
+        free(r);
+        return NULL;
+    }
     r->publisher.owner = r;
     r->consumer.owner = r;
     r->bridge.owner = r;
@@ -1386,6 +1500,7 @@ static int publisher_start(runtime *r) {
     }
     if (!rc) rc = redp2p_direct_open(&r->direct, r->pub.bind_host,
         r->pub.bind_port, NULL, 0);
+    if (!rc) redp2p_direct_set_wake(r->direct, r->wake);
     if (!rc) rc = redp2p_candidates_collect(r->direct, &r->registration);
     if (!rc) rc = redp2p_sessions_open(&r->sessions, r->direct,
         REDP2P_SESSION_PUBLISHER, r->capacity);
@@ -1612,6 +1727,7 @@ void kc_redp2p_client_close(kc_redp2p_client_t *client) {
         return;
     }
     if (!client->reason) client->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+    redp2p_wake_notify(r->wake);
     int self = on_owner(r);
     unlock(r);
     if (self) return;
@@ -1632,6 +1748,7 @@ void redp2p_client_request_close(kc_redp2p_client_t *client) {
     runtime *r = client->owner;
     lock(r);
     if (!client->reason) client->reason = KC_REDP2P_REASON_LOCAL_CLOSE;
+    redp2p_wake_notify(r->wake);
     unlock(r);
 }
 

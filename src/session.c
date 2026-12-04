@@ -463,6 +463,33 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
 }
 
 /**
+ * Schedule remaining round-robin probes and active consent checks.
+ * Pending connection expiry is handled by its owning controller.
+ * @return Absolute monotonic deadline.
+ */
+uint64_t redp2p_sessions_deadline(const redp2p_sessions *sessions,
+    uint64_t now) {
+    uint64_t at = UINT64_MAX;
+    if (!sessions) return at;
+    for (size_t i = 0; i < sessions->capacity; ++i) {
+        const pending_session *item = &sessions->items[i];
+        if (!item->connection[0] || item->failure) continue;
+        if (item->route.endpoint.port) {
+            uint64_t due = item->route.consent_due;
+            if (due < item->route.checks[0].expires)
+                due = item->route.checks[0].expires;
+            at = redp2p_deadline_min(at, due);
+            at = redp2p_deadline_min(at, item->route.consent_until);
+        } else if (now < item->expires &&
+            redp2p_enrollment_ready(item->route.peer) &&
+            (item->count || item->paths.observed_count)) {
+            at = redp2p_deadline_min(at, item->next);
+        }
+    }
+    return at;
+}
+
+/**
  * Copy the advertised and authenticated source evidence.
  * @return Status.
  */

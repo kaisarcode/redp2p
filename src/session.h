@@ -104,6 +104,14 @@ int redp2p_sessions_service(redp2p_sessions *sessions, uint64_t now,
     redp2p_session_fn receive, void *context);
 
 /**
+ * Return the next eligible probe or established route consent deadline.
+ * Call on the owner after servicing the session table.
+ * @return Absolute deadline or UINT64_MAX when no work is scheduled.
+ */
+uint64_t redp2p_sessions_deadline(const redp2p_sessions *sessions,
+    uint64_t now);
+
+/**
  * Copy a pending session's advertised and authenticated source evidence.
  * @return OK, NOT_FOUND for an unknown ID, or ETIMEOUT after expiry.
  */

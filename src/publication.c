@@ -462,6 +462,31 @@ int redp2p_publication_service(redp2p_publication *pub,
 }
 
 /**
+ * Select the next actionable publication deadline without repeating expired
+ * conditions already represented by suspended or recovering state.
+ * @return Absolute monotonic deadline.
+ */
+uint64_t redp2p_publication_deadline(const redp2p_publication *pub,
+    uint64_t now) {
+    if (!pub || !pub->target || pub->terminal || pub->closing)
+        return UINT64_MAX;
+    if (pub->recovering || !pub->grant.remote) return pub->recover_at;
+    uint64_t at = pub->renew_at;
+    if (!pub->suspended) {
+        if (pub->dirty) return now;
+        at = redp2p_deadline_min(at, pub->expires_at);
+        at = redp2p_deadline_min(at, pub->grant.stun_expires_at);
+        at = redp2p_deadline_min(at, pub->poll_at);
+    }
+    uint64_t stun = pub->suspended ? now : pub->grant.stun_renew_at;
+    if (stun < pub->stun_retry_at) stun = pub->stun_retry_at;
+    at = redp2p_deadline_min(at, stun);
+    at = redp2p_deadline_min(at, pub->candidates.ready ?
+        pub->candidates.collect_at : now);
+    return redp2p_deadline_min(at, redp2p_direct_deadline(pub->direct, now));
+}
+
+/**
  * Retire the live publication while retaining persistent ownership.
  * @return Public status.
  */

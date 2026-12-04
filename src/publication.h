@@ -75,6 +75,13 @@ int redp2p_publication_service(redp2p_publication *pub,
     redp2p_pending_batch *batch);
 
 /**
+ * Return the next publication, mapping or index polling deadline.
+ * @return Absolute deadline or UINT64_MAX for a terminal publication.
+ */
+uint64_t redp2p_publication_deadline(const redp2p_publication *pub,
+    uint64_t now);
+
+/**
  * Stop pending work, revoke the local STUN client and attempt deregistration.
  * @return Public status; failed local revocation can be retried.
  */

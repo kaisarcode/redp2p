@@ -422,6 +422,37 @@ int redp2p_connection_service(redp2p_connection *connection) {
 }
 
 /**
+ * Schedule pending signaling and mapping without spinning on a route that
+ * still awaits authenticated observations or a suspended publication.
+ * @return Absolute monotonic deadline.
+ */
+uint64_t redp2p_connection_deadline(const redp2p_connection *connection,
+    uint64_t now) {
+    if (!connection || connection->phase == ESTABLISHED) return UINT64_MAX;
+    if (!connection->phase || connection->phase == FAILED) return now;
+    uint64_t at = connection->expires_at;
+    if (connection->publication) {
+        if (!redp2p_publication_ready(connection->publication, now))
+            return at;
+    } else {
+        const redp2p_rendezvous *pending = &connection->pending;
+        at = redp2p_deadline_min(at, pending->grant.stun_expires_at);
+        at = redp2p_deadline_min(at, pending->grant.stun_renew_at);
+        at = redp2p_deadline_min(at, connection->mapping.ready ?
+            connection->mapping.collect_at : now);
+        at = redp2p_deadline_min(at,
+            redp2p_direct_deadline(pending->direct, now));
+    }
+    if (connection->phase == ROUTE) {
+        redp2p_udp_endpoint endpoint;
+        int rc = redp2p_sessions_endpoint(connection->sessions,
+            connection->id, now, &endpoint);
+        if (rc != KC_REDP2P_NOT_FOUND) return now;
+    } else at = redp2p_deadline_min(at, connection->next_at);
+    return at;
+}
+
+/**
  * Check the authenticated controller state without advancing it.
  * @return Nonzero when established.
  */

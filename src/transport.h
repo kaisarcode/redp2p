@@ -12,6 +12,7 @@
 
 #include "libredp2p.h"
 #include "rate.h"
+#include "wake.h"
 
 #define REDP2P_UDP_MAX 65507u
 #define REDP2P_UDP_QUEUE 256u
@@ -43,6 +44,20 @@ typedef void (*redp2p_datagram_fn)(const redp2p_udp_endpoint *source,
  */
 int redp2p_direct_open(redp2p_direct **out, const char *host, uint16_t port,
     const char *stun, unsigned timeout);
+
+/**
+ * Borrow an owner notification until the transport worker is joined.
+ * Set on the owner before steady service, including queued early input.
+ * @return void.
+ */
+void redp2p_direct_set_wake(redp2p_direct *direct, redp2p_wake *wake);
+
+/**
+ * Return the next mapping maintenance or pending STUN poll deadline.
+ * Call on the owner after servicing and maintaining the mapping.
+ * @return Absolute deadline or UINT64_MAX when disabled.
+ */
+uint64_t redp2p_direct_deadline(const redp2p_direct *direct, uint64_t now);
 
 /**
  * Start authenticated private STUN on the already bound UDP socket.
