@@ -22,7 +22,9 @@ authorization.
 - libnetl v1.4.1 and librstrm v1.2.0 are published and pinned in the
     REDP2P manifest. The libnetl wakeup implementation passed 30 native
     and 30 Wine cases and the 21-target build matrix before versioning.
-    REDP2P integration remains to be validated.
+    REDP2P integration at `fdd14380` passed dependency resolution,
+    KCS, all 21 builds, 100 native tests, 100 Wine tests and all 21
+    distributions. Live performance validation remains pending.
 - No separate JavaScript test target is required. Native adapter coverage
     is included in the regular suite.
 
