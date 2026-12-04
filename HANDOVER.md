@@ -3,10 +3,11 @@
 ## Current objective
 
 The libnetl v1.4.1 wakeup change is validated on the same-host RTX
-bridge. The librstrm v1.2.1 feedback scheduling change is validated in
-isolation and now pinned. Measure its impact on REDP2P before changing
-the runtime owner handoff. Preserve bounded resource use, authenticated direct
-routes, consent deadlines, the public API and wire protocol. Work on
+bridge. The complete functional matrix passed for the librstrm v1.2.1
+integration at `ff15db70`. The focused performance comparison remains
+pending. Measure the integration before changing the runtime owner
+handoff. Preserve bounded resource use, authenticated direct routes,
+consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
 authorization. Do not change KCP parameters, the protocol or the
 security mechanism without its own scope.
@@ -29,7 +30,8 @@ security mechanism without its own scope.
     21 builds, 100 native tests, 100 Wine tests and all 21 distributions
     passed. Logs are `/var/tmp/redp2p-validation-*.log`.
 - libnetl v1.4.1 (`3dee742`) and librstrm v1.2.1 are published and
-    pinned. REDP2P validation with the new pin remains pending.
+    pinned. The operator confirmed the complete functional validation
+    matrix at `ff15db70`.
 - librstrm `dc2d05da` passed KCS, all 21 builds and 20 tests each
     on native Linux and Wine. Its isolated A/B benchmark recorded
     24 exact graceful transfers, no lossless retransmissions, and
@@ -189,20 +191,16 @@ TCP output p95 fell from 23.887 to 0.226 ms and credit resumption
 p95 from 20.286 to 0.106 ms. Two seconds of idle process CPU time
 rounded to 0.000 s, versus 0.002 s before.
 
-Validate the librstrm v1.2.1 dependency-only integration. Compare
-against the libnetl v1.4.1 / librstrm v1.2.0 checkpoint in a focused
-same-host A/B: receiver goodput, ACK feedback latency, owner handoff,
-CPU per byte and exact finite delivery. Reuse the existing harnesses
-without repeating the full diagnostic. Keep runtime and other pins
-unchanged until the result is measured. Keep graceful-drain and abort
-accounting independent of throughput acceptance. See
-[implementation objectives and acceptance criteria](PERFORMANCE.md#implementation-objectives-and-acceptance-criteria).
-
-The original full native/Wine matrix passed at `a35b15c9`. The
-current checkpoint is runtime diagnostic and documentation evidence,
-not a new release validation. Repeat the build/test matrix before
-any release and validate RTT, loss and concurrency between RTX
-and L15 once a change is under test.
+Run the focused same-host A/B between `57df45c` and `ff15db70`
+using the existing RTX harnesses. This session denied IPv4 TCP and UDP
+sockets and privileged tracefs access. The iperf3 and finite-transfer
+preflights stopped at listener setup. Candidate goodput, feedback
+latency, owner handoff, retransmissions, CPU cost and exact 8 MiB
+delivery are still unmeasured. Receiver ACK generation was the
+largest individual feedback stage at the historical baseline.
+The dominant bottleneck on the candidate is unverified. See the
+[librstrm v1.2.1 integration checkpoint](PERFORMANCE.md#librstrm-v121-integration-checkpoint)
+for the pending matrix and runtime requirements.
 
 ## Working conventions
 

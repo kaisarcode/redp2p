@@ -41,6 +41,47 @@ REDP2P owner passes, libnetl polling, and KCP flushes.
     separate finite 8 MiB transfer with directional EOF delivered
     every byte and the correct digest, twice in each direction.
 
+## librstrm v1.2.1 integration checkpoint
+
+The complete functional validation matrix passed at `ff15db70`,
+as confirmed by the operator. The focused REDP2P performance comparison
+is pending. The baseline is `57df45c` with librstrm v1.2.0 and the
+candidate is `ff15db70` with librstrm v1.2.1. Both manifests pin
+libnetl v1.4.1. The revision diff contains only the librstrm pin and
+handover changes.
+
+The RTX session denied both IPv4 TCP and UDP socket creation with
+`EPERM`. The existing `run_runs.sh` preflight could not open the
+iperf3 listener on loopback and recorded no receiver intervals.
+`bridge-experiment.mjs tcp` also failed at the loopback listener
+before starting its fixture. The trace harness requires privileged
+tracefs access, which this session denied. Its `sudo -n` prerequisite
+failed under the session's no-new-privileges policy.
+
+The saved v1.2.0 measurements below remain the historical reference.
+In the 60-second reverse trial, receiver goodput was 8.388 Mbps.
+Over the 28-second trace window, receiver ACK generation was
+16.54 / 31.70 ms (p50 / p95), data-to-ACK feedback was
+35.24 / 59.69 ms, and KCP emit to owner seal start was
+8.56 / 18.94 ms. The trace recorded zero KCP retransmissions and
+39.9% / 33.4% publisher / consumer owner CPU utilization. Receiver
+ACK generation was the largest measured individual feedback stage
+in that trace. The dominant stage after the v1.2.1 change remains
+unverified.
+
+The pending run consists of three 15-second single-stream TCP
+transfers per direction, one 60-second reverse transfer with a
+matched steady trace window, and exact 8 MiB transfers with
+directional EOF in both directions for each revision. Record receiver
+bytes and elapsed time, the ACK and owner handoff stages, KCP
+retransmissions, and peer CPU utilization. Compute CPU seconds per
+delivered MiB from the peer CPU seconds and receiver bytes in the
+same observation window. The existing harnesses are in
+`/var/tmp/redp2p-performance-libnetl-141`. The matrix requires an
+RTX session with local TCP and UDP sockets and access to the tracefs
+probes. No A/B goodput, latency, retransmission, CPU cost or finite
+delivery result was collected in this session.
+
 ## libnetl v1.4.1 validation
 
 The dependency-only integration is `fdd1438` (libnetl pin v1.4.1,
