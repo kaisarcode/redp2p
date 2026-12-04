@@ -37,11 +37,15 @@ make deps && kcs . && make all && make test && make test wine && make dist all
 
 ### Latest recorded validation
 
-The version 0.3.0 checkout passed on RTX: KCS, all 21 builds, 102 Linux
-tests, 102 Wine tests and 21 distribution archives. The native and
-Wine runs used the same test list. The CLI reported version 0.3.0
-and all archive integrity checks passed. These results do not
-establish WAN or physical device coverage for this version.
+The version 0.4.0 code at commit `77aa576` passed KCS, all 21 builds,
+102 Linux tests, 102 Wine tests and integrity checks for all 21
+distribution archives on RTX. The release uses published dependency
+tags that resolve to the same library source tested in that run.
+
+Live TCP transfers completed in both directions between L15 and RTX
+and between L15 and a VPS. These checks confirm connectivity on the
+tested paths, not throughput on a different network or coverage of
+every NAT configuration.
 
 ### Historical automated validation
 

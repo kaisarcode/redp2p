@@ -2,21 +2,21 @@
 
 ## Version 0.4.0
 
-REDP2P establishes authenticated sessions and encrypts their datagrams
-with directional traffic keys.
+REDP2P reuses authenticated peer links for concurrent TCP connections
+and reduces the work required to move data through a direct connection.
 
-- Bind public sessions with Noise KK and protected sessions with
-    Noise KKpsk2 after CPace confirmation.
-- Rotate traffic keys in place, bound replay state and keep path consent
-    independent from application traffic.
-- Replace the previous per-datagram Pact exchange with a compact
-    versioned record and one symmetric authentication operation.
-- Adapt reliable-stream credit and pace outgoing segments. Reduce
-    repeated address resolution and work per UDP datagram.
-- Reuse authenticated routes for independent TCP bridge flows. Keep
-    stream lifetimes separate and apply admission limits to active flows.
-- Preserve C, CLI and JavaScript application interfaces. The direct peer
-    wire format requires both endpoints to use the new version.
+- Establish ephemeral Noise KK sessions for public publications and
+    Noise KKpsk2 sessions after CPace confirmation for protected ones.
+- Encrypt application datagrams with directional session keys. Rotate
+    keys in place, bound replay state and renew route consent separately
+    from application traffic.
+- Reuse a verified peer link across TCP bridge flows while keeping
+    stream ordering, read credit and directional close independent.
+- Update libnetl to 1.4.2 for UDP I/O and scheduling, libpact to
+    1.5.0 for authenticated sessions and key rotation, and librstrm
+    to 1.2.2 for adaptive credit and pacing.
+- Preserve the C, CLI and JavaScript interfaces. Upgrade both publisher
+    and consumer: the direct peer protocol is incompatible with 0.3.x.
 
 ## Version 0.3.0
 

@@ -122,6 +122,14 @@ smaller write. UDP can lose datagrams under pressure or during
 establishment. See [API reference](api.md) and
 [lifecycle](advanced/lifecycle.md).
 
+## Transfer is slower than expected
+
+Measure TCP directly between the same two endpoints, in both
+directions, and compare the receiver's rate with the REDP2P rate.
+Loopback and emulated tests do not measure the physical LAN or
+Internet link. Check the chosen network interface and current link
+conditions before attributing a difference to the transport.
+
 ## Process shutdown or store cleanup fails
 
 Use the matching local `--close` command and check its exit status.

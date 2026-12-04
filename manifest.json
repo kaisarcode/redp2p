@@ -25,7 +25,7 @@
     },
     "libnetl": {
       "repository": "https://gitlab.com/kaisarcode/libnetl.c.git",
-      "ref": "a38f06cf1f743983716f6c3bc8b9ab2ef44b7d80",
+      "ref": "v1.4.2",
       "path": "lib/kaisarcode/libnetl.c"
     },
     "libpake": {
@@ -35,7 +35,7 @@
     },
     "libpact": {
       "repository": "https://gitlab.com/kaisarcode/libpact.c.git",
-      "ref": "e32480eaa555f8e7b7733cbf1dbf0d298afe9ecc",
+      "ref": "v1.5.0",
       "path": "lib/kaisarcode/libpact.c"
     },
     "libpow": {
@@ -45,7 +45,7 @@
     },
     "librstrm": {
       "repository": "https://gitlab.com/kaisarcode/librstrm.c.git",
-      "ref": "344d22eaf3d0d621911728d87ba8a83aa103c79b",
+      "ref": "v1.2.2",
       "path": "lib/kaisarcode/librstrm.c"
     },
     "libstun": {

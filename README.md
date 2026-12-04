@@ -42,6 +42,9 @@ cryptographic limitations.
 
 ## Quick start
 
+Use the same REDP2P version at both ends. Version 0.4.0 changes the
+direct peer protocol and cannot exchange payloads with 0.3.x peers.
+
 With a running HTTPS index at `index.example.com` and a web service on
 port 8080, publish the service:
 

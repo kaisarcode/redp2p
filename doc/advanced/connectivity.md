@@ -25,8 +25,9 @@ proof of a bound local endpoint.
 STUN is provided exclusively by the index. libstun uses a borrowed transport
 that sends on this same socket. The owning runtime dispatches authenticated,
 correlated responses and drives polling and refresh. A failed mapping does
-not close the local socket, but initial activation requires a valid mapping. The private UDP transport bounds its
-receive queue to 16 datagrams and its output queue to 1 MiB. Non-STUN
+not close the local socket, but initial activation requires a valid
+mapping. Each UDP socket bounds its incoming queue to 256 datagrams
+and 1 MiB of storage, and its outgoing queue to 1 MiB. Non-STUN
 datagrams are untrusted runtime input, not application messages.
 
 Host candidates use eligible numeric local addresses and the actual

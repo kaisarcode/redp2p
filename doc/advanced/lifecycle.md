@@ -173,24 +173,27 @@ or mapping dependencies. A channel whose consent expires terminates
 with the existing timeout disconnect reason, including when idle.
 The runtime stops draining application queues and reliable-stream
 events, aborts the association and releases its resources. No close
-record is sent after consent expiry. An unrelated channel on the same
-publisher is unaffected. Already queued UDP datagrams expire in libnetl
+record is sent after consent expiry. If a link carries several TCP
+flows, they all lose the expired route. Channels on other links are
+unaffected. Already queued UDP datagrams expire in libnetl
 at their original consent deadline. A new connection requires fresh
 establishment; late responses cannot revive the expired channel.
 
 ## Reliable stream composition
 
-Each established TCP connection is paired with one private stream using
-librstrm's public API. The stream worker copies emitted datagrams and
-ordered receive, EOF and disconnect events into a bounded queue. The owning
-runtime services that queue and sends each output datagram as one protected
-payload on the matching connection. Only authenticated incoming payloads
-for that connection are passed to librstrm input. Temporary transport
-rejection retains the original output event for retry. Event queue overflow
-and worker failures are terminal. Shutdown preserves the reverse direction.
-The final disconnect event follows earlier owner-side output and receive
-events. Close the stream before releasing its borrowed connection. UDP
-connections do not instantiate a stream.
+Each TCP channel has its own reliable stream using librstrm's public
+API. When both endpoints are TCP bridges and negotiate shared flows,
+concurrent flows to the same publication can use one verified,
+authenticated peer link. Each flow has its own ordering, credit and
+directional EOF. A link failure closes its flows; closing an individual
+flow does not close the link. The runtime limits active flows and
+retires idle links.
+
+The owning runtime services bounded stream events and protects
+outgoing transport datagrams on the selected link. For a shared link,
+a flow identifier routes each authenticated datagram to its stream.
+Temporary transport rejection retains the output event for retry.
+UDP associations do not instantiate a reliable stream.
 
 ## Local TCP lifecycle
 
@@ -206,8 +209,9 @@ Keep the reverse direction open until its independent EOF. Use peer queue
 accounting, deadlines, disconnect_ex and abort for bounded lifecycle and
 failure handling. Do not retain a peer beyond its final disconnect callback.
 The publisher bridge opens a separate local service association per remote
-channel; the consumer bridge binds a local endpoint and opens independent
-remote channels per local TCP connection or UDP peer. The library owns
+channel; the consumer bridge binds a local endpoint and opens a TCP
+flow per local connection or a UDP association per source endpoint.
+TCP flows may share an authenticated peer link. The library owns
 association lifetime, backpressure, deadlines and cleanup. The CLI only
 configures and invokes public bridge operations. Readiness and ownership
 are defined in the public header.
@@ -230,8 +234,9 @@ endpoint.
 options. The publisher owns a local service interface for each remote
 channel. The consumer binds a listener and reserves independent channel
 slots for TCP peers or UDP source endpoints. Consumer bridge readiness is
-verified discovery, matching authentication mode and a bound listener;
-each local peer establishes its own authenticated channel afterward.
+verified discovery, matching authentication mode and a bound listener.
+Application traffic requires an authenticated peer connection; TCP flows
+can reuse an eligible established link.
 An explicitly rejected shared secret during consumer channel establishment
 terminates the consumer bridge and releases its listener. Other channel
 failures do not by themselves terminate the bridge; publishers continue
