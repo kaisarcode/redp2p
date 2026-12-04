@@ -31,6 +31,12 @@
 #define PAKE_RESPONSE_SIGNAL 9u
 #define PAKE_CONFIRM_SIGNAL 10u
 #define PAKE_ACK_SIGNAL 11u
+#define SESSION_BIND_TAG 12u
+#define SESSION_CONFIRM_SIGNAL 14u
+#define SESSION_VERSION 2u
+#define SESSION_DOMAIN "REDP2P-SESSION-v1"
+#define SESSION_BIND_MAX (sizeof(SESSION_DOMAIN) + HEAD_MAX + \
+    REDP2P_STORE_AUTHORITY + REDP2P_PEER_CONTEXT + 2u)
 #define CODE_MAX 1024u
 #define HEAD_MAX (2u + KC_REDP2P_ID_MAX + 32u)
 #define PROOF_DOMAIN "REDP2P-ENROLL-v2"
@@ -58,6 +64,8 @@ enum {
     WAIT_PAKE_CONFIRM,
     SEND_PAKE_ACK,
     WAIT_PAKE_ACK,
+    SEND_SESSION_CONFIRM,
+    WAIT_SESSION_CONFIRM,
     READY,
     FAILED
 };
@@ -96,6 +104,20 @@ static int connection_valid(const char *id) {
         if (!((id[i] >= '0' && id[i] <= '9') ||
             (id[i] >= 'a' && id[i] <= 'f'))) return 0;
     return 1;
+}
+
+/**
+ * Encode the validated hexadecimal connection ID once at admission.
+ * @return void.
+ */
+static void dispatch_id(const char *connection, uint8_t *out) {
+    for (size_t i = 0; i < 16; i++) {
+        unsigned a = (unsigned)connection[2 * i];
+        unsigned b = (unsigned)connection[2 * i + 1];
+        a = a <= '9' ? a - '0' : a - 'a' + 10;
+        b = b <= '9' ? b - '0' : b - 'a' + 10;
+        out[i] = (uint8_t)((a << 4) | b);
+    }
 }
 
 /**
@@ -240,8 +262,7 @@ static int verify(redp2p_enrollment *peer, uint8_t kind,
     void *plain = NULL;
     int rc = KC_REDP2P_EAUTH;
     if (size && size <= REDP2P_SIGNAL_MAX &&
-        !kc_pact_size(peer->trust, peer->local, wire, size, &length) &&
-        length == size && !kc_pact_unseal(peer->trust, peer->local,
+        !kc_pact_unseal(peer->trust, peer->local,
             wire, size, &plain, &length) && length == n &&
         !memcmp(plain, expected, n)) rc = KC_REDP2P_OK;
     kc_pact_free(plain);
@@ -278,7 +299,11 @@ static int prepare(redp2p_enrollment *peer) {
  */
 static int commit(redp2p_enrollment *peer) {
     int rc = redp2p_store_commit(peer->trust, store_role(peer), peer->remote);
-    if (!rc) peer->persistent = 1;
+    if (!rc) {
+        peer->persistent = 1;
+        redp2p_owner_unlock(peer->guard);
+        peer->guard = NULL;
+    }
     return rc;
 }
 
@@ -317,6 +342,7 @@ static int restore(redp2p_enrollment *peer, const redp2p_contract *contract) {
 static int consumer_contract(redp2p_enrollment *peer) {
     redp2p_contract *items = NULL;
     size_t count = 0;
+    int committed = 0;
     int rc = redp2p_store_list(peer->trust, REDP2P_STORE_CONSUMER,
         &items, &count);
     if (rc) return rc;
@@ -340,11 +366,23 @@ static int consumer_contract(redp2p_enrollment *peer) {
             break;
         }
         rc = restore(peer, item);
+        committed = item->phase == REDP2P_CONTRACT_READY;
         if (rc) break;
     }
     free(items);
+    if (!rc && committed) {
+        redp2p_owner_unlock(peer->guard);
+        peer->guard = NULL;
+    }
     return rc;
 }
+
+/**
+ * Carry the Noise messages inside the existing authenticated exchange.
+ * @return Public status.
+ */
+static int session_start(redp2p_enrollment *peer);
+static int session_reply(redp2p_enrollment *peer, const uint8_t *wire);
 
 /**
  * Buffer first-use intent or proof of the previously saved relationship.
@@ -354,16 +392,18 @@ static int request_peer(redp2p_enrollment *peer) {
     int rc = consumer_contract(peer);
     if (rc == KC_REDP2P_NOT_FOUND) {
         peer->size = header(peer, FIRST_SIGNAL, peer->wire);
-        peer->wire[peer->size++] = 0;
+        peer->wire[peer->size++] = (uint8_t)peer->mux;
         peer->phase = SEND_FIRST;
         return KC_REDP2P_OK;
     }
     if (rc) return rc;
     size_t pos = header(peer, RESUME_SIGNAL, peer->wire);
+    peer->wire[pos++] = (uint8_t)peer->mux;
     memcpy(peer->wire + pos, peer->local, KC_PACT_UID_SIZE);
     memcpy(peer->wire + pos + KC_PACT_UID_SIZE, peer->remote,
         KC_PACT_UID_SIZE);
     rc = seal(peer, RESUME_SIGNAL, pos + 2 * KC_PACT_UID_SIZE);
+    if (!rc && !peer->secret) rc = session_start(peer);
     if (!rc) peer->phase = SEND_RESUME;
     return rc;
 }
@@ -374,7 +414,11 @@ static int request_peer(redp2p_enrollment *peer) {
  */
 static int resume_peer(redp2p_enrollment *peer, const uint8_t *wire,
     size_t size) {
-    if (size <= 2 * KC_PACT_UID_SIZE) return KC_REDP2P_EPROTO;
+    if (!size || wire[0] > (unsigned)peer->offered) return KC_REDP2P_EPROTO;
+    peer->mux = *wire++;
+    --size;
+    size_t extra = peer->secret ? 0 : KC_PACT_SESSION_MESSAGE_SIZE;
+    if (size <= 2 * KC_PACT_UID_SIZE + extra) return KC_REDP2P_EPROTO;
     char uid[KC_PACT_UID_SIZE + 1] = {0};
     memcpy(uid, wire, KC_PACT_UID_SIZE);
     if (!uid_valid(uid)) return KC_REDP2P_EPROTO;
@@ -387,10 +431,11 @@ static int resume_peer(redp2p_enrollment *peer, const uint8_t *wire,
         return KC_REDP2P_EAUTH;
     rc = restore(peer, &contract);
     if (!rc) rc = verify(peer, RESUME_SIGNAL, wire + 2 * KC_PACT_UID_SIZE,
-        size - 2 * KC_PACT_UID_SIZE);
+        size - 2 * KC_PACT_UID_SIZE - extra);
     if (!rc && !peer->secret) rc = commit(peer);
     if (!rc) rc = seal(peer, ACK_SIGNAL,
         header(peer, ACK_SIGNAL, peer->wire));
+    if (!rc && extra) rc = session_reply(peer, wire + size - extra);
     return rc;
 }
 
@@ -451,6 +496,7 @@ static int join(redp2p_enrollment *peer, const uint8_t *wire, size_t size) {
             peer->wire[pos++] = (uint8_t)n;
             memcpy(peer->wire + pos, confirmation, n);
             rc = seal(peer, CONFIRM_SIGNAL, pos + n);
+            if (!rc && !peer->secret) rc = session_start(peer);
         }
     }
     kc_pact_free(confirmation);
@@ -472,16 +518,19 @@ static int confirm(redp2p_enrollment *peer, const uint8_t *wire,
     size_t n = ((size_t)wire[0] << 8) | wire[1];
     wire += 2;
     size -= 2;
-    if (!n || n > CODE_MAX || n >= size || memchr(wire, 0, n))
+    size_t extra = peer->secret ? 0 : KC_PACT_SESSION_MESSAGE_SIZE;
+    if (!n || n > CODE_MAX || size <= extra || n >= size - extra ||
+        memchr(wire, 0, n))
         return KC_REDP2P_EPROTO;
     memcpy(code, wire, n);
     int rc = kc_pact_confirm(peer->trust, peer->remote, code) ?
         KC_REDP2P_EAUTH : KC_REDP2P_OK;
     erase(code, sizeof(code));
-    if (!rc) rc = verify(peer, CONFIRM_SIGNAL, wire + n, size - n);
+    if (!rc) rc = verify(peer, CONFIRM_SIGNAL, wire + n, size - n - extra);
     if (!rc && !peer->secret) rc = commit(peer);
     if (!rc) rc = seal(peer, ACK_SIGNAL,
         header(peer, ACK_SIGNAL, peer->wire));
+    if (!rc && extra) rc = session_reply(peer, wire + size - extra);
     return rc;
 }
 
@@ -507,6 +556,8 @@ static int pake_begin(redp2p_enrollment *peer, int role, uint8_t *share) {
 static int pake_verify(redp2p_enrollment *peer, const uint8_t *tag) {
     uint8_t key[KC_PAKE_KEY_SIZE];
     int rc = kc_pake_finish(peer->pake, tag, KC_PAKE_CONFIRM_SIZE, key);
+    if (rc == KC_PAKE_OK) memcpy(peer->session_key, key,
+        sizeof(peer->session_key));
     erase(key, sizeof(key));
     kc_pake_close(peer->pake);
     peer->pake = NULL;
@@ -566,7 +617,8 @@ static int pake_confirm(redp2p_enrollment *peer, const uint8_t *wire,
     int rc = pake_verify(peer, wire + KC_PAKE_SHARE_SIZE);
     if (!rc) {
         peer->size = pos + KC_PAKE_CONFIRM_SIZE;
-        peer->phase = SEND_PAKE_CONFIRM;
+        rc = session_start(peer);
+        if (!rc) peer->phase = SEND_PAKE_CONFIRM;
     }
     return rc;
 }
@@ -577,13 +629,87 @@ static int pake_confirm(redp2p_enrollment *peer, const uint8_t *wire,
  */
 static int pake_ack(redp2p_enrollment *peer, const uint8_t *wire,
     size_t size) {
-    if (size != KC_PAKE_CONFIRM_SIZE) return KC_REDP2P_EPROTO;
+    if (size != KC_PAKE_CONFIRM_SIZE + KC_PACT_SESSION_MESSAGE_SIZE)
+        return KC_REDP2P_EPROTO;
     int rc = pake_verify(peer, wire);
     if (!rc) rc = commit(peer);
     if (!rc) rc = seal(peer, PAKE_ACK_SIGNAL,
         header(peer, PAKE_ACK_SIGNAL, peer->wire));
+    if (!rc) rc = session_reply(peer, wire + KC_PAKE_CONFIRM_SIZE);
     if (!rc) peer->phase = SEND_PAKE_ACK;
     return rc;
+}
+
+/**
+ * Encode the application and ordered roles for the Noise prologue.
+ * @return Binding byte count.
+ */
+static size_t session_context(const redp2p_enrollment *peer, uint8_t *out) {
+    size_t n = sizeof(SESSION_DOMAIN);
+    memcpy(out, SESSION_DOMAIN, n);
+    out[n++] = SESSION_VERSION;
+    out[n++] = (uint8_t)((peer->secret != NULL) |
+        (peer->offered << 1) | (peer->mux << 2));
+    n += header(peer, SESSION_BIND_TAG, out + n);
+    memcpy(out + n, peer->context, sizeof(peer->context));
+    n += sizeof(peer->context);
+    size_t authority = strlen(peer->authority) + 1;
+    memcpy(out + n, peer->authority, authority);
+    return n + authority;
+}
+
+/**
+ * Begin the Noise exchange after the consumer has authenticated trust.
+ * @return Public status.
+ */
+static int session_start(redp2p_enrollment *peer) {
+    uint8_t binding[SESSION_BIND_MAX];
+    size_t n = session_context(peer, binding);
+    size_t pos = peer->size;
+    if (pos > sizeof(peer->wire) - KC_PACT_SESSION_MESSAGE_SIZE)
+        return KC_REDP2P_ETOOBIG;
+    int rc = kc_pact_session_connect(peer->trust, peer->remote, binding, n,
+        peer->secret ? peer->session_key : NULL, peer->wire + pos,
+        &peer->crypto);
+    erase(peer->session_key, sizeof(peer->session_key));
+    if (rc) return KC_REDP2P_EAUTH;
+    peer->size = pos + KC_PACT_SESSION_MESSAGE_SIZE;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Authenticate the initiator and emit the response using fresh keys.
+ * @return Public status.
+ */
+static int session_reply(redp2p_enrollment *peer, const uint8_t *wire) {
+    uint8_t binding[SESSION_BIND_MAX];
+    size_t n = session_context(peer, binding);
+    size_t pos = peer->size;
+    if (pos > sizeof(peer->wire) - KC_PACT_SESSION_MESSAGE_SIZE)
+        return KC_REDP2P_ETOOBIG;
+    int rc = kc_pact_session_accept(peer->trust, peer->remote, binding, n,
+        peer->secret ? peer->session_key : NULL, wire,
+        KC_PACT_SESSION_MESSAGE_SIZE, peer->wire + pos, &peer->crypto);
+    erase(peer->session_key, sizeof(peer->session_key));
+    if (rc) return KC_REDP2P_EAUTH;
+    peer->size = pos + KC_PACT_SESSION_MESSAGE_SIZE;
+    return KC_REDP2P_OK;
+}
+
+/**
+ * Finish the Noise exchange and seal the initiator's confirmation.
+ * @return Public status.
+ */
+static int session_confirm(redp2p_enrollment *peer,
+    const uint8_t *wire, size_t size) {
+    size_t pos = header(peer, SESSION_CONFIRM_SIGNAL, peer->wire);
+    if (kc_pact_session_finish(peer->crypto, wire, size) ||
+        kc_pact_session_seal(peer->crypto, peer->wire, pos, NULL, 0,
+            peer->wire + pos, KC_PACT_SESSION_OVERHEAD))
+        return KC_REDP2P_EAUTH;
+    peer->size = pos + KC_PACT_SESSION_OVERHEAD;
+    peer->phase = SEND_SESSION_CONFIRM;
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -604,7 +730,8 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
         (peer->phase == WAIT_PAKE_SHARE && kind != PAKE_SHARE_SIGNAL) ||
         (peer->phase == WAIT_PAKE_RESPONSE && kind != PAKE_RESPONSE_SIGNAL) ||
         (peer->phase == WAIT_PAKE_CONFIRM && kind != PAKE_CONFIRM_SIGNAL) ||
-        (peer->phase == WAIT_PAKE_ACK && kind != PAKE_ACK_SIGNAL))
+        (peer->phase == WAIT_PAKE_ACK && kind != PAKE_ACK_SIGNAL) ||
+        (peer->phase == WAIT_SESSION_CONFIRM && kind != SESSION_CONFIRM_SIGNAL))
         return KC_REDP2P_EPROTO;
     size_t pos = header(peer, kind, expected);
     if (size <= pos || memcmp(data, expected, pos)) return KC_REDP2P_EPROTO;
@@ -615,14 +742,18 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
     if (rc) return rc;
     if (kind == CHALLENGE_SIGNAL) {
         size_t n = sizeof(peer->context);
-        if (size != n && (size != n + 1 || wire[n] != 1))
+        if (size != n + 1 || (wire[n] >> 2) != SESSION_VERSION)
             return KC_REDP2P_EPROTO;
-        if ((size == n + 1) != (peer->secret != NULL))
+        if ((wire[n] & 1u) != (unsigned)(peer->secret != NULL))
             return KC_REDP2P_EAUTH;
+        peer->offered = (wire[n] >> 1) & 1u;
+        peer->mux = peer->offered && peer->share;
         memcpy(peer->context, wire, n);
         rc = request_peer(peer);
     } else if (kind == FIRST_SIGNAL) {
-        if (size != 1 || wire[0]) return KC_REDP2P_EPROTO;
+        if (size != 1 || wire[0] > (unsigned)peer->offered)
+            return KC_REDP2P_EPROTO;
+        peer->mux = wire[0];
         rc = invite(peer);
         if (!rc) peer->phase = SEND_INVITE;
     } else if (kind == RESUME_SIGNAL) {
@@ -641,13 +772,22 @@ static int receive(redp2p_enrollment *peer, const void *data, size_t size) {
     } else if (kind == PAKE_CONFIRM_SIGNAL) {
         rc = pake_ack(peer, wire, size);
     } else if (kind == ACK_SIGNAL || kind == PAKE_ACK_SIGNAL) {
-        rc = verify(peer, kind, wire, size);
-        if (!rc && kind == ACK_SIGNAL && peer->secret)
-            rc = pake_request(peer);
-        else {
+        if (kind == ACK_SIGNAL && peer->secret) {
+            rc = verify(peer, kind, wire, size);
+            if (!rc) rc = pake_request(peer);
+        } else {
+            if (size <= KC_PACT_SESSION_MESSAGE_SIZE) return KC_REDP2P_EPROTO;
+            size_t proof_size = size - KC_PACT_SESSION_MESSAGE_SIZE;
+            rc = verify(peer, kind, wire, proof_size);
             if (!rc) rc = commit(peer);
-            if (!rc) peer->phase = READY;
+            if (!rc) rc = session_confirm(peer, wire + proof_size,
+                KC_PACT_SESSION_MESSAGE_SIZE);
         }
+    } else if (kind == SESSION_CONFIRM_SIGNAL) {
+        if (size != KC_PACT_SESSION_OVERHEAD ||
+            kc_pact_session_open(peer->crypto, data, pos,
+                wire, size, NULL, 0)) return KC_REDP2P_EAUTH;
+        peer->phase = READY;
     } else rc = KC_REDP2P_EPROTO;
     return rc;
 }
@@ -662,6 +802,9 @@ static int revoke(redp2p_enrollment *peer) {
     kc_pake_close(peer->pake);
     peer->pake = NULL;
     binding_close(peer);
+    kc_pact_session_close(peer->crypto);
+    peer->crypto = NULL;
+    erase(peer->session_key, sizeof(peer->session_key));
     if (peer->remote && !peer->persistent) {
         int rc = kc_pact_revoke(peer->trust, peer->remote);
         if (rc != KC_PACT_OK && rc != KC_PACT_NOT_FOUND)
@@ -716,6 +859,7 @@ int redp2p_enrollment_open(redp2p_enrollment *peer,
     strcpy(peer->publication, grant->publication);
     peer->role = grant->connection[0] ? 2u : 1u;
     memcpy(peer->connection, connection, 33);
+    dispatch_id(connection, peer->dispatch);
     peer->expires_at = deadline - now > REDP2P_PENDING_MS ?
         now + REDP2P_PENDING_MS : deadline;
     peer->directory = directory;
@@ -737,7 +881,9 @@ int redp2p_enrollment_open(redp2p_enrollment *peer,
         size_t pos = header(peer, CHALLENGE_SIGNAL, peer->wire);
         memcpy(peer->wire + pos, peer->context, sizeof(peer->context));
         peer->size = pos + sizeof(peer->context);
-        if (peer->secret) peer->wire[peer->size++] = 1;
+        peer->offered = !!peer->share;
+        peer->wire[peer->size++] = (uint8_t)((SESSION_VERSION << 2) |
+            (peer->offered << 1) | (peer->secret != NULL));
     }
     redp2p_index_target bounded;
     rc = budget(peer, &bounded);
@@ -764,7 +910,8 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
         peer->phase == SEND_RESUME || peer->phase == SEND_INVITE ||
         peer->phase == SEND_CONFIRM || peer->phase == SEND_ACK ||
         peer->phase == SEND_PAKE_SHARE || peer->phase == SEND_PAKE_RESPONSE ||
-        peer->phase == SEND_PAKE_CONFIRM || peer->phase == SEND_PAKE_ACK) {
+        peer->phase == SEND_PAKE_CONFIRM || peer->phase == SEND_PAKE_ACK ||
+        peer->phase == SEND_SESSION_CONFIRM) {
         rc = redp2p_signal_post(&target, peer->grant, peer->connection,
             peer->wire, peer->size);
         if (((peer->phase == SEND_CONFIRM && !peer->secret) ||
@@ -780,11 +927,12 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
             case SEND_RESUME:
             case SEND_CONFIRM: peer->phase = WAIT_ACK; break;
             case SEND_ACK:
-                peer->phase = peer->secret ? WAIT_PAKE_SHARE : READY;
+                peer->phase = peer->secret ? WAIT_PAKE_SHARE : WAIT_SESSION_CONFIRM;
                 break;
             case SEND_PAKE_SHARE: peer->phase = WAIT_PAKE_RESPONSE; break;
             case SEND_PAKE_RESPONSE: peer->phase = WAIT_PAKE_CONFIRM; break;
             case SEND_PAKE_CONFIRM: peer->phase = WAIT_PAKE_ACK; break;
+            case SEND_PAKE_ACK: peer->phase = WAIT_SESSION_CONFIRM; break;
             default: peer->phase = READY; break;
             }
         } else if (rc != KC_REDP2P_EBUSY) return fail(peer, rc);
@@ -798,7 +946,8 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
             if (!rc) rc = receive(peer, body, size);
         }
         kc_pact_free(body);
-        if (rc && rc != KC_REDP2P_NOT_FOUND) return fail(peer, rc);
+        if (rc && rc != KC_REDP2P_NOT_FOUND && rc != KC_REDP2P_EBUSY)
+            return fail(peer, rc);
     }
     rc = budget(peer, &target);
     if (rc) return fail(peer, rc);
@@ -816,7 +965,7 @@ int redp2p_enrollment_service(redp2p_enrollment *peer) {
  * @return Nonzero when ready.
  */
 int redp2p_enrollment_ready(const redp2p_enrollment *peer) {
-    return peer && peer->phase == READY && peer->trust && peer->remote;
+    return peer && peer->phase == READY && peer->trust && peer->remote && peer->crypto;
 }
 
 /**

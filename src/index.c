@@ -87,6 +87,7 @@ typedef struct grant {
     redp2p_candidate mapped;
     int activated;
     int active;
+    int activated_once;
     int delivered;
     int snapshot_posted;
     int vip;
@@ -453,6 +454,16 @@ static int activated(const grant *g, uint64_t now) {
 static int eligible(const grant *g, uint64_t now) {
     return activated(g, now) &&
         (!g->connection[0] || activated(g->owner, now));
+}
+
+/**
+ * Recognize a bounded remapping pause for a previously activated grant.
+ * Never authorize mailbox operations while the grant is in this state.
+ * @return Nonzero when a fresh credential can reestablish activation.
+ */
+static int remapping(const grant *g, uint64_t now) {
+    return g && g->activated_once && g->deadline > now &&
+        g->stun_generation && g->stun_deadline > now;
 }
 
 /**
@@ -1250,8 +1261,11 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
                 return KC_REDP2P_OK;
             }
             uint64_t now = now_ms();
-            if (!eligible(g, now) || !eligible(p, now))
+            if (!eligible(g, now) || !eligible(p, now)) {
+                if (remapping(p, now) && remapping(p->owner, now))
+                    return KC_REDP2P_EBUSY;
                 return KC_REDP2P_EAUTH;
+            }
             if (body[0] == 1 && length > 1) {
                 if (length - 1 > SIGNAL_LIMIT) return KC_REDP2P_ETOOBIG;
                 if (body[1] == 1) {
@@ -1316,6 +1330,7 @@ static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
         m->actor->registration = m->update;
         m->actor->activated = 1;
         m->actor->active = 1;
+        m->actor->activated_once = 1;
     }
     for (size_t i = 0; i < m->poll_count; ++i) m->polled[i]->delivered = 1;
     if (m->take) {

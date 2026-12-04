@@ -227,6 +227,7 @@ static int enroll(redp2p_connection *connection,
     const redp2p_index_target *target) {
     redp2p_index_grant *grant = connection->publication ?
         &connection->publication->grant : &connection->pending.grant;
+    connection->peer.share = connection->share;
     int rc = redp2p_enrollment_open(&connection->peer, target, grant,
         connection->id, connection->expires_at, connection->directory,
         connection->secret);
@@ -414,8 +415,10 @@ int redp2p_connection_service(redp2p_connection *connection) {
         rc = post_candidates(connection, &target);
         if (rc == KC_REDP2P_EBUSY) return KC_REDP2P_NOT_FOUND;
     } else if (connection->phase == CON_TAKE ||
-        connection->phase == PUB_TAKE) rc = take_candidates(connection, &target);
-    else if (connection->phase == ENROLL) rc = advance_enrollment(connection);
+        connection->phase == PUB_TAKE) {
+        rc = take_candidates(connection, &target);
+        if (rc == KC_REDP2P_EBUSY) return KC_REDP2P_NOT_FOUND;
+    } else if (connection->phase == ENROLL) rc = advance_enrollment(connection);
     else rc = KC_REDP2P_EPROTO;
     if (rc && rc != KC_REDP2P_NOT_FOUND) return fail(connection, rc);
     return KC_REDP2P_NOT_FOUND;

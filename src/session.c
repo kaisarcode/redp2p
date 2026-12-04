@@ -358,11 +358,11 @@ int redp2p_sessions_input(redp2p_sessions *sessions,
         (size > REDP2P_PROBE_PACKET_MAX ||
             !destination_allowed(sessions, item, source)))
         return KC_REDP2P_EAUTH;
-    uint8_t kind;
+    uint8_t kind, scratch[REDP2P_RECORD_SAFE_UDP];
     void *body = NULL;
     size_t length = 0;
-    rc = redp2p_route_input(&item->route, source, data, size,
-        now, &kind, &body, &length);
+    rc = redp2p_route_input_into(&item->route, source, data, size,
+        now, &kind, &body, &length, scratch, sizeof(scratch));
     if (!rc && receive)
         receive(item->connection, kind, body, length, context);
     if (rc == KC_REDP2P_NOT_FOUND && !item->route.endpoint.port) {
@@ -371,7 +371,7 @@ int redp2p_sessions_input(redp2p_sessions *sessions,
             item->paths.observed_count > count && now < item->next)
             item->next = now;
     }
-    kc_pact_free(body);
+    if (body != scratch) free(body);
     return rc;
 }
 

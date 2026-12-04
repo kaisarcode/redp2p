@@ -34,6 +34,8 @@
 #define CONNECT_DEFAULT 30000u
 #define IDLE_DEFAULT 60000u
 #define CLIENT_DEFAULT 8u
+#define FLOW_RETRY_MS 80u
+#define LINK_IDLE_MS 60000u
 
 typedef struct runtime runtime;
 
@@ -50,6 +52,11 @@ typedef struct {
     size_t bytes;
     size_t count;
 } queue;
+
+typedef struct {
+    kc_netl_peer_t *peer;
+    uint64_t deadline;
+} waiting_peer;
 
 struct kc_redp2p_publisher {
     runtime *owner;
@@ -69,6 +76,14 @@ struct kc_redp2p_client {
     redp2p_direct *direct;
     redp2p_sessions *sessions;
     redp2p_stream *stream;
+    kc_redp2p_client_t *link;
+    uint32_t flow_id;
+    uint32_t flow_high;
+    uint64_t flow_seen;
+    uint64_t flow_due;
+    uint64_t flow_deadline;
+    uint64_t flow_reset_due;
+    uint32_t aborted_flows[64];
     kc_netl_t *local;
     kc_netl_peer_t *peer;
     char host[256];
@@ -115,6 +130,10 @@ struct runtime {
     redp2p_sessions *sessions;
     kc_netl_t *listener;
     kc_redp2p_client_t *clients[REDP2P_SESSION_LIMIT];
+    kc_redp2p_client_t *links[REDP2P_SESSION_LIMIT];
+    int share_mode;
+    waiting_peer waiting[REDP2P_SESSION_LIMIT];
+    size_t waiting_count;
     char *password;
     char *secret;
     char bind_host[256];
@@ -421,15 +440,55 @@ static void service_error(int status, void *context) {
 }
 
 /**
+ * Remove one local socket from the bounded, unread admission queue.
+ * The runtime mutex is held by each caller.
+ * @return Removed socket and its original deadline.
+ */
+static waiting_peer waiting_remove(runtime *r, size_t i) {
+    waiting_peer result = r->waiting[i];
+    --r->waiting_count;
+    memmove(r->waiting + i, r->waiting + i + 1,
+        (r->waiting_count - i) * sizeof(*r->waiting));
+    return result;
+}
+
+/**
+ * Move local TCP sockets into available channel slots in arrival order.
+ * @return void.
+ */
+static void promote_tcp(runtime *r) {
+    lock(r);
+    while (r->waiting_count && !r->stop && !r->failure) {
+        if (now_ms() >= r->waiting[0].deadline) {
+            waiting_peer expired = waiting_remove(r, 0);
+            kc_netl_peer_abort(expired.peer);
+            continue;
+        }
+        kc_redp2p_client_t *c = reserve(r);
+        if (!c) break;
+        waiting_peer waiting = waiting_remove(r, 0);
+        c->flow_deadline = waiting.deadline;
+        bridge_tcp_peer(c, waiting.peer);
+    }
+    unlock(r);
+}
+
+/**
  * Admit a local TCP peer without performing index operations on its worker.
  * @return void.
  */
 static void listener_connect(kc_netl_peer_t *peer, void *context) {
     runtime *r = context;
     lock(r);
-    kc_redp2p_client_t *c = reserve(r);
-    if (c) bridge_tcp_peer(c, peer);
-    else kc_netl_peer_abort(peer);
+    kc_redp2p_client_t *c = r->waiting_count ? NULL : reserve(r);
+    uint64_t expires = redp2p_deadline_after(now_ms(), r->timeout);
+    if (c) {
+        c->flow_deadline = expires;
+        bridge_tcp_peer(c, peer);
+    } else if (r->waiting_count < r->capacity &&
+        !kc_netl_peer_set_read_credit(peer, 0)) {
+        r->waiting[r->waiting_count++] = (waiting_peer){peer, expires};
+    } else kc_netl_peer_abort(peer);
     redp2p_wake_notify(r->wake);
     unlock(r);
 }
@@ -502,6 +561,11 @@ static void listener_disconnect(kc_netl_peer_t *peer, int reason,
             !c->local_shutdown) channel_fail(c, KC_REDP2P_ENET);
         break;
     }
+    for (size_t i = 0; i < r->waiting_count; i++) {
+        if (r->waiting[i].peer != peer) continue;
+        (void)waiting_remove(r, i);
+        break;
+    }
     redp2p_wake_notify(r->wake);
     unlock(r);
 }
@@ -558,6 +622,8 @@ static int service_open(kc_redp2p_client_t *c) {
  */
 static int listener_open(runtime *r) {
     kc_netl_options_t o = local_options(r);
+    if (r->registration.mode == KC_REDP2P_TCP)
+        o.max_active_connections = 2u * r->capacity;
     o.tcp_mode = KC_NETL_TCP_LISTEN;
     o.udp_mode = KC_NETL_UDP_BIND;
     o.connect = listener_connect;
@@ -570,6 +636,58 @@ static int listener_open(runtime *r) {
     if (!rc) rc = net_status(kc_netl_local(r->listener, &endpoint));
     if (!rc) r->port = endpoint.port;
     return rc;
+}
+
+/**
+ * Scope shared peer links to TCP bridges only.
+ * @return Nonzero when the runtime separates links and local flows.
+ */
+static int bridge_links(const runtime *r) {
+    return r->bridging && r->registration.mode == KC_REDP2P_TCP;
+}
+
+static int link_used(runtime *r, const kc_redp2p_client_t *link);
+static void link_close(runtime *r, size_t slot, int failure);
+
+/**
+ * Reserve a link independently of the aggregate local flow budget.
+ * The runtime owner serializes link creation and release.
+ * @return Owned link slot, or NULL when full.
+ */
+static kc_redp2p_client_t *reserve_link(runtime *r) {
+    size_t slot = r->capacity, idle = r->capacity;
+    for (size_t i = 0; i < r->capacity; i++) {
+        kc_redp2p_client_t *link = r->links[i];
+        if (!link) {
+            slot = i;
+            break;
+        }
+        if (link->admitted && link->connection.peer.mux && !link_used(r, link) &&
+            (idle == r->capacity || link->activity < r->links[idle]->activity))
+            idle = i;
+    }
+    if (slot == r->capacity && idle < r->capacity) {
+        link_close(r, idle, KC_REDP2P_ECLOSED);
+        slot = idle;
+    }
+    if (slot == r->capacity) return NULL;
+    kc_redp2p_client_t *link = calloc(1, sizeof(*link));
+    if (!link) return NULL;
+    link->owner = r;
+    link->activity = now_ms();
+    link->connection.share = 1;
+    r->links[slot] = link;
+    return link;
+}
+
+/**
+ * Submit flow control over the existing consent-checked route.
+ * @return Status.
+ */
+static int flow_control(kc_redp2p_client_t *link, uint8_t kind, uint32_t id) {
+    uint8_t wire[REDP2P_RECORD_FLOW_ID];
+    redp2p_stream_flow_id(wire, id);
+    return redp2p_connection_send(&link->connection, kind, wire, sizeof(wire));
 }
 
 /**
@@ -665,8 +783,11 @@ static void notify_drain(kc_redp2p_client_t *c) {
 static int admit(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
     int rc = KC_REDP2P_OK;
-    if (c->connection.local.mode == KC_REDP2P_TCP)
-        rc = redp2p_stream_open(&c->stream, &c->connection);
+    redp2p_connection *connection = c->link ? &c->link->connection :
+        &c->connection;
+    if (connection->local.mode == KC_REDP2P_TCP)
+        rc = c->flow_id ? redp2p_stream_open_flow(&c->stream, connection,
+            c->flow_id) : redp2p_stream_open(&c->stream, connection);
     if (!rc && c->stream) redp2p_stream_set_wake(c->stream, r->wake);
     if (!rc && r->bridging && c->stream) {
         rc = redp2p_byte_queue_open(&c->tcp_incoming, r->limit);
@@ -719,12 +840,140 @@ static void payload(kc_redp2p_client_t *c, uint8_t kind,
 }
 
 /**
+ * Find one active logical flow in the authenticated link namespace.
+ * @return Flow, or NULL.
+ */
+static kc_redp2p_client_t *find_flow(runtime *r, kc_redp2p_client_t *link,
+    uint32_t id) {
+    kc_redp2p_client_t *result = NULL;
+    lock(r);
+    for (size_t i = 0; i < r->capacity; i++) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (c && c->link == link && c->flow_id == id) {
+            result = c;
+            break;
+        }
+    }
+    unlock(r);
+    return result;
+}
+
+/**
+ * Accept each remote flow ID at most once, including rejected openings.
+ * @return Nonzero for an unseen ID in a bounded reorder window.
+ */
+static int new_flow(kc_redp2p_client_t *link, uint32_t id) {
+    if (!id) return 0;
+    if (id > link->flow_high) {
+        uint32_t gap = id - link->flow_high;
+        if (gap > 64) return 0;
+        link->flow_seen = gap == 64 ? 1u : (link->flow_seen << gap) | 1u;
+        link->flow_high = id;
+        return 1;
+    }
+    uint32_t gap = link->flow_high - id;
+    if (gap >= 64 || (link->flow_seen & (UINT64_C(1) << gap))) return 0;
+    link->flow_seen |= UINT64_C(1) << gap;
+    return 1;
+}
+
+/**
+ * Dispatch authenticated flow control after exact-source route admission.
+ * @return void.
+ */
+static void link_input(const char *id, uint8_t kind, const void *data,
+    size_t size, void *context) {
+    kc_redp2p_client_t *link = context;
+    runtime *r = link->owner;
+    if (strcmp(id, link->connection.id) || !link->admitted ||
+        link->failure) return;
+    if (kind == REDP2P_RECORD_CLOSE) {
+        link->failure = KC_REDP2P_ECLOSED;
+        return;
+    }
+    if (!link->connection.peer.mux) {
+        kc_redp2p_client_t *c = find_flow(r, link, 0);
+        if (c && kind == REDP2P_RECORD_PAYLOAD) payload(c, kind, data, size);
+        return;
+    }
+    if (kind < REDP2P_RECORD_FLOW_OPEN || kind > REDP2P_RECORD_FLOW_RESET ||
+        size < REDP2P_RECORD_FLOW_ID) return;
+    const uint8_t *bytes = data;
+    uint32_t flow = 0;
+    for (size_t i = 0; i < REDP2P_RECORD_FLOW_ID; i++)
+        flow = (flow << 8) | bytes[i];
+    if (!flow) return;
+    kc_redp2p_client_t *c = find_flow(r, link, flow);
+    if (kind == REDP2P_RECORD_FLOW_OPEN && r->publishing) {
+        uint32_t previous_high = link->flow_high;
+        uint64_t previous_seen = link->flow_seen;
+        if (!c && new_flow(link, flow)) {
+            lock(r);
+            c = reserve(r);
+            unlock(r);
+            if (!c) {
+                link->flow_high = previous_high;
+                link->flow_seen = previous_seen;
+                return;
+            }
+            c->link = link;
+            c->flow_id = flow;
+            c->started = 1;
+            int rc = admit(c);
+            if (rc) {
+                lock(r);
+                channel_fail(c, rc);
+                unlock(r);
+            }
+        }
+        lock(r);
+        int accepted = c && c->admitted && !c->failure && !c->reason;
+        unlock(r);
+        (void)flow_control(link, accepted ? REDP2P_RECORD_FLOW_ACCEPT :
+            REDP2P_RECORD_FLOW_RESET, flow);
+    } else if (c && kind == REDP2P_RECORD_FLOW_ACCEPT && !r->publishing) {
+        if (!c->admitted) {
+            int rc = admit(c);
+            if (rc) {
+                lock(r);
+                channel_fail(c, rc);
+                unlock(r);
+            }
+        }
+    } else if (kind == REDP2P_RECORD_FLOW_DATA) {
+        if (c) payload(c, REDP2P_RECORD_PAYLOAD, bytes + REDP2P_RECORD_FLOW_ID,
+            size - REDP2P_RECORD_FLOW_ID);
+        else if (link->aborted_flows[flow % 64u] == flow) {
+            uint64_t now = now_ms();
+            if (now >= link->flow_reset_due) {
+                link->flow_reset_due = redp2p_deadline_after(now, FLOW_RETRY_MS);
+                (void)flow_control(link, REDP2P_RECORD_FLOW_RESET, flow);
+            }
+        }
+    } else if (c && kind == REDP2P_RECORD_FLOW_RESET) {
+        lock(r);
+        c->reason = KC_REDP2P_REASON_REMOTE_CLOSE;
+        unlock(r);
+    }
+}
+
+/**
  * Dispatch one publisher record without creating or replacing a session.
  * @return void.
  */
 static void publisher_input(const char *id, uint8_t kind, const void *data,
     size_t size, void *context) {
     runtime *r = context;
+    if (bridge_links(r)) {
+        for (size_t i = 0; i < r->capacity; i++) {
+            kc_redp2p_client_t *link = r->links[i];
+            if (link && !strcmp(link->connection.id, id)) {
+                link_input(id, kind, data, size, link);
+                return;
+            }
+        }
+        return;
+    }
     for (size_t i = 0; i < r->capacity; ++i) {
         kc_redp2p_client_t *c = r->clients[i];
         if (c && !strcmp(c->connection.id, id)) {
@@ -917,11 +1166,55 @@ static int local_output(kc_redp2p_client_t *c) {
 }
 
 /**
+ * Claim an existing consumer link or start the sole cold handshake.
+ * @return Status without exposing an unconfirmed flow.
+ */
+static int consumer_flow_start(kc_redp2p_client_t *c) {
+    runtime *r = c->owner;
+    if (!c->link) {
+        if (r->share_mode >= 0) {
+            for (size_t i = 0; i < r->capacity; i++) {
+                kc_redp2p_client_t *link = r->links[i];
+                if (!link || link->failure) continue;
+                if (!link->admitted) return KC_REDP2P_OK;
+                if (link->connection.peer.mux) {
+                    c->link = link;
+                    break;
+                }
+            }
+        }
+        if (!c->link) {
+            c->link = reserve_link(r);
+            if (!c->link) return KC_REDP2P_EFULL;
+        }
+        c->started = 1;
+        if (!c->flow_deadline)
+            c->flow_deadline = redp2p_deadline_after(now_ms(), r->timeout);
+    }
+    kc_redp2p_client_t *link = c->link;
+    if (link->failure) return link->failure;
+    uint64_t now = now_ms();
+    if (now >= c->flow_deadline) return KC_REDP2P_ETIMEOUT;
+    if (!link->admitted) return KC_REDP2P_OK;
+    if (!link->connection.peer.mux) return admit(c);
+    if (c->flow_due && now < c->flow_due) return KC_REDP2P_OK;
+    if (!c->flow_id) {
+        if (link->flow_high == UINT32_MAX) return KC_REDP2P_ECLOSED;
+        c->flow_id = ++link->flow_high;
+    }
+    int rc = flow_control(link, REDP2P_RECORD_FLOW_OPEN, c->flow_id);
+    c->flow_due = redp2p_deadline_after(now, FLOW_RETRY_MS);
+    return rc == KC_REDP2P_EBUSY ? KC_REDP2P_OK : rc;
+}
+
+/**
  * Advance one connection without exposing unadmitted payloads.
  * @return Status.
  */
 static int channel_service(kc_redp2p_client_t *c) {
     runtime *r = c->owner;
+    if (bridge_links(r) && !c->admitted)
+        return r->publishing ? KC_REDP2P_OK : consumer_flow_start(c);
     if (!c->started) {
         int rc = consumer_start(c);
         if (rc) return rc;
@@ -938,13 +1231,14 @@ static int channel_service(kc_redp2p_client_t *c) {
             if (rc) return rc;
         }
     }
-    if (!r->publishing) {
+    if (!r->publishing && !c->link) {
         int rc = redp2p_sessions_service(c->sessions, now_ms(),
             consumer_input, c);
         if (rc) return rc;
     }
     if (!c->admitted) return KC_REDP2P_OK;
-    int rc = redp2p_connection_status(&c->connection);
+    int rc = redp2p_connection_status(c->link ? &c->link->connection :
+        &c->connection);
     if (!rc && c->stream)
         rc = redp2p_stream_service(c->stream, stream_event, c);
     if (!rc) rc = send_queue(c);
@@ -986,7 +1280,23 @@ static void channel_close(runtime *r, size_t i, int reason) {
     if (r->bridging && c->peer && !r->publishing)
         kc_netl_peer_abort(c->peer);
     unlock(r);
-    if (c->admitted && !c->graceful &&
+    if (c->link) {
+        kc_redp2p_client_t *link = c->link;
+        link->activity = now_ms();
+        if (c->flow_id) {
+            if (!c->graceful && reason != KC_REDP2P_REASON_REMOTE_CLOSE) {
+                link->aborted_flows[c->flow_id % 64u] = c->flow_id;
+                (void)flow_control(link, REDP2P_RECORD_FLOW_RESET, c->flow_id);
+            }
+        } else if (link->admitted && !link->connection.peer.mux) {
+            if (c->admitted && !c->graceful &&
+                reason != KC_REDP2P_REASON_REMOTE_CLOSE)
+                (void)redp2p_connection_send(&link->connection,
+                    REDP2P_RECORD_CLOSE, NULL, 0);
+            link->failure = KC_REDP2P_ECLOSED;
+        }
+    }
+    if (!c->link && c->admitted && !c->graceful &&
         reason != KC_REDP2P_REASON_REMOTE_CLOSE) {
         int sent = redp2p_connection_send(&c->connection,
             REDP2P_RECORD_CLOSE, NULL, 0);
@@ -1015,8 +1325,105 @@ static void channel_close(runtime *r, size_t i, int reason) {
     clear(&c->incoming);
     redp2p_byte_queue_close(&c->tcp_outgoing);
     redp2p_byte_queue_close(&c->tcp_incoming);
+    if (r->waiting_count) redp2p_wake_notify(r->wake);
     unlock(r);
     free(c);
+}
+
+/**
+ * Stop a shared link and invalidate every borrowed flow before freeing it.
+ * @return void.
+ */
+static void link_close(runtime *r, size_t slot, int failure) {
+    kc_redp2p_client_t *link = r->links[slot];
+    if (!link) return;
+    lock(r);
+    for (size_t i = 0; i < r->capacity; i++) {
+        kc_redp2p_client_t *c = r->clients[i];
+        if (c && c->link == link) {
+            c->link = NULL;
+            channel_fail(c, failure);
+        }
+    }
+    unlock(r);
+    if (link->admitted && !link->failure)
+        (void)redp2p_connection_send(&link->connection,
+            REDP2P_RECORD_CLOSE, NULL, 0);
+    int rc = redp2p_connection_close(&link->connection);
+    if (link->connection.peer.remote || link->connection.pending.grant.remote)
+        rc = redp2p_connection_close(&link->connection);
+    if (rc && rc != KC_REDP2P_EAUTH) report(r, rc);
+    if (link->connection.peer.resumed) free(link->connection.peer.remote);
+    else kc_pact_free(link->connection.peer.remote);
+    kc_pact_free(link->connection.pending.grant.remote);
+    redp2p_sessions_close(link->sessions);
+    redp2p_direct_close(link->direct);
+    r->links[slot] = NULL;
+    free(link);
+}
+
+/**
+ * Check whether application flows still borrow one link.
+ * @return Nonzero when the link cannot idle out.
+ */
+static int link_used(runtime *r, const kc_redp2p_client_t *link) {
+    int used = 0;
+    lock(r);
+    for (size_t i = 0; i < r->capacity && !used; i++)
+        used = r->clients[i] && r->clients[i]->link == link;
+    unlock(r);
+    return used;
+}
+
+/**
+ * Drive scoped links separately from the bounded local flow scheduler.
+ * @return void.
+ */
+static void service_links(runtime *r) {
+    if (!bridge_links(r)) return;
+    for (size_t i = 0; i < r->capacity; i++) {
+        kc_redp2p_client_t *link = r->links[i];
+        if (!link) continue;
+        int rc = link->failure;
+        if (!rc && !link->started && !r->publishing) rc = consumer_start(link);
+        if (!rc && !link->admitted) {
+            rc = redp2p_connection_service(&link->connection);
+            if (!rc) {
+                link->admitted = 1;
+                link->activity = now_ms();
+                if (!r->publishing)
+                    r->share_mode = link->connection.peer.mux ? 1 : -1;
+                else if (!link->connection.peer.mux) {
+                    lock(r);
+                    kc_redp2p_client_t *c = reserve(r);
+                    unlock(r);
+                    if (!c) rc = KC_REDP2P_EFULL;
+                    else {
+                        c->link = link;
+                        c->started = 1;
+                        rc = admit(c);
+                    }
+                }
+            } else if (rc == KC_REDP2P_NOT_FOUND) rc = KC_REDP2P_OK;
+        }
+        if (!rc && !r->publishing)
+            rc = redp2p_sessions_service(link->sessions, now_ms(),
+                link_input, link);
+        if (!rc && link->admitted)
+            rc = redp2p_connection_status(&link->connection);
+        if (!rc) rc = link->failure;
+        if (rc) {
+            if (!r->publishing && link->connection.secret_rejected) {
+                lock(r);
+                if (!r->failure) r->failure = rc;
+                unlock(r);
+            } else if (rc != KC_REDP2P_ECLOSED) report(r, rc);
+            link_close(r, i, rc);
+        } else if (link->admitted && !link_used(r, link) &&
+            now_ms() - link->activity >= LINK_IDLE_MS) {
+            link_close(r, i, KC_REDP2P_ECLOSED);
+        }
+    }
 }
 
 /**
@@ -1042,9 +1449,13 @@ static void publication_service(runtime *r) {
     }
     r->index_error = 0;
     for (size_t i = 0; i < batch.count; ++i) {
-        lock(r);
-        kc_redp2p_client_t *c = reserve(r);
-        unlock(r);
+        kc_redp2p_client_t *c;
+        if (bridge_links(r)) c = reserve_link(r);
+        else {
+            lock(r);
+            c = reserve(r);
+            unlock(r);
+        }
         if (!c) {
             redp2p_index_target target = r->target;
             if (target.timeout > 1000) target.timeout = 1000;
@@ -1084,6 +1495,8 @@ static void release_runtime(runtime *r) {
     for (size_t i = 0; i < r->capacity; ++i)
         channel_close(r, i, r->failure ?
             KC_REDP2P_REASON_TRANSPORT_FAILURE : KC_REDP2P_REASON_LOCAL_CLOSE);
+    for (size_t i = 0; i < r->capacity; i++)
+        link_close(r, i, KC_REDP2P_ECLOSED);
     if (r->publication.target) {
         if (r->target.timeout > 1000) r->target.timeout = 1000;
         int rc = redp2p_publication_close(&r->publication);
@@ -1242,13 +1655,38 @@ static uint64_t runtime_deadline(runtime *r) {
         at = redp2p_deadline_min(at,
             redp2p_sessions_deadline(r->sessions, now));
     }
+    int links = bridge_links(r);
+    int has_link = 0;
+    if (links) for (size_t i = 0; i < r->capacity; i++) {
+        kc_redp2p_client_t *link = r->links[i];
+        if (!link) continue;
+        has_link = 1;
+        if (!link->started || link->failure) at = now;
+        else if (!link->admitted) at = redp2p_deadline_min(at,
+            redp2p_connection_deadline(&link->connection, now));
+        else if (!link_used(r, link)) at = redp2p_deadline_min(at,
+            redp2p_deadline_after(link->activity, LINK_IDLE_MS));
+        if (!r->publishing && link->sessions)
+            at = redp2p_deadline_min(at,
+                redp2p_sessions_deadline(link->sessions, now));
+    }
     lock(r);
+    if (r->waiting_count)
+        at = redp2p_deadline_min(at, r->waiting[0].deadline);
     if (r->stop || r->failure) at = now;
     for (size_t i = 0; i < r->capacity; ++i) {
         kc_redp2p_client_t *c = r->clients[i];
         if (!c) continue;
-        if (!c->started || c->reason || c->failure) {
+        if (c->reason || c->failure || (!c->started &&
+            (!links || !has_link || r->share_mode < 0))) {
             at = now;
+            continue;
+        }
+        if (links && !c->admitted) {
+            if (c->link && c->link->admitted)
+                at = redp2p_deadline_min(at, c->flow_due ? c->flow_due : now);
+            if (c->flow_deadline)
+                at = redp2p_deadline_min(at, c->flow_deadline);
             continue;
         }
         if (!c->admitted)
@@ -1305,7 +1743,11 @@ static void *worker(void *context) {
             break;
         }
         if (r->publishing) publication_service(r);
-        if (!publisher_service(r)) service_channels(r, 0);
+        else if (bridge_links(r)) promote_tcp(r);
+        if (!publisher_service(r)) {
+            service_links(r);
+            service_channels(r, 0);
+        }
         int rc = redp2p_wake_wait(r->wake, runtime_deadline(r));
         if (rc != KC_REDP2P_OK && rc != KC_REDP2P_NOT_FOUND) {
             lock(r);

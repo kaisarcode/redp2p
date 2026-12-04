@@ -309,29 +309,37 @@ lowercase hexadecimal connection bytes.
 
 - Type 2: invited endpoint UID (36 bytes) followed by the opaque code.
 - Type 3: inviter UID (36 bytes), two-byte big-endian confirmation length,
-    opaque confirmation, and Pact-sealed confirmation proof.
-- Type 4: Pact-sealed acknowledgment proof.
-- Type 5: fresh 16-byte publisher challenge; protected mode appends one
-    octet with value 1.
-- Type 6: first-use request containing one zero octet.
-- Type 7: sender UID (36 bytes), recipient UID (36 bytes), sealed resume proof.
+    opaque confirmation and Pact-sealed confirmation proof. In public mode
+    the proof is followed by the 48-byte consumer Noise message.
+- Type 4: Pact-sealed acknowledgment proof, followed by the 48-byte
+    publisher Noise response in public mode.
+- Type 5: fresh 16-byte publisher challenge and one version/policy
+    octet. Its high six bits encode version 2, bit one offers shared TCP
+    flows, and bit zero requires CPace.
+- Type 6: first-use request containing one capability-selection octet.
+- Type 7: capability-selection octet, sender UID (36 bytes), recipient
+    UID (36 bytes), sealed resume proof and, in public mode, the 48-byte
+    consumer Noise message.
 - Type 8: CPace initiator public share (32 bytes).
 - Type 9: CPace responder share (32 bytes) and confirmation (64 bytes).
-- Type 10: CPace initiator confirmation (64 bytes).
-- Type 11: Pact-sealed acknowledgment after successful PAKE.
+- Type 10: CPace initiator confirmation (64 bytes) and the 48-byte
+    consumer Noise message.
+- Type 11: Pact-sealed acknowledgment after successful PAKE followed by
+    the 48-byte publisher Noise response.
+- Type 14: consumer session-key confirmation (24 bytes).
 
 The sealed proof contains the ASCII domain REDP2P-ENROLL-v2, the same
 canonical signaling header, 16-byte challenge context, sender UID
 and recipient UID. The publisher
 confirms against the remote UID it owns, validates the confirmation proof,
 then seals the acknowledgment for that remote UID. The consumer verifies
-the acknowledgment before reporting readiness in public mode. Resume authenticates
+the acknowledgment before initiating the next exchange. Resume authenticates
 an exact retained relationship and returns the same type 4 acknowledgment.
 Invalid retained trust fails rather than initiating replacement enrollment.
 Exact framing, kind and context are checked before processing opaque Pact
 values. No private Pact encoding is inspected.
 
-In public mode, type 4 completes enrollment as before. In protected mode,
+In public mode, type 4 completes durable trust authentication. In protected mode,
 both endpoints must require PAKE. The consumer rejects a missing or
 unexpected protected-mode marker. The type 3 or 7 request and type 4
 acknowledgment are retained exactly as sent and received, including their
@@ -343,19 +351,34 @@ publisher challenge. The consumer initiates PAKE; the publisher responds.
 Binding the exact Pact ciphertexts prevents an intermediary from simply
 relaying PAKE between different Pact relationships, even with copied UIDs.
 
-The derived CPace key is wiped after explicit confirmation. It is not a
-transport key or transmitted. Fresh peer records remain in the
-authenticating metadata phase until local PAKE verification promotes them;
-unverified records cannot resume. The publisher commits after verifying
-type 10 and sends type 11. The consumer verifies type 11 before reporting
-readiness. A protected peer must repeat PAKE on every resume. No direct
-path check or application data is enabled before enrollment completes.
-Public and protected peers never negotiate fallback.
+Fresh protected trust stays in the authenticating metadata phase until
+local CPace verification promotes it. Unverified trust cannot resume.
+The publisher commits after verifying type 10 and sends type 11. A
+protected peer repeats CPace on resume. The first 32 bytes of the
+confirmed CPace output are used only as the Noise PSK, not as a traffic
+key. Both sides wipe the output after supplying it to Pact.
+
+The endpoints run Noise KK in public mode and Noise KKpsk2 in protected
+mode. The handshake messages share the durable trust confirmation or
+resume exchange instead of adding separate signaling requests. Verify
+the Pact proof and, where required, CPace confirmation before accepting
+the Noise messages. The binding includes the version,
+protection policy, offered and selected sharing capability, publication,
+new connection ID, fresh publisher challenge, index authority and both
+ordered Pact identities. The
+consumer initiates; the publisher responds. The key-confirmation record
+authenticates the empty payload with its signaling header as associated
+data. No direct path check or application data is enabled before the
+session exchange. An incompatible version is rejected; there is no
+fallback to individual peer records.
 
 The caller supplies the original monotonic pending deadline; enrollment
 caps it at 30 seconds from opening and never extends it. Check before
 and after mailbox operations, including before processing received data.
-Mailbox pressure retains the original outgoing record. Transport errors,
+Mailbox pressure retains the original outgoing record. During a mapping
+rotation on a previously active grant with a fresh credential, authenticated
+participants receive a retry status without posting or consuming mail.
+The original deadline still applies. Transport errors,
 malformed or unauthenticated records and expiry terminate the attempt,
 wipe buffered messages and revoke abandoned unconfirmed credentials.
 Confirmed or uncertain confirmed trust is retained across channel
@@ -366,20 +389,32 @@ The [connectivity guide](connectivity.md) describes those checks.
 
 ## Authenticated peer records
 
-The private record codec uses a distinct clear dispatch header: bytes
-0x81, 0x52, version 1, and the 32-byte connection identifier. The header
-only locates an already enrolled peer and never authorizes a route.
-
-The Pact-sealed plaintext contains the ASCII domain REDP2P-RECORD-v2,
-the complete dispatch header, 16-byte fresh peer context, sender role (publisher 1 or consumer 2),
-one publication-length byte and publication identifier, sender and
-recipient UIDs (36 bytes each), one record type byte, eight-byte
-big-endian sequence, four-byte big-endian payload length, and the payload.
+The version 2 record contains the bytes 0x81, 0x52 and version 2, the
+16-byte binary connection ID, one record type byte, an eight-byte
+big-endian packet number, the ciphertext and a 16-byte authentication
+tag. Only the UDP datagram boundary determines payload length. The
+20-byte header is authenticated as associated data. It locates an
+enrolled session but never authorizes a route.
 
 - Type 1: payload (UDP datagram or reliable stream transport segment).
 - Type 2: path establishment or consent challenge, exactly 16 bytes.
 - Type 3: matching path response, exactly 16 bytes.
 - Type 4: close, no payload.
+- Type 5: open an independent reliable flow (four-byte big-endian ID).
+- Type 6: accept that flow (four-byte ID).
+- Type 7: reliable transport datagram prefixed by its four-byte flow ID.
+- Type 8: abort that flow (four-byte ID).
+
+Flow records require a verified route and authenticated negotiation of
+the shared TCP bridge mode. The consumer allocates nonzero increasing
+IDs; the publisher remembers the recent admitted or rejected IDs.
+A repeated open for a live flow returns its prior admission, not a
+second local socket. A retired ID never opens another flow. Opening is
+retried within the original local admission deadline. Stream data is
+not delivered to the consumer until acceptance. Each stream preserves
+its own credit, ordering and two EOF directions. A flow abort does not
+close the link. Loss of the link invalidates all borrowed streams.
+Bounded idle links are discarded without weakening consent checks.
 
 A valid response consumes its matching outstanding challenge and starts
 a 15-second consent lease. Subsequent renewal uses the same record
@@ -394,20 +429,21 @@ public timeout settings are introduced.
 
 The maximum record payload is 65000 bytes and the complete datagram
 cannot exceed 65507 bytes. Before route verification, only protected
-path control is admitted and the datagram limit is 1024 bytes. Verify the exact Pact entity and authenticated
-context, type and size before updating freshness state or returning
-plaintext. Each enrollment owns independent outbound sequence and inbound
-64-record sliding replay window. Sequence zero, duplicates and sequences
-outside the window are rejected. Out-of-order unseen records within the
-window are accepted. A successful seal consumes one sequence; a failed
-seal returns no datagram. Exhausted counters never wrap. Retransmitted
-transport segments must be sealed as new records.
+path control is admitted and the datagram limit is 1024 bytes. Each
+session direction uses independent traffic keys and a monotonically
+increasing packet number starting at zero. A 65536-record replay window
+accepts unseen out-of-order records. An invalid authentication tag
+does not advance freshness state. Noise REKEY advances the traffic key
+every 1048576 packet numbers without resetting the number. The receiver
+retains the preceding key only while its records can still be fresh.
+Exhausted counters never wrap. Retransmitted transport segments receive
+fresh packet numbers.
 
-Reliable TCP streams reserve the complete authenticated record envelope,
-including the variable publication identifier and Pact protection, before
-choosing the KCP MTU. The resulting UDP payload is at most 1232 bytes,
-leaving room for the IPv6 minimum MTU of 1280 bytes (including IP and UDP
-headers). This avoids fragmentation on ordinary IPv4 and IPv6 paths.
+Reliable TCP streams subtract the fixed 44-byte authenticated envelope
+from 1232 bytes of UDP payload, leaving 1188 bytes for a transport
+datagram at the IPv6 minimum MTU, or 1184 bytes after a shared flow ID.
+This avoids fragmentation on ordinary
+IPv4 and IPv6 paths.
 Application UDP datagram limits and boundaries remain unchanged.
 
 The shared UDP transport queues at most 256 received datagrams and 1 MiB

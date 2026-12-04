@@ -28,6 +28,7 @@ typedef struct {
     uint64_t next_at;
     unsigned phase;
     int slot;
+    int share;
     int failure;
     int secret_rejected;
     int retirement;

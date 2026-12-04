@@ -3721,7 +3721,7 @@ static int record_body(redp2p_enrollment *to, const void *wire, size_t size,
     uint8_t type = 0;
     int ok = !redp2p_record_read(to, wire, size, &type, &body, &n) &&
         type == kind && n == length && (!n || !memcmp(body, data, n));
-    kc_pact_free(body);
+    free(body);
     return ok;
 }
 
@@ -3734,11 +3734,9 @@ static int record_reject(redp2p_enrollment *to, const void *wire,
     void *body = NULL;
     size_t length = 0;
     uint8_t kind = 0;
-    uint64_t received = to->received, replay = to->replay;
     int rc = redp2p_record_read(to, wire, size, &kind, &body, &length);
-    int ok = rc && !body && !length && !kind &&
-        received == to->received && replay == to->replay;
-    kc_pact_free(body);
+    int ok = rc && !body && !length && !kind;
+    free(body);
     return ok;
 }
 
@@ -3794,9 +3792,9 @@ static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
     if (!record_reject(b, wire, sizes[0] + 1)) goto done;
     free(wire);
     wire = NULL;
-    memcpy((uint8_t *)w[0] + 3, other->connection, 32);
-    if (!record_reject(other, w[0], sizes[0])) goto done;
-    memcpy((uint8_t *)w[0] + 3, a->connection, 32);
+    ((uint8_t *)w[0])[REDP2P_RECORD_HEADER - 1] ^= 1;
+    if (!record_reject(b, w[0], sizes[0])) goto done;
+    ((uint8_t *)w[0])[REDP2P_RECORD_HEADER - 1] ^= 1;
     ((uint8_t *)w[0])[sizes[0] - 1] ^= 1;
     if (!record_reject(b, w[0], sizes[0])) goto done;
     ((uint8_t *)w[0])[sizes[0] - 1] ^= 1;
@@ -3814,10 +3812,10 @@ static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
     wire = NULL;
     if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
         &w[3], &sizes[3])) goto done;
-    a->sent += 64;
     if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
         &wire, &size) ||
         !record_body(b, wire, size, REDP2P_RECORD_PAYLOAD, NULL, 0) ||
+        !record_body(b, w[3], sizes[3], REDP2P_RECORD_PAYLOAD, NULL, 0) ||
         !record_reject(b, w[3], sizes[3])) goto done;
     free(wire);
     wire = NULL;
@@ -3826,9 +3824,6 @@ static int records_check(redp2p_enrollment *a, redp2p_enrollment *b,
         redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, payload,
             REDP2P_RECORD_MAX + 1, &wire, &size) != KC_REDP2P_ETOOBIG ||
         wire || size) goto done;
-    a->sent = UINT64_MAX;
-    if (redp2p_record_seal(a, REDP2P_RECORD_PAYLOAD, NULL, 0,
-        &wire, &size) != KC_REDP2P_ECLOSED || wire || size) goto done;
     ok = 1;
 done:
     for (size_t i = 0; i < 4; ++i) free(w[i]);
@@ -3893,7 +3888,7 @@ static void count_response(const redp2p_udp_endpoint *source,
     if (redp2p_record_read(result->peer, wire, size, &kind, &body, &length) ||
         kind != REDP2P_RECORD_RESPONSE || length != REDP2P_RECORD_TOKEN)
         result->invalid = 1;
-    kc_pact_free(body);
+    free(body);
 }
 
 /**
@@ -3928,16 +3923,13 @@ static int pending_abuse_check(redp2p_enrollment *sender,
         token[0] = (uint8_t)i;
         if (redp2p_record_seal(sender, REDP2P_RECORD_CHALLENGE, token,
             sizeof(token), &wire, &size)) goto done;
-        uint64_t seen = receiver->received, replay = receiver->replay;
         int rc = redp2p_route_input(&route, &sources[i % 2], wire, size,
             now, &kind, &body, &length);
         if (rc != (i < 2 ? KC_REDP2P_NOT_FOUND : KC_REDP2P_EBUSY) ||
             kind || body || length) goto done;
-        if (i >= 2 && (receiver->received != seen ||
-            receiver->replay != replay)) goto done;
         rc = redp2p_route_input(&route, &sources[(i + 1) % 2], wire,
             size, now, &kind, &body, &length);
-        if (rc != (i < 2 ? KC_REDP2P_EAUTH : KC_REDP2P_EBUSY) ||
+        if (rc != (!i ? KC_REDP2P_EAUTH : KC_REDP2P_EBUSY) ||
             kind || body || length) goto done;
         free(wire);
         wire = NULL;
@@ -3963,7 +3955,7 @@ static int pending_abuse_check(redp2p_enrollment *sender,
         result.bytes == route.budget.bytes &&
         result.bytes <= REDP2P_PROBE_ATTEMPT_BYTES;
 done:
-    kc_pact_free(body);
+    free(body);
     free(wire);
     redp2p_route_close(&route);
     redp2p_direct_close(second);
@@ -4002,7 +3994,7 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
             sizeof(payload), &wire, &size) ||
         redp2p_route_input(&ra, &eb, wire, size, now,
             &kind, &body, &length) != KC_REDP2P_EAUTH ||
-        body || kind || length || a->received) goto done;
+        body || kind || length) goto done;
     free(wire);
     wire = NULL;
     ra.budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS;
@@ -4016,11 +4008,9 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
         ra.budget.bytes != packet.size + REDP2P_PROBE_IP_OVERHEAD)
         goto done;
     rb.budget.packets = REDP2P_PROBE_ATTEMPT_PACKETS;
-    uint64_t received = b->received, replay = b->replay;
     if (redp2p_route_input(&rb, &packet.source, packet.wire,
         packet.size, now, &kind, &body, &length) != KC_REDP2P_EBUSY ||
-        body || kind || length || b->received != received ||
-        b->replay != replay) goto done;
+        body || kind || length) goto done;
     rb.budget = (redp2p_probe_attempt){0};
     if (redp2p_route_input(&rb, &packet.source, packet.wire,
             packet.size, now, &kind, &body, &length)
@@ -4070,7 +4060,7 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
             now, &kind, &body, &length) ||
         kind != REDP2P_RECORD_PAYLOAD || length != sizeof(payload) ||
         memcmp(body, payload, length)) goto done;
-    kc_pact_free(body);
+    free(body);
     body = NULL;
     if (redp2p_route_input(&rb, &packet.source, packet.wire, packet.size,
         now, &kind, &body, &length) != KC_REDP2P_EAUTH ||
@@ -4114,9 +4104,13 @@ static int routes_check(redp2p_enrollment *a, redp2p_enrollment *b) {
             != KC_REDP2P_ETIMEOUT ||
         redp2p_route_status(&ra, now) != KC_REDP2P_ETIMEOUT)
         goto done;
+    if (kc_pact_revoke(b->trust, b->remote) ||
+        redp2p_route_service(&rb, rb.consent_due) != KC_REDP2P_EAUTH ||
+        redp2p_route_status(&rb, rb.consent_due) != KC_REDP2P_EAUTH)
+        goto done;
     ok = 1;
 done:
-    kc_pact_free(body);
+    free(body);
     free(wire);
     redp2p_route_close(&ra);
     redp2p_route_close(&rb);
@@ -4146,6 +4140,19 @@ static void capture_secure(const char *connection, uint8_t kind,
     result->length = length;
     if (length && length <= sizeof(result->body))
         memcpy(result->body, body, length);
+}
+
+/**
+ * Replace the compact clear dispatch ID while retaining the tag.
+ * @return void.
+ */
+static void fixture_dispatch_id(void *packet, const char *id) {
+    uint8_t *wire = packet;
+    char pair[3] = {0};
+    for (size_t i = 0; i < 16; i++) {
+        memcpy(pair, id + i * 2, 2);
+        wire[3 + i] = (uint8_t)strtoul(pair, NULL, 16);
+    }
 }
 
 /**
@@ -4220,10 +4227,10 @@ static int secure_sessions_check(redp2p_enrollment *pa,
             NULL, NULL) != KC_REDP2P_ETIMEOUT ||
         redp2p_sessions_paths(publisher, pb->connection, start, &paths) ||
         paths.observed_count) goto done;
-    memcpy((uint8_t *)wire + 3, unknown, 32);
+    fixture_dispatch_id(wire, unknown);
     if (redp2p_sessions_input(publisher, &eb, wire, size, start,
         NULL, NULL) != KC_REDP2P_NOT_FOUND) goto done;
-    memcpy((uint8_t *)wire + 3, pb->connection, 32);
+    fixture_dispatch_id(wire, pb->connection);
     ((uint8_t *)wire)[size - 1] ^= 1;
     if (redp2p_sessions_input(publisher, &eb, wire, size, start,
             NULL, NULL) != KC_REDP2P_EAUTH ||
@@ -4286,9 +4293,9 @@ static int secure_sessions_check(redp2p_enrollment *pa,
     wire = NULL;
     if (redp2p_record_seal(ca, REDP2P_RECORD_PAYLOAD, payload,
         sizeof(payload), &wire, &size)) goto done;
-    memcpy((uint8_t *)wire + 3, pb->connection, 32);
+    fixture_dispatch_id(wire, pb->connection);
     if (redp2p_direct_send(a, &host, wire, size)) goto done;
-    memcpy((uint8_t *)wire + 3, pa->connection, 32);
+    fixture_dispatch_id(wire, pa->connection);
     if (redp2p_direct_send(b, &host, wire, size) ||
         redp2p_sessions_send(publisher, pa->connection, REDP2P_RECORD_PAYLOAD,
             payload, sizeof(payload), start)) goto done;
@@ -4834,7 +4841,7 @@ static int consent_loss_check(redp2p_connection *p, redp2p_connection *c) {
             size_t length;
             int rc = redp2p_record_read(&p->peer, packet.wire,
                 packet.size, &kind, &body, &length);
-            kc_pact_free(body);
+            free(body);
             if (!rc && kind == REDP2P_RECORD_PAYLOAD) goto done;
         }
         pause_ms(5);
@@ -5186,7 +5193,7 @@ static int entropy_check(redp2p_enrollment *a, redp2p_enrollment *b) {
         &body, &length);
     ok = !status && kind == REDP2P_RECORD_CHALLENGE &&
         length == REDP2P_RECORD_TOKEN;
-    kc_pact_free(body);
+    free(body);
 done:
     entropy_fault = 0;
     redp2p_sessions_close(sessions);
@@ -5196,6 +5203,22 @@ done:
     return ok;
 }
 #endif
+
+/**
+ * Drive both endpoints until their authenticated session is ready.
+ * @return Nonzero on success.
+ */
+static int finish_peer_enrollment(redp2p_enrollment *p,
+    redp2p_enrollment *c) {
+    for (unsigned i = 0; i < 16; i++) {
+        int pr = redp2p_enrollment_service(p);
+        int cr = redp2p_enrollment_service(c);
+        if (!pr && !cr) return 1;
+        if ((pr && pr != KC_REDP2P_NOT_FOUND) ||
+            (cr && cr != KC_REDP2P_NOT_FOUND)) return 0;
+    }
+    return 0;
+}
 
 /**
  * Reopen one saved peer and reject old records and enrollment proofs.
@@ -5209,8 +5232,8 @@ static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
     char uid[KC_PACT_UID_SIZE + 1], local[KC_PACT_UID_SIZE + 1];
     char previous[33];
     uint8_t context[REDP2P_PEER_CONTEXT];
-    void *record = NULL, *proof = NULL;
-    size_t record_size = 0, proof_size = 0;
+    void *record = NULL, *proof = NULL, *fresh = NULL;
+    size_t record_size = 0, proof_size = 0, fresh_size = 0;
     int ok = 0;
     strcpy(uid, c->remote);
     strcpy(local, c->local);
@@ -5238,10 +5261,12 @@ static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
         redp2p_signal_post(target, &pending->grant, pending->connection,
             proof, proof_size) ||
         redp2p_enrollment_service(p) != KC_REDP2P_NOT_FOUND ||
-        !p->resumed || redp2p_enrollment_service(p) ||
-        redp2p_enrollment_service(c) || p->sent || c->received ||
-        !record_reject(c, record, record_size)) goto done;
-    memcpy((uint8_t *)record + 3, c->connection, 32);
+        !p->resumed || !finish_peer_enrollment(p, c) || p->sent ||
+        !record_reject(c, record, record_size) ||
+        redp2p_record_seal(p, REDP2P_RECORD_PAYLOAD, "new", 3,
+            &fresh, &fresh_size) || fresh_size < REDP2P_RECORD_HEADER)
+        goto done;
+    memcpy(record, fresh, REDP2P_RECORD_HEADER);
     if (!record_reject(c, record, record_size) ||
         !peer_message(p, c) || !peer_message(c, p)) goto done;
     memcpy(context, c->context, sizeof(context));
@@ -5271,6 +5296,7 @@ static int peer_resume_check(redp2p_enrollment *p, redp2p_enrollment *c,
         goto done;
     ok = 1;
 done:
+    free(fresh);
     free(record);
     kc_pact_free(proof);
     return ok;
@@ -5355,6 +5381,21 @@ static int enrollment_case(int scenario) {
         if (redp2p_enrollment_service(steps[i]) != KC_REDP2P_NOT_FOUND)
             goto done;
     if (!pa.remote || !pb.remote || !strcmp(pa.remote, pb.remote)) goto done;
+    if (!scenario) {
+        redp2p_stun_credential credential = {0};
+        unsigned duration;
+        int suspended = redp2p_index_stun_authorize(&target, &pub.grant,
+            &credential);
+        redp2p_index_stun_clear(&credential);
+        if (suspended || redp2p_signal_take(&target, &pub.grant,
+            a.connection, &body, &length) != KC_REDP2P_EBUSY ||
+            body || length ||
+            redp2p_enrollment_service(&pa) != KC_REDP2P_NOT_FOUND ||
+            !pa.remote || redp2p_enrollment_ready(&pa) ||
+            redp2p_candidates_activate(&target, &pub.grant, pub.direct,
+                &pub.registration, a.expires_at, &duration))
+            goto done;
+    }
     if (scenario == 1) {
         if (redp2p_signal_take(&target, &pub.grant, a.connection,
             &body, &length) || length <= 2 + strlen(reg.id) + 32)
@@ -5384,14 +5425,10 @@ static int enrollment_case(int scenario) {
         if (redp2p_enrollment_service(&pb) != KC_REDP2P_ETIMEOUT ||
             pb.remote || !kc_pact_revoke(publisher, retired)) goto done;
     } else {
-        if (redp2p_enrollment_service(&pb) != KC_REDP2P_NOT_FOUND ||
-            redp2p_enrollment_service(&pb) ||
-            redp2p_enrollment_service(&cb) ||
+        if (!finish_peer_enrollment(&pb, &cb) ||
             !peer_message(&pb, &cb) || !peer_message(&cb, &pb)) goto done;
     }
-    if (redp2p_enrollment_service(&pa) != KC_REDP2P_NOT_FOUND ||
-        redp2p_enrollment_service(&pa) ||
-        redp2p_enrollment_service(&ca) ||
+    if (!finish_peer_enrollment(&pa, &ca) ||
         !peer_message(&pa, &ca) || !peer_message(&ca, &pa)) goto done;
     if (scenario == 4 && !routes_check(&pa, &ca)) goto done;
     if (scenario == 7 && !pending_abuse_check(&ca, &pa)) goto done;
@@ -7269,7 +7306,10 @@ static int candidate_observe_case(void) {
 static int session_dispatch_case(void) {
     static const char first[] = "0123456789abcdef0123456789abcdef";
     static const char second[] = "fedcba9876543210fedcba9876543210";
-    uint8_t wire[REDP2P_RECORD_HEADER + 1] = {0x81, 0x52, 1};
+    uint8_t wire[REDP2P_RECORD_HEADER + KC_PACT_SESSION_OVERHEAD] = {
+        0x81, 0x52, 2, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, REDP2P_RECORD_CLOSE
+    };
     uint8_t legacy[36] = {0x80, 0x52, 1, 2};
     redp2p_direct *direct = NULL;
     redp2p_sessions *sessions = NULL;
@@ -7277,7 +7317,6 @@ static int session_dispatch_case(void) {
     redp2p_udp_endpoint source, route;
     redp2p_candidate_paths paths;
     int ok = 0;
-    memcpy(wire + 3, first, 32);
     memcpy(legacy + 4, first, 32);
     if (redp2p_direct_open(&direct, NULL, 0, NULL, 0) ||
         redp2p_candidates_collect(direct, &remote) || !remote.count ||

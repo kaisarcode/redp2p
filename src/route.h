@@ -67,6 +67,15 @@ int redp2p_route_input(redp2p_route *route,
     uint64_t now, uint8_t *kind, void **body, size_t *length);
 
 /**
+ * Deliver lawful traffic using caller scratch space for ordinary records.
+ * @return Status; free a non-NULL body only if it differs from scratch.
+ */
+int redp2p_route_input_into(redp2p_route *route,
+    const redp2p_udp_endpoint *source, const void *wire, size_t size,
+    uint64_t now, uint8_t *kind, void **body, size_t *length,
+    void *scratch, size_t capacity);
+
+/**
  * Query the selected route's current consent without sending.
  * @return OK, NOT_FOUND while pending, or terminal status.
  */

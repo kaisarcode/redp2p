@@ -10,6 +10,7 @@
 #include "stream.h"
 #include "byte-queue.h"
 #include "librstrm.h"
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -33,6 +34,7 @@ typedef struct stream_event {
 
 struct redp2p_stream {
     redp2p_connection *connection;
+    uint32_t flow_id;
     kc_rstrm_t *reliable;
     redp2p_wake *wake;
     uint64_t retry_at;
@@ -47,7 +49,7 @@ struct redp2p_stream {
     size_t count;
     redp2p_byte_queue incoming;
     int manual_credit;
-    int failure;
+    atomic_int failure;
     int remote_eof;
     int ended;
     int eof_delivered;
@@ -197,7 +199,8 @@ static void disconnected(int rc, void *context) {
  * Create one reliable stream over an established TCP channel.
  * @return Status.
  */
-int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
+static int stream_open(redp2p_stream **out, redp2p_connection *connection,
+    uint32_t id) {
     if (!out) return KC_REDP2P_EINVAL;
     *out = NULL;
     if (!connection || connection->local.mode != KC_REDP2P_TCP)
@@ -205,6 +208,7 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     if (!redp2p_connection_ready(connection)) return KC_REDP2P_ECLOSED;
     redp2p_stream *stream = calloc(1, sizeof(*stream));
     if (!stream) return KC_REDP2P_ENOMEM;
+    atomic_init(&stream->failure, 0);
 #ifdef _WIN32
     InitializeCriticalSection(&stream->mutex);
 #else
@@ -214,8 +218,10 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     }
 #endif
     stream->connection = connection;
+    stream->flow_id = id;
     kc_rstrm_options_t options = {0};
     options.mtu = redp2p_record_stream_mtu(&connection->peer);
+    if (id) options.mtu -= REDP2P_RECORD_FLOW_ID;
     int rc = redp2p_byte_queue_open(&stream->incoming, STREAM_READ_BYTES);
     if (!rc) rc = status(kc_rstrm_open(&stream->reliable, &options, received,
         output, eof, disconnected, stream));
@@ -227,6 +233,47 @@ int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
     }
     *out = stream;
     return KC_REDP2P_OK;
+}
+
+/**
+ * Keep a standalone reliable stream on its original record type.
+ * @return Status.
+ */
+int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection) {
+    return stream_open(out, connection, 0);
+}
+
+/**
+ * Use a logical flow within a shared authenticated route.
+ * @return Status.
+ */
+int redp2p_stream_open_flow(redp2p_stream **out,
+    redp2p_connection *connection, uint32_t id) {
+    if (!id) return KC_REDP2P_EINVAL;
+    return stream_open(out, connection, id);
+}
+
+/**
+ * Write the canonical network-order flow ID.
+ * @return void.
+ */
+void redp2p_stream_flow_id(uint8_t out[4], uint32_t id) {
+    for (size_t i = 0; i < 4; i++) out[3 - i] = (uint8_t)(id >> (8 * i));
+}
+
+/**
+ * Protect one reliable datagram, optionally addressing a logical flow.
+ * @return Status.
+ */
+static int wire_send(redp2p_stream *stream, const void *data, size_t size) {
+    if (!stream->flow_id) return redp2p_connection_send(stream->connection,
+        REDP2P_RECORD_PAYLOAD, data, size);
+    uint8_t wire[REDP2P_RECORD_SAFE_UDP];
+    if (size > sizeof(wire) - REDP2P_RECORD_FLOW_ID) return KC_REDP2P_ETOOBIG;
+    redp2p_stream_flow_id(wire, stream->flow_id);
+    memcpy(wire + REDP2P_RECORD_FLOW_ID, data, size);
+    return redp2p_connection_send(stream->connection,
+        REDP2P_RECORD_FLOW_DATA, wire, size + REDP2P_RECORD_FLOW_ID);
 }
 
 /**
@@ -299,6 +346,53 @@ int redp2p_stream_input(redp2p_stream *stream, const void *data, size_t size) {
 }
 
 /**
+ * Deliver a bounded outgoing prefix without locking around each datagram.
+ *
+ * Keep detached events charged until sent. On socket backpressure, place
+ * the unsent suffix in front of arrivals from the worker.
+ * @return Status.
+ */
+static int stream_send_batch(redp2p_stream *stream) {
+    stream_event *batch[STREAM_BUDGET];
+    unsigned count = 0, consumed = 0;
+    size_t bytes = 0;
+    lock(stream);
+    int rc = stream->failure;
+    while (!rc && count < STREAM_BUDGET && stream->head) {
+        batch[count] = stream->head;
+        stream->head = stream->head->next;
+        ++count;
+    }
+    if (!stream->head) stream->tail = NULL;
+    unlock(stream);
+    if (!count) return rc;
+    for (; consumed < count; consumed++) {
+        stream_event *event = batch[consumed];
+        rc = atomic_load_explicit(&stream->failure, memory_order_relaxed);
+        if (!rc) rc = wire_send(stream, event->data, event->size);
+        if (rc) break;
+        bytes += event->size;
+        free(event);
+    }
+    lock(stream);
+    stream->bytes -= bytes;
+    stream->count -= consumed;
+    if (consumed < count) {
+        batch[count - 1]->next = stream->head;
+        stream->head = batch[consumed];
+        if (!stream->tail) stream->tail = batch[count - 1];
+    }
+    unlock(stream);
+    if (rc == KC_REDP2P_EBUSY) {
+        stream->retry_at = redp2p_deadline_after(redp2p_wake_now(),
+            REDP2P_WAKE_RETRY_MS);
+        return KC_REDP2P_OK;
+    }
+    if (!rc && count == STREAM_BUDGET) redp2p_wake_notify(stream->wake);
+    return rc;
+}
+
+/**
  * Advance bounded worker events on the serialized connection owner.
  * @return Status.
  */
@@ -307,41 +401,13 @@ int redp2p_stream_service(redp2p_stream *stream, redp2p_stream_fn receive,
     if (!stream || !receive) return KC_REDP2P_EINVAL;
     int consent = redp2p_connection_status(stream->connection);
     if (consent) return failed(stream, consent);
-    unsigned i = 0;
+    unsigned i;
     uint64_t now = redp2p_wake_now();
-    int retry = !stream->retry_at || now >= stream->retry_at;
-    if (retry) stream->retry_at = 0;
-    for (; retry && i < STREAM_BUDGET; ++i) {
-        lock(stream);
-        int rc = stream->failure;
-        stream_event *event = rc ? NULL : stream->head;
-        if (event) {
-            stream->head = event->next;
-            if (!stream->head) stream->tail = NULL;
-        }
-        unlock(stream);
-        if (rc) return rc;
-        if (!event) break;
-        rc = redp2p_connection_send(stream->connection,
-            REDP2P_RECORD_PAYLOAD, event->data, event->size);
-        if (rc == KC_REDP2P_EBUSY) {
-            lock(stream);
-            event->next = stream->head;
-            stream->head = event;
-            if (!stream->tail) stream->tail = event;
-            unlock(stream);
-            stream->retry_at = redp2p_deadline_after(redp2p_wake_now(),
-                REDP2P_WAKE_RETRY_MS);
-            break;
-        }
-        lock(stream);
-        stream->bytes -= event->size;
-        --stream->count;
-        unlock(stream);
-        free(event);
+    if (!stream->retry_at || now >= stream->retry_at) {
+        stream->retry_at = 0;
+        int rc = stream_send_batch(stream);
         if (rc) return failed(stream, rc);
     }
-    if (i == STREAM_BUDGET) redp2p_wake_notify(stream->wake);
     for (i = 0; i < STREAM_BUDGET; ++i) {
         const uint8_t *data;
         lock(stream);

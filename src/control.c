@@ -126,9 +126,8 @@ int redp2p_control_read_session(kc_pact_t *trust, redp2p_control *expected,
     *length = 0;
     if (!trust || !n || !wire) return KC_REDP2P_EINVAL;
     if (size > REDP2P_PAYLOAD_MAX ||
-        kc_pact_size(trust, expected->recipient, wire, size, &total) ||
-        total != size || kc_pact_unseal(trust, expected->recipient, wire,
-        size, &plain, &total)) return KC_REDP2P_EAUTH;
+        kc_pact_unseal(trust, expected->recipient, wire, size, &plain, &total))
+        return KC_REDP2P_EAUTH;
     uint8_t *p = plain;
     if (total >= n + 20 && !memcmp(plain, head, n)) {
         size_t payload = total - n - 20;

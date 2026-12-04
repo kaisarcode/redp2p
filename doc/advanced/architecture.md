@@ -82,7 +82,7 @@ rendezvous and record sequence windows.
 | TLS signaling | libtls |
 | Proof of work | libpow |
 | Private STUN mapping | libstun |
-| Scoped trust and sealed records | libpact |
+| Scoped trust, sealed messages and authenticated sessions | libpact |
 | Optional shared-secret peer authentication | libpake |
 | Reliable stream framing and ordering | librstrm |
 | Policy, authorization, state, routing and lifetime | REDP2P |
@@ -99,7 +99,15 @@ The shared index client owns verified requests and exact control retries.
 Publication and rendezvous controllers own their respective grants.
 Transport and candidate modules own the bound UDP endpoint and mapping
 evidence. Enrollment, record, route and session modules own scoped
-relationships, replay checks and direct dispatch. The connection
+relationships and direct dispatch. Pact owns the session keys and
+the transport replay window. The consumer locks trust creation and
+recovery, then releases the lock once the durable relationship is ready.
+Independent peer sessions use separate keys and finish in parallel.
+When both endpoints are TCP bridges, one verified peer link can carry
+multiple local streams. The runtime separately bounds peer links and
+active streams, and discards idle links. A stream has its own reliable
+transport state, read credit and directional EOF; it does not own the
+session keys or route. The connection
 controller coordinates establishment; the runtime owns application
 channels, local bridges and callbacks. The stream adapter connects
 authenticated peer records to librstrm.

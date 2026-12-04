@@ -290,8 +290,10 @@ A protected challenge is answered at its observed source, but does not
 select that source as the route. Only a protected response matching a
 live challenge and its exact numeric address and port selects the path.
 Reject payload and close before verification, and reject records from
-other sources once a path is selected. Rejected source or path semantics
-do not advance the inbound replay window. An established route remains
+other sources once a path is selected. Source eligibility and exhausted
+probe budgets are checked before opening the record. A record that
+authenticates is never made fresh again by rolling back replay state.
+An established route remains
 independent of the pending deadline but requires current consent; route
 teardown does not reset peer sequence state. The runtime owns candidate scheduling, dispatch,
 credential revocation and application-level admission.

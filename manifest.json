@@ -1,6 +1,6 @@
 {
   "name": "redp2p",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Authenticated encrypted peer channels over UDP hole punching",
   "author": "KaisarCode",
   "license": "LGPL-3.0-only",
@@ -25,7 +25,7 @@
     },
     "libnetl": {
       "repository": "https://gitlab.com/kaisarcode/libnetl.c.git",
-      "ref": "v1.4.1",
+      "ref": "a38f06cf1f743983716f6c3bc8b9ab2ef44b7d80",
       "path": "lib/kaisarcode/libnetl.c"
     },
     "libpake": {
@@ -35,7 +35,7 @@
     },
     "libpact": {
       "repository": "https://gitlab.com/kaisarcode/libpact.c.git",
-      "ref": "v1.4.0",
+      "ref": "e32480eaa555f8e7b7733cbf1dbf0d298afe9ecc",
       "path": "lib/kaisarcode/libpact.c"
     },
     "libpow": {
@@ -45,7 +45,7 @@
     },
     "librstrm": {
       "repository": "https://gitlab.com/kaisarcode/librstrm.c.git",
-      "ref": "v1.2.1",
+      "ref": "344d22eaf3d0d621911728d87ba8a83aa103c79b",
       "path": "lib/kaisarcode/librstrm.c"
     },
     "libstun": {

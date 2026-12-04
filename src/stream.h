@@ -35,6 +35,19 @@ typedef void (*redp2p_stream_fn)(unsigned event, const void *data,
 int redp2p_stream_open(redp2p_stream **out, redp2p_connection *connection);
 
 /**
+ * Open one independent reliable flow over a borrowed shared connection.
+ * @return Status.
+ */
+int redp2p_stream_open_flow(redp2p_stream **out,
+    redp2p_connection *connection, uint32_t id);
+
+/**
+ * Encode a nonzero flow identifier in its authenticated payload prefix.
+ * @return void.
+ */
+void redp2p_stream_flow_id(uint8_t out[4], uint32_t id);
+
+/**
  * Borrow an owner notification until the stream worker is joined.
  * @return void.
  */

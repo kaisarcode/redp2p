@@ -125,6 +125,9 @@ selects an available listener; only a consumer bridge supports
 
 `max_peers` sets the association limit, up to 32. Zero uses the
 publisher's client capacity or the default consumer capacity of 8.
+A TCP listener can hold up to that many additional unopened sockets
+with reads suspended while its active associations finish. The same
+bounded connect deadline applies to these sockets.
 `idle_timeout_ms` defaults to 60000 for UDP associations.
 A consumer bridge must leave the role's direct `bind_port` zero.
 All direct channel callbacks must be NULL in bridge mode; configure

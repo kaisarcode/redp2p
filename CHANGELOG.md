@@ -1,5 +1,23 @@
 # Changelog
 
+## Version 0.4.0
+
+REDP2P establishes authenticated sessions and encrypts their datagrams
+with directional traffic keys.
+
+- Bind public sessions with Noise KK and protected sessions with
+    Noise KKpsk2 after CPace confirmation.
+- Rotate traffic keys in place, bound replay state and keep path consent
+    independent from application traffic.
+- Replace the previous per-datagram Pact exchange with a compact
+    versioned record and one symmetric authentication operation.
+- Adapt reliable-stream credit and pace outgoing segments. Reduce
+    repeated address resolution and work per UDP datagram.
+- Reuse authenticated routes for independent TCP bridge flows. Keep
+    stream lifetimes separate and apply admission limits to active flows.
+- Preserve C, CLI and JavaScript application interfaces. The direct peer
+    wire format requires both endpoints to use the new version.
+
 ## Version 0.3.0
 
 REDP2P adds optional shared-secret authentication and improves TCP

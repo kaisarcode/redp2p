@@ -41,7 +41,7 @@ static int random_token(uint8_t token[REDP2P_RECORD_TOKEN]) {
  */
 static int same(const redp2p_udp_endpoint *a,
     const redp2p_udp_endpoint *b) {
-    return a->port == b->port && !strcmp(a->host, b->host);
+    return a->port == b->port && !strncmp(a->host, b->host, sizeof(a->host));
 }
 
 /**
@@ -118,9 +118,14 @@ static int send_record(redp2p_route *route,
         (route->budget.packets >= REDP2P_PROBE_ATTEMPT_PACKETS ||
             route->budget.bytes >= REDP2P_PROBE_ATTEMPT_BYTES))
         return KC_REDP2P_EBUSY;
-    void *wire = NULL;
+    uint8_t buffer[REDP2P_RECORD_SAFE_UDP];
+    void *wire = buffer;
     size_t size = 0;
-    int rc = redp2p_record_seal(route->peer, kind, body, length,
+    int rc;
+    if (length <= redp2p_record_stream_mtu(route->peer))
+        rc = redp2p_record_pack(route->peer, kind, body, length,
+            wire, sizeof(buffer), &size);
+    else rc = redp2p_record_seal(route->peer, kind, body, length,
         &wire, &size);
     if (!rc) {
         if (route->endpoint.port)
@@ -130,8 +135,20 @@ static int send_record(redp2p_route *route,
             rc = redp2p_direct_probe(route->direct, destination, wire, size,
                 &route->budget, route->peer->remote, expires);
     }
-    free(wire);
+    if (wire != buffer) free(wire);
     return rc;
+}
+
+/**
+ * Check the durable relationship at route authorization boundaries.
+ * @return Status; fail closed on a removed or unreadable relationship.
+ */
+static int relationship_live(const redp2p_enrollment *peer) {
+    kc_pact_entry_t relationship;
+    return kc_pact_get(peer->trust, peer->remote, &relationship) ==
+        KC_PACT_OK && relationship.state == KC_PACT_CONFIRMED &&
+        !strcmp(relationship.local_uid, peer->local) ?
+        KC_REDP2P_OK : KC_REDP2P_EAUTH;
 }
 
 /**
@@ -143,6 +160,7 @@ int redp2p_route_open(redp2p_route *route, redp2p_direct *direct,
     if (!route || route->direct || !direct ||
         !redp2p_enrollment_ready(peer)) return KC_REDP2P_EINVAL;
     if (now >= peer->expires_at) return KC_REDP2P_ETIMEOUT;
+    if (relationship_live(peer)) return KC_REDP2P_EAUTH;
     memset(route, 0, sizeof(*route));
     route->direct = direct;
     route->peer = peer;
@@ -195,6 +213,11 @@ int redp2p_route_service(redp2p_route *route, uint64_t now) {
     if (rc) return rc;
     if (now < route->consent_due || route->checks[0].expires > now)
         return KC_REDP2P_OK;
+    rc = relationship_live(route->peer);
+    if (rc) {
+        route->failure = rc;
+        return rc;
+    }
     redp2p_route_check next = {0};
     next.endpoint = route->endpoint;
     next.expires = deadline(now, REDP2P_ROUTE_CHALLENGE_MS);
@@ -231,6 +254,11 @@ static int response(redp2p_route *route,
         redp2p_route_check *check = &route->checks[i];
         if (check->expires > now && same(&check->endpoint, source) &&
             !memcmp(check->token, token, REDP2P_RECORD_TOKEN)) {
+            int rc = relationship_live(route->peer);
+            if (rc) {
+                route->failure = rc;
+                return rc;
+            }
             route->endpoint = *source;
             route->consent_until = deadline(now, REDP2P_CONSENT_MS);
             route->consent_due = deadline(now, REDP2P_CONSENT_INTERVAL);
@@ -245,9 +273,10 @@ static int response(redp2p_route *route,
  * Authenticate traffic and require return reachability before delivery.
  * @return Status.
  */
-int redp2p_route_input(redp2p_route *route,
+int redp2p_route_input_into(redp2p_route *route,
     const redp2p_udp_endpoint *source, const void *wire, size_t size,
-    uint64_t now, uint8_t *kind, void **body, size_t *length) {
+    uint64_t now, uint8_t *kind, void **body, size_t *length,
+    void *scratch, size_t capacity) {
     if (!kind || !body || !length) return KC_REDP2P_EINVAL;
     *kind = 0;
     *body = NULL;
@@ -257,18 +286,43 @@ int redp2p_route_input(redp2p_route *route,
     if (!route->endpoint.port && size > REDP2P_PROBE_PACKET_MAX)
         return KC_REDP2P_ETOOBIG;
     redp2p_udp_endpoint endpoint;
-    rc = canonical(route, source, &endpoint);
-    if (rc) return rc;
-    if (route->endpoint.port && !same(&route->endpoint, &endpoint))
-        return KC_REDP2P_EAUTH;
+    if (route->endpoint.port && source && same(&route->endpoint, source))
+        endpoint = route->endpoint;
+    else {
+        rc = canonical(route, source, &endpoint);
+        if (rc) return rc;
+        if (route->endpoint.port && !same(&route->endpoint, &endpoint))
+            return KC_REDP2P_EAUTH;
+    }
     if (!route->endpoint.port &&
         !redp2p_candidate_destination(route->direct, &endpoint))
         return KC_REDP2P_EAUTH;
-    uint64_t received = route->peer->received, replay = route->peer->replay;
+    if (!wire || size < REDP2P_RECORD_HEADER + KC_PACT_SESSION_OVERHEAD)
+        return KC_REDP2P_EPROTO;
+    uint8_t candidate_type = ((const uint8_t *)wire)[REDP2P_RECORD_HEADER - 1];
+    if (candidate_type >= REDP2P_RECORD_FLOW_OPEN &&
+        candidate_type <= REDP2P_RECORD_FLOW_RESET && !route->peer->mux)
+        return KC_REDP2P_EAUTH;
+    if (!route->endpoint.port) {
+        if (candidate_type == REDP2P_RECORD_CHALLENGE &&
+            (route->budget.packets >= REDP2P_PROBE_ATTEMPT_PACKETS ||
+                route->budget.bytes >= REDP2P_PROBE_ATTEMPT_BYTES))
+            return KC_REDP2P_EBUSY;
+        if (candidate_type != REDP2P_RECORD_CHALLENGE &&
+            candidate_type != REDP2P_RECORD_RESPONSE) return KC_REDP2P_EAUTH;
+    }
+    if (candidate_type == REDP2P_RECORD_RESPONSE) {
+        int pending = 0;
+        for (size_t i = 0; i < REDP2P_ROUTE_LIMIT; ++i)
+            if (route->checks[i].expires > now &&
+                same(&route->checks[i].endpoint, &endpoint)) pending = 1;
+        if (!pending) return KC_REDP2P_EAUTH;
+    }
     uint8_t type = 0;
     void *plain = NULL;
     size_t n = 0;
-    rc = redp2p_record_read(route->peer, wire, size, &type, &plain, &n);
+    rc = redp2p_record_read_into(route->peer, wire, size, &type, &plain, &n,
+        scratch, capacity);
     if (rc) return rc;
     if (type == REDP2P_RECORD_CHALLENGE) {
         uint64_t expires = deadline(now, REDP2P_ROUTE_CHALLENGE_MS);
@@ -285,13 +339,19 @@ int redp2p_route_input(redp2p_route *route,
         *length = n;
         return KC_REDP2P_OK;
     } else rc = KC_REDP2P_EAUTH;
-    kc_pact_free(plain);
-    if (rc) {
-        route->peer->received = received;
-        route->peer->replay = replay;
-        return rc;
-    }
-    return KC_REDP2P_NOT_FOUND;
+    if (plain != scratch) free(plain);
+    return rc ? rc : KC_REDP2P_NOT_FOUND;
+}
+
+/**
+ * Open route traffic into independently owned storage when applicable.
+ * @return Status.
+ */
+int redp2p_route_input(redp2p_route *route,
+    const redp2p_udp_endpoint *source, const void *wire, size_t size,
+    uint64_t now, uint8_t *kind, void **body, size_t *length) {
+    return redp2p_route_input_into(route, source, wire, size, now, kind,
+        body, length, NULL, 0);
 }
 
 /**
@@ -318,7 +378,9 @@ int redp2p_route_send(redp2p_route *route, uint8_t kind,
     int rc = consent(route, now);
     if (rc == KC_REDP2P_NOT_FOUND) return KC_REDP2P_EAUTH;
     if (rc) return rc;
-    if (kind != REDP2P_RECORD_PAYLOAD && kind != REDP2P_RECORD_CLOSE)
+    if (kind != REDP2P_RECORD_PAYLOAD && kind != REDP2P_RECORD_CLOSE &&
+        (kind < REDP2P_RECORD_FLOW_OPEN || kind > REDP2P_RECORD_FLOW_RESET ||
+            !route->peer->mux))
         return KC_REDP2P_EINVAL;
     rc = send_record(route, &route->endpoint, kind, body, length,
         route->consent_until);

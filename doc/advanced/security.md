@@ -46,8 +46,13 @@ Later channels authenticate retained trust against a fresh challenge.
 Invalid retained trust fails rather than silently enrolling a replacement.
 Pact authenticates the resulting scoped cryptographic relationship.
 It does not independently establish the remote application's identity.
-Pact records do not provide forward secrecy against later compromise
-of the recipient's static key.
+Individual Pact enrollment and control records do not provide forward
+secrecy against later compromise of the recipient's static key.
+Established peer sessions use ephemeral Noise key agreement in both
+directions. Later compromise of static Pact credentials alone does not
+recover previously established peer traffic keys after their erasure.
+This does not protect a session if its live keys or endpoint are
+compromised, or repair an already substituted first-contact relationship.
 
 ### Optional shared-secret authentication
 
@@ -107,7 +112,7 @@ REDP2P enrollment cannot read or forge those independently protected
 messages without the application credential.
 
 Applications may also use their own authenticated protocols with
-ephemeral key agreement when they require forward secrecy. These
+ephemeral key agreement when they require independent forward secrecy. These
 mechanisms can be added without modifying the REDP2P wire protocol,
 the index or the transport API.
 
@@ -193,13 +198,13 @@ return-reachability check and pre-verification budgets bound this risk.
 A protected challenge response must match the live token and its
 numeric UDP source before the route is selected.
 
-Records bind the fresh context, connection, publication, direction
-and both UIDs.
-Each direction has its own sequence and a 64-record receive replay
-window. Duplicate or stale records and unauthorized sources are
-discarded. Sequence exhaustion does not wrap. TCP retransmissions use
-fresh protected records. Entropy failure aborts authentication rather
-than substituting predictable randomness.
+The peer session binds the fresh context, connection, publication,
+authentication policy and both ordered identities. Records authenticate
+their headers, use independent directional packet numbers and admit
+only unseen records within a bounded 65536-record replay window.
+TCP retransmissions use fresh protected records. Directional keys
+rotate without reusing packet numbers. Entropy failure aborts
+authentication rather than substituting predictable randomness.
 
 Established routes require independent periodic return-reachability
 consent. Only an exact-source response matching the outstanding fresh
@@ -207,11 +212,15 @@ challenge extends the 15-second lease; replay, application traffic and
 index operations cannot extend it. A failed lease terminates the channel.
 Every established datagram carries an absolute monotonic output deadline
 enforced by libnetl before transmission. The deadline cannot be extended
-for a datagram already in the output queue.
+for a datagram already in the output queue. Route admission and consent
+renewal verify that the durable relationship still exists and matches
+the expected local identity. An out-of-band relationship removal is
+detected at the next consent check, not by reading the trust store for
+every data packet.
 
 ## Pre-verification traffic budgets
 
-A pending path sends only Pact-protected challenges and responses
+A pending path sends only session-protected challenges and responses
 after enrollment, including PAKE where required. The output deadline is the earlier of the one-second
 check lifetime and the pending attempt deadline. libnetl enforces it
 before actual socket transmission. Every send attempt is charged before queueing,
