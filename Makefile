@@ -369,14 +369,14 @@ test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 			echo "Missing Valgrind runtime: $(VALGRIND)" >&2; exit 1; \
 		fi; \
 		log="$(BUILD_DIR)/test/valgrind.log"; \
-		rm -f "$log"; \
+		rm -f "$$log"; \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
 			REDP2P_TEST_CLI="$(CURDIR)/$(TEST_CLI)" \
-			"$(VALGRIND)" $(VALGRIND_FLAGS) --log-file="$log" "$(BUILD_DIR)/test/redp2p-test"; \
-		status=$?; \
-		if [ "$status" -ne 0 ]; then \
-			if [ -f "$log" ]; then cat "$log" >&2; fi; \
-			exit "$status"; \
+			"$(VALGRIND)" $(VALGRIND_FLAGS) --log-file="$$log" "$(BUILD_DIR)/test/redp2p-test"; \
+		status=$$?; \
+		if [ "$$status" -ne 0 ]; then \
+			if [ -f "$$log" ]; then cat "$$log" >&2; fi; \
+			exit "$$status"; \
 		fi; \
 	else \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
