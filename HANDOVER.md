@@ -3,10 +3,9 @@
 ## Current objective
 
 The libnetl v1.4.1 wakeup change is validated on the same-host RTX
-bridge and resolved the measured UDP output bottleneck. The next
-objective is to reduce reliable-stream feedback latency, starting with
-the receiver ACK/flush cadence and the owner handoff measured after
-that change. Preserve bounded resource use, authenticated direct
+bridge. The librstrm v1.2.1 feedback scheduling change is validated in
+isolation and now pinned. Measure its impact on REDP2P before changing
+the runtime owner handoff. Preserve bounded resource use, authenticated direct
 routes, consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
 authorization. Do not change KCP parameters, the protocol or the
@@ -15,12 +14,9 @@ security mechanism without its own scope.
 ## Repository state
 
 - REDP2P version: 0.2.0.
-- Current `slave` head is `6ae4a59` ("Add native Valgrind test mode"),
-    which changes only the `Makefile` test mode and `doc/build.md`.
-    Production sources, manifest and dependencies are identical from
-    `fdd1438` (documented at `7cd3f38`) through `6ae4a59`
-    (`git diff fdd1438..HEAD -- src include lib manifest.json CMakeLists.txt`
-    is empty).
+- Previous performance checkpoint: `57df45c` with libnetl v1.4.1
+    and librstrm v1.2.0. This integration changes only the librstrm pin
+    and this handover; REDP2P production sources are unchanged.
 - The libnetl v1.4.1 integration at `fdd1438` is now validated live.
     The documented checkpoint is `7cd3f38`; the measured executable is
     `c354f5954e991d7bdf4c14ef81362fa2da832d4228e6055676a5887b4c7a1283`.
@@ -29,11 +25,21 @@ security mechanism without its own scope.
     Seal-to-wire p95 fell from 23.83 ms to 0.044 ms, real data-to-ACK
     p95 from 87.08 ms to 59.69 ms, and matched RTT p50 from 58 ms to
     22 ms. See [Performance diagnosis](PERFORMANCE.md#libnetl-v141-validation).
-- Dependency resolution (10), KCS, all 21 builds, 100 native tests,
-    100 Wine tests and all 21 distributions passed on this tree.
-    Logs are `/var/tmp/redp2p-validation-*.log`.
-- libnetl v1.4.1 (`3dee742`) and librstrm v1.2.0 (`53f51f1`) are
-    published and pinned. No other dependency changed.
+- At the previous checkpoint, dependency resolution (10), KCS, all
+    21 builds, 100 native tests, 100 Wine tests and all 21 distributions
+    passed. Logs are `/var/tmp/redp2p-validation-*.log`.
+- libnetl v1.4.1 (`3dee742`) and librstrm v1.2.1 are published and
+    pinned. REDP2P validation with the new pin remains pending.
+- librstrm `dc2d05da` passed KCS, all 21 builds and 20 tests each
+    on native Linux and Wine. Its isolated A/B benchmark recorded
+    24 exact graceful transfers, no lossless retransmissions, and
+    goodput improvements of 14.6x, 3.48x, 1.83x and 1.75x for
+    immediate delivery, 25 ms RTT, 50 ms RTT and 25 ms RTT with 1%
+    loss, respectively. Immediate receiver ACK p95 fell from
+    20.233 ms to 4.199 ms. Protocol overhead per byte remained
+    approximately unchanged. The full report remains in the
+    [librstrm benchmark commit](https://gitlab.com/kaisarcode/librstrm.c/-/blob/f46b9441a8479ec2e58a73596c4978bda9f9b31d/PERFORMANCE.md).
+    These are isolated library results, not REDP2P throughput.
 - No separate JavaScript test target is required. Native adapter coverage
     is included in the regular suite.
 
@@ -183,10 +189,12 @@ TCP output p95 fell from 23.887 to 0.226 ms and credit resumption
 p95 from 20.286 to 0.106 ms. Two seconds of idle process CPU time
 rounded to 0.000 s, versus 0.002 s before.
 
-Validate the dependency-only REDP2P integration and repeat the
-original same-host reverse iperf3 test. Measure receiver goodput,
-KCP feedback delay and remaining owner-pass and ACK timing before
-changing any REDP2P runtime or KCP defaults. Keep graceful-drain and abort
+Validate the librstrm v1.2.1 dependency-only integration. Compare
+against the libnetl v1.4.1 / librstrm v1.2.0 checkpoint in a focused
+same-host A/B: receiver goodput, ACK feedback latency, owner handoff,
+CPU per byte and exact finite delivery. Reuse the existing harnesses
+without repeating the full diagnostic. Keep runtime and other pins
+unchanged until the result is measured. Keep graceful-drain and abort
 accounting independent of throughput acceptance. See
 [implementation objectives and acceptance criteria](PERFORMANCE.md#implementation-objectives-and-acceptance-criteria).
 

@@ -45,7 +45,7 @@
     },
     "librstrm": {
       "repository": "https://gitlab.com/kaisarcode/librstrm.c.git",
-      "ref": "v1.2.0",
+      "ref": "v1.2.1",
       "path": "lib/kaisarcode/librstrm.c"
     },
     "libstun": {
