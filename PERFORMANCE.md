@@ -141,12 +141,78 @@ The documented tracefs probes require privileged access on RTX.
 Internal ACK generation and data-to-ACK latency, owner handoff
 latency, and KCP retransmission counts are unavailable for this
 A/B. The per-thread CPU samples show utilization only. The
-dominant remaining feedback stage and behavior under shaped loss
-or across hosts still need measurement.
+dominant feedback stage was subsequently measured in the live
+trace below. Shaped loss and cross-host behavior remain open.
 
 Raw receiver and sender intervals, per-TID snapshots, finite job
 results, and the scratch fixture are retained on RTX under
 `/home/kaisar/dump/codex/2026-12-04/plaintext-work-in-home-kaisar-work/work/redp2p-rstrm-121`.
+
+## Live v1.2.1 operator trace
+
+The operator completed a public-index same-host reverse TCP trace
+on RTX on 2026-12-04. The first attempt failed with stale peer
+executables and no iperf3 listener. After restarting the test peers
+with the current native artifact and starting the listener, the
+5 s smoke test received 6.50 MiB (10.9 Mbps), reaching 13.6 Mbps
+in its final two seconds. The subsequent rstrm121-new trace
+completed with client_rc=0 and 48,623 matched data paths over
+27.999 s of analysis. The full 60 s receiver result was not
+provided; the private fixture A/B above remains the throughput
+reference.
+
+| Boundary (ms) | v1.2.0 p50 / p95 | v1.2.1 p50 / p95 |
+| --- | --- | --- |
+| KCP emit to seal | 8.56 / 18.94 | 11.917 / 21.864 |
+| Seal to wire | 0.019 / 0.044 | 0.019 / 0.026 |
+| Receive to unseal | 2.79 / 5.22 | 2.978 / 5.979 |
+| Unseal to KCP input | 0.008 / 0.024 | 0.008 / 0.010 |
+| Full data path | 12.09 / 22.80 | 15.766 / 27.223 |
+| Receiver ACK generation | 16.54 / 31.70 | 2.400 / 4.738 |
+| ACK return | 9.00 / 20.18 | 14.016 / 28.620 |
+| Complete feedback | 35.24 / 59.69 | 31.190 / 37.681 |
+
+The older values come from the previous live trace, not a fresh
+matched A/B. Receiver ACK p95 improved 85.1%; complete feedback
+p95 improved 36.9%. Percentiles cannot be added across stages.
+
+| Measurement | Result |
+| --- | --- |
+| Mean seal / unseal cost | 0.3503 / 0.3036 ms |
+| Mean emit-to-seal / ACK return | 11.9921 / 15.0145 ms |
+| Publisher / consumer owner CPU | 72.3% / 63.5% |
+| Owner off-CPU p50, both | 5.054 ms |
+| Publisher / consumer owner off-CPU p95 | 5.071 / 5.070 ms |
+| KCP sender / receiver CPU | 0.8% / 1.6% |
+| UDP sender / receiver CPU | 3.3% / 1.8% |
+| Sender cwnd p50 / p95 | 126 / 127 |
+| Sender flight p50 / p95 | 58 / 64 |
+| Sender unsent queue p50 / p95 | 95 / 147 |
+| Remote window p50 / p95 | 110 / 126 |
+| Smoothed RTT p50 / p95 | 27 / 32 ms |
+| Receiver flush gap p50 / p95 | 5.043 / 6.538 ms |
+| Duplicate data SN | 0 of 50,073 |
+| Observed xmit increases | 0 |
+
+CPU percentages are relative to one logical CPU. Exclude the
+invalid thread-0 CPU entry reported by the analyzer. The latest
+trace confirms the ACK improvement and exposes owner handoff
+as the largest remaining measured latency components. Serialized
+record processing and the 64-segment flight limit also contribute;
+removing periodic waits alone cannot be assumed to eliminate
+all queueing.
+
+Evidence: RTX directory
+`/var/tmp/redp2p-performance-libnetl-141/trace`, label
+`rstrm121-new`. The operator used the existing trace-run.sh
+and trace/analyze.py procedure documented below, with a 60 s
+reverse run and 30 s trace. The successful peer PIDs were
+248087 and 248099. The native artifact SHA-256 before restart was
+`68839b22c1c72e6ed97d728192791b799b4eb75528b0e5e05ee6d262aa299f60`.
+Verify running executable hashes and listener readiness before
+repeating a trace. Use a fresh label and retain the baseline
+artifact. Raw files are local to RTX; this record is based on
+the operator's pasted analyzer output.
 
 ## libnetl v1.4.1 validation
 
@@ -970,7 +1036,7 @@ node "$evidence/bridge-experiment.mjs" udp
     separately before interpreting failed iperf attempts as
     low-throughput samples. One four-stream reverse attempt still
     hung to the server timeout with v1.4.1.
-3. **Reduce reliable-stream feedback cadence next.** This is the next
+3. **Reduce reliable-stream feedback cadence - validated.** This is the next
     justified objective after the wakeup fix. In the v1.4.1 steady
     trace the sender's median `cwnd` (70) was more than twice real
     flight (31), the unsent queue sat near the 128-segment admission

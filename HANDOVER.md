@@ -5,7 +5,9 @@
 The libnetl v1.4.1 wakeup change is validated on the same-host RTX
 bridge. The complete functional matrix passed for the librstrm v1.2.1
 integration at `ff15db70`. The same-host performance comparison is
-complete. The dominant feedback stage on v1.2.1 is still unverified.
+complete, including the operator's subsequent privileged live trace.
+The next authorized change is the event-driven runtime owner scheduler.
+No scheduler implementation has been committed.
 Preserve bounded resource use, authenticated direct routes,
 consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
@@ -200,10 +202,69 @@ CPU in the matched steady window rose from 0.823 to 0.840 CPU s/MiB.
 All eight finite 8 MiB trials delivered the exact payload and
 directional EOF. See the [librstrm v1.2.1 integration checkpoint](PERFORMANCE.md#librstrm-v121-integration-checkpoint).
 
-Internal ACK latency, owner handoff latency, and KCP retransmissions
-were unavailable without privileged tracefs access. The candidate's
-dominant feedback stage remains open. The shaped-loss and cross-host
-RTX–L15 measurements also remain open.
+The subsequent [operator trace](PERFORMANCE.md#live-v121-operator-trace)
+confirmed ACK generation p95 of 4.738 ms (formerly 31.70 ms),
+complete feedback p95 of 37.681 ms (formerly 59.69 ms), emit to
+seal p95 of 21.864 ms and ACK return p95 of 28.620 ms. Both
+owners still sleep approximately 5.054 ms per periodic wait.
+Their CPU utilization is 72.3% and 63.5%. No duplicate KCP data
+sequence was observed among 50,073 emissions. Shaped loss and
+cross-host validation remain open.
+
+## Authorized implementation
+
+Continue directly on slave from the source checkpoint 8ec245ec.
+This handover is documentation only. Earlier implementation
+attempts reviewed source but made no production changes.
+
+- Replace unconditional steady owner sleeps in src/runtime.c
+    with coalesced event notifications and deadline-driven waits.
+    Preserve synchronous open and close-drain behavior.
+- Inspect src/stream.c and src/transport.c for worker-to-owner
+    notifications. Cover transport ingress/errors, stream output,
+    receive, EOF, disconnect, local endpoint callbacks and public
+    send/shutdown/close. Use private interfaces only.
+- Handle bounded batch continuation (runtime 16, stream 64,
+    ingress 128), backpressure and blocked output retries without
+    busy loops. Maintain fairness across channels.
+- Preserve monotonic deadlines for publication renewal/recovery,
+    index polling, STUN, rendezvous, probes, consent, management
+    and UDP idle expiry. Inspect the corresponding module contracts.
+- Preserve signaling_progress established-channel service,
+    reentrancy guard and active-channel exclusion during signaling.
+- Prevent lost wakeups, lock inversion and lifetime races.
+    local_output holds the runtime mutex across stream/netl calls;
+    avoid reverse lock acquisition in worker notifications.
+    Join callback producers before destroying notification state.
+- Keep Pact, KCP configuration, dependencies, API/ABI, wire
+    protocol, security policy and queue limits unchanged.
+- Add portable regression coverage for wakeups, bounded work,
+    backpressure, concurrency, maintenance and safe shutdown.
+    Keep existing tests and standard test output intact.
+
+Validate with KCS, all builds, matching Linux/Wine test counts
+and distributions. The operator executes local validation.
+Afterwards perform a focused same-host comparison with the
+current checkpoint. Measure goodput, handoff latency, CPU per
+MiB and exact delivery. Do not repeat the full historical audit
+or optimize Pact in this increment.
+
+Local checkout: /home/kaisar/work/kaisarcode/kcbin/redp2p.
+The remote session cannot access RTX scratch files or build
+toolchain. The local agent should run benchmarks autonomously.
+Tracefs access previously failed in its sandbox; use unprivileged
+throughput, CPU and exact-delivery measurements when necessary.
+The operator can run the existing privileged trace separately.
+Retain publication w476uv9p@index.redp2p.com and leave other
+publications alone. Verify peer executable hashes before tracing.
+
+```sh
+git pull --ff-only origin slave
+kcs . && make all && make test && make test wine && make dist all
+```
+
+Use make deps when dependency resolution is needed. Optional
+make test valgrind exists but has no reported result here.
 
 ## Working conventions
 
