@@ -1034,9 +1034,10 @@ blocked operations. TCP destination output waits for its drain event.
 Synchronous opens and final close drains are unchanged.
 
 No dependency, public API, wire, security or KCP configuration change
-is included. The complete functional matrix and focused same-host A/B
-against the preceding v1.2.1 checkpoint are pending. No scheduler
-throughput, CPU or handoff improvement is claimed before measurement.
+is included. See [the functional validation](HANDOVER.md#scheduler-fixture-follow-up)
+for the test results. The focused same-host A/B against the preceding
+v1.2.1 checkpoint is pending. No scheduler throughput, CPU or handoff
+improvement is claimed before measurement.
 
 ## Implementation objectives and acceptance criteria
 

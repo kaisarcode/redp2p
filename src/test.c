@@ -929,7 +929,7 @@ typedef struct {
  * Open a real loopback TCP client with bounded blocking operations.
  * @return Connected socket or BAD_SOCKET.
  */
-static test_socket dial(uint16_t port) {
+static test_socket dial_buffered(uint16_t port, int receive_buffer) {
     struct sockaddr_in addr = {0};
     test_socket fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd == BAD_SOCKET) return fd;
@@ -944,11 +944,21 @@ static test_socket dial(uint16_t port) {
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
         sizeof(timeout)) || setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
         (const char *)&timeout, sizeof(timeout)) ||
+        (receive_buffer && setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
+            (const char *)&receive_buffer, sizeof(receive_buffer))) ||
         connect(fd, (struct sockaddr *)&addr, sizeof(addr))) {
         close_socket(fd);
         return BAD_SOCKET;
     }
     return fd;
+}
+
+/**
+ * Open a loopback TCP client with the default receive buffer.
+ * @return Connected socket or BAD_SOCKET.
+ */
+static test_socket dial(uint16_t port) {
+    return dial_buffered(port, 0);
 }
 
 /**
@@ -8477,18 +8487,25 @@ static int local_management_case(void) {
     c.protocol = KC_REDP2P_UDP;
     c.receive = public_receive;
     c.userdata = &one;
-    if (!use_store("consumer") || kc_redp2p_consumer_open(&ca, &c))
-        goto done;
+    if (!use_store("consumer")) goto done;
+    status = kc_redp2p_consumer_open(&ca, &c);
+    if (status) goto done;
+    phase = "open second consumer contract";
     c.index = bh;
     c.userdata = &two;
-    if (kc_redp2p_consumer_open(&cb, &c) ||
-        !role_addresses(REDP2P_STORE_CONSUMER, aa, ba) ||
+    status = kc_redp2p_consumer_open(&cb, &c);
+    if (status) goto done;
+    phase = "consumer contract snapshots";
+    if (!role_addresses(REDP2P_STORE_CONSUMER, aa, ba) ||
         !role_addresses(REDP2P_STORE_PUBLISHER, NULL, NULL) ||
         kc_redp2p_consumer_delete("missing@localhost") !=
-            KC_REDP2P_NOT_FOUND ||
-        kc_redp2p_consumer_send(ca, "one", 3) ||
-        kc_redp2p_consumer_send(cb, "two", 3) ||
-        !public_bytes(&one, "one") || !public_bytes(&two, "two"))
+            KC_REDP2P_NOT_FOUND) goto done;
+    phase = "admit both publisher channels";
+    if (!public_count(&publisher.connected, 2)) goto done;
+    phase = "exchange datagrams across both indexes";
+    status = kc_redp2p_consumer_send(ca, "one", 3);
+    if (!status) status = kc_redp2p_consumer_send(cb, "two", 3);
+    if (status || !public_bytes(&one, "one") || !public_bytes(&two, "two"))
         goto done;
     phase = "concurrent cross-process index deletion";
     if (!use_store("index") || !identity_present(ae, "storage", 1, 1, 2) ||
@@ -10024,19 +10041,16 @@ static int bridge_bulk_case(void) {
     bridge.port = 0;
     if (!use_store("consumer") || kc_redp2p_bridge_open(&con, &bridge) ||
         kc_redp2p_bridge_port(con, &port)) goto done;
-    fd = dial(port);
+    fd = dial_buffered(port, 8192);
     if (fd == BAD_SOCKET) goto done;
 #ifdef _WIN32
     DWORD timeout = 20000;
 #else
     struct timeval timeout = {20, 0};
 #endif
-    int small = 8192;
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
         sizeof(timeout)) || setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
-        (const char *)&timeout, sizeof(timeout)) ||
-        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&small,
-        sizeof(small))) goto done;
+        (const char *)&timeout, sizeof(timeout))) goto done;
     job.fd = fd;
     if (!start_thread(&sender, bridge_bulk_send, &job)) goto done;
     started = 1;

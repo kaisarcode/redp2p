@@ -7,8 +7,8 @@ bridge. The complete functional matrix passed for the librstrm v1.2.1
 integration at `ff15db70`. The same-host performance comparison is
 complete, including the operator's subsequent privileged live trace.
 The event-driven runtime owner scheduler is implemented in this
-checkpoint. Local functional validation and performance comparison
-remain pending.
+checkpoint. Local functional validation is complete on RTX. The
+performance comparison remains pending.
 Preserve bounded resource use, authenticated direct routes,
 consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
@@ -219,7 +219,7 @@ The scheduler implementation is based on source checkpoint `8ec245ec`
 notifications, and the owner waits for the earliest actionable deadline.
 The steady periodic sleep is removed; synchronous establishment and
 final close drains retain their previous cadence. The scope below is
-implemented, with functional and performance acceptance still pending.
+implemented and functionally validated. Performance acceptance remains pending.
 
 - Replace unconditional steady owner sleeps in src/runtime.c
     with coalesced event notifications and deadline-driven waits.
@@ -259,10 +259,9 @@ transfer and graceful shutdown. The ingress burst case also verifies
 128-datagram continuation and FIFO delivery. Existing pressure, consent,
 management, held-signaling and self-close tests remain in the suite.
 
-Validate with KCS, all builds, matching Linux/Wine test counts
-and distributions. The operator executes local validation.
-Afterwards perform a focused same-host comparison with the
-current checkpoint. Measure goodput, handoff latency, CPU per
+KCS, all builds, both test suites and distributions passed on RTX.
+The next performance checkpoint is a focused same-host comparison
+against ff15db70. Measure goodput, handoff latency, CPU per
 MiB and exact delivery. Do not repeat the full historical audit
 or optimize Pact in this increment.
 
@@ -282,6 +281,50 @@ kcs . && make all && make test && make test wine && make dist all
 
 Use make deps when dependency resolution is needed. Optional
 make test valgrind exists but has no reported result here.
+
+## Scheduler fixture follow-up
+
+The operator's first RTX run at 3d81161 passed KCS and all 21 builds,
+then failed the Linux management and TCP bridge pressure cases. A
+repeat of the original full native suite passed the management case
+and reproduced only the bridge pressure case. The management case
+also passed isolated reruns before edits; the precise original
+failure was not captured.
+
+The bridge reproduced after the 1 MiB echo and directional EOF, during
+the second channel's signaling. Tracing showed that the slow transfer
+placed that attempt at the publisher's first private STUN rotation
+(about 15 seconds from startup). The second connection also failed in
+a diagnostic run using the previous periodic runtime loop. Configure
+the same small receive buffer before connect, so window negotiation
+sees it, rather than shrinking the buffer after the handshake. Keep
+the payload, bridge limits, delayed reader and same-listener reuse.
+Five isolated trials with this fixture passed in about four seconds
+each on RTX.
+
+The management fixture now waits for both publisher admission
+callbacks before sending its first best-effort UDP datagrams. It
+retains the original payload and management assertions and reports
+separate phases for consumer open, snapshots, admission and exchange.
+These adjustments are test-only. Production scheduler, dependencies,
+wire protocol, authentication and route consent are unchanged.
+
+RTX validation with the fixture changes passed three isolated repeats
+each of cases 86 and 92. The first complete native run with the changes
+passed both cases but failed unchanged case 80 (concurrent UDP
+transfer). Case 80 then passed 15 isolated diagnostic runs and an
+instrumented full native run. Its earlier intermittent failure was
+not reproduced or assigned a cause, and the case was left unchanged.
+
+The final standard gate passed: KCS, all 21 builds, 102/102 native
+tests, 102/102 Wine tests and all 21 distributions. All distribution
+ZIPs passed their integrity check. No production code, dependency,
+release or tag changed. The scheduler performance comparison remains
+pending; these runs were functional validation.
+
+Evidence on RTX: final-build.log, final-native.log, final-wine.log,
+final-dist.log and final-artifacts.log in the redp2p-scheduler-PGwozp
+subdirectory of the operator's Codex dump directory.
 
 ## Working conventions
 
