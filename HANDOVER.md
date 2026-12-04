@@ -2,29 +2,38 @@
 
 ## Current objective
 
-Reduce TCP feedback delay, starting with the measured libnetl UDP
-output wakeup gap. Preserve bounded resource use, authenticated direct
+The libnetl v1.4.1 wakeup change is validated on the same-host RTX
+bridge and resolved the measured UDP output bottleneck. The next
+objective is to reduce reliable-stream feedback latency, starting with
+the receiver ACK/flush cadence and the owner handoff measured after
+that change. Preserve bounded resource use, authenticated direct
 routes, consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
-authorization.
+authorization. Do not change KCP parameters, the protocol or the
+security mechanism without its own scope.
 
 ## Repository state
 
 - REDP2P version: 0.2.0.
-- Last fully validated implementation: `a35b15c9`. Native and Wine
-    suites passed 100 tests each on 2026-12-03, including the sustained TCP
-    pressure and listener reuse regression. KCS, all 21 builds and all
-    21 distributions passed.
-- The live diagnostic checkpoint is `b7e91169025624b5e28ae5a476d025becdb43785`;
-    the installed RTX peers and a scratch native rebuild matched byte for
-    byte. See [Performance diagnosis](PERFORMANCE.md) for the measurements,
-    dependency commits, and remaining gaps.
-- libnetl v1.4.1 and librstrm v1.2.0 are published and pinned in the
-    REDP2P manifest. The libnetl wakeup implementation passed 30 native
-    and 30 Wine cases and the 21-target build matrix before versioning.
-    REDP2P integration at `fdd14380` passed dependency resolution,
-    KCS, all 21 builds, 100 native tests, 100 Wine tests and all 21
-    distributions. Live performance validation remains pending.
+- Current `slave` head is `6ae4a59` ("Add native Valgrind test mode"),
+    which changes only the `Makefile` test mode and `doc/build.md`.
+    Production sources, manifest and dependencies are identical from
+    `fdd1438` (documented at `7cd3f38`) through `6ae4a59`
+    (`git diff fdd1438..HEAD -- src include lib manifest.json CMakeLists.txt`
+    is empty).
+- The libnetl v1.4.1 integration at `fdd1438` is now validated live.
+    The documented checkpoint is `7cd3f38`; the measured executable is
+    `c354f5954e991d7bdf4c14ef81362fa2da832d4228e6055676a5887b4c7a1283`.
+    The same-host receiver goodput is 6.01-6.29 Mbps over 15 seconds
+    and 7.70-8.39 Mbps sustained, versus 2.84-3.22 Mbps at baseline.
+    Seal-to-wire p95 fell from 23.83 ms to 0.044 ms, real data-to-ACK
+    p95 from 87.08 ms to 59.69 ms, and matched RTT p50 from 58 ms to
+    22 ms. See [Performance diagnosis](PERFORMANCE.md#libnetl-v141-validation).
+- Dependency resolution (10), KCS, all 21 builds, 100 native tests,
+    100 Wine tests and all 21 distributions passed on this tree.
+    Logs are `/var/tmp/redp2p-validation-*.log`.
+- libnetl v1.4.1 (`3dee742`) and librstrm v1.2.0 (`53f51f1`) are
+    published and pinned. No other dependency changed.
 - No separate JavaScript test target is required. Native adapter coverage
     is included in the regular suite.
 

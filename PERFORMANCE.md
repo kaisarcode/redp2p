@@ -2,6 +2,14 @@
 
 ## Findings
 
+The following baseline was measured at `b7e9116` with libnetl v1.4.0.
+The libnetl v1.4.1 A/B below lifts the same-host receiver goodput to
+**6.01-6.29 Mbps** over 15 seconds and **7.70-8.39 Mbps** sustained,
+removes the measured enqueue-to-wire tail, and leaves KCP feedback and
+owner handoff as the dominant remaining stages. The rest of this
+section and the baseline tables diagnose the v1.4.0 state; the
+validation section records the resolved behaviour.
+
 The RTX same-host TCP bridge is limited by KCP's effective flight
 window and the time it takes to recycle that window. During startup,
 KCP runs in congestion avoidance almost immediately and grows its
@@ -32,6 +40,138 @@ REDP2P owner passes, libnetl polling, and KCP flushes.
     and the bridge closed with accepted bytes still pending. A
     separate finite 8 MiB transfer with directional EOF delivered
     every byte and the correct digest, twice in each direction.
+
+## libnetl v1.4.1 validation
+
+The dependency-only integration is `fdd1438` (libnetl pin v1.4.1,
+`3dee74291ee0a9eb6e73df27b5659732c573848c`; librstrm v1.2.0 unchanged).
+The documented checkpoint is `7cd3f38`; current `slave` head is
+`6ae4a59`, which changes only the native Valgrind test mode in the
+`Makefile` and `doc/build.md`. Production sources, dependencies and
+wire behavior are identical from `fdd1438` through `6ae4a59`
+(`git diff fdd1438..HEAD -- src include lib manifest.json CMakeLists.txt`
+is empty). The tested executable is
+`c354f5954e991d7bdf4c14ef81362fa2da832d4228e6055676a5887b4c7a1283`;
+the baseline executable is
+`2f22dbd9d3dd9864f1d0e4e8d7bc4e4cc11c29f812ffb68ee155bbad187fdf54`.
+The full dependency check, KCS, all 21 builds, 100 native tests, 100
+Wine tests and all 21 distributions passed on this tree.
+
+The A/B was run on the same host and day as the baseline, with both
+peers restarted on each binary while retaining publication identity
+`w476uv9p@index.redp2p.com`. `ip route get 100.124.100.115` reported a
+`local` route on `lo` for every series; a loopback capture confirmed
+the selected address. The consumer bound `127.0.0.1:5204` and the
+temporary iperf3 server `127.0.0.1:5202`. Receiver intervals came from
+client JSON in reverse mode and from server output in forward mode.
+Both binaries used the same CLI defaults, stores and host state.
+
+| TCP path, receiver goodput | Baseline binary | libnetl v1.4.1 |
+| --- | --- | --- |
+| Reverse, 15 s, one stream | 3.006-3.215 Mbps (3 of 4; one early closure) | 6.011-6.291 Mbps (4 of 4) |
+| Forward, 15 s, one stream | 2.839-3.124 Mbps (3 of 4; one attempt hung to the server timeout) | 6.123-6.179 Mbps (3 of 3) |
+| Reverse, 35-40 s, one stream | 4.64 Mbps (40 s instrumented); 3.80-4.58 Mbps baseline untraced | 7.699 Mbps (35 s); 8.388 Mbps (60 s instrumented) |
+| Forward, 35 s, one stream | 4.21-4.57 Mbps baseline untraced | 7.774 Mbps (1 run) |
+| Reverse, 15 s, four streams | 7.13-7.76 Mbps (2 of 3) | 13.840 Mbps (1 of 2; the other hung to the server timeout) |
+| Forward, 15 s, four streams | 8.40-9.06 Mbps (3 of 3) | 13.203 Mbps (1 run) |
+
+The single-stream matrix had no control closure with v1.4.1. One of two
+four-stream reverse attempts hung until the iperf3 server timeout, so
+premature closure is reduced but not proven eliminated. The baseline
+reference series recorded one early closure and one hang among eight
+attempts.
+
+The instrumented comparison used one PID-parameterized trace harness
+for both binaries, with flow probes on both owners and KCP workers,
+scheduler events and the same 16 MiB trace buffer. The baseline binary
+was run from one path for both roles so the uprobes covered both
+processes. The traces cover the 40-second reverse baseline run
+(18-second steady window, 4.64 Mbps) and the 60-second v1.4.1 run
+(28-second steady window, 8.388 Mbps). Distributions are p50 / p95 in
+milliseconds. Percentiles across stages must not be added.
+
+| Boundary or timer | Baseline binary | libnetl v1.4.1 |
+| --- | --- | --- |
+| KCP emit to start of seal | 6.80 / 14.78 | 8.56 / 18.94 |
+| Seal return to UDP `sendto` completion | **15.23 / 23.83** | **0.019 / 0.044** |
+| UDP receive to start of unseal | 6.42 / 13.90 | 2.79 / 5.22 |
+| Unseal return to receiver KCP input | 0.009 / 0.034 | 0.008 / 0.024 |
+| Full data path, KCP emit to remote KCP input | 29.85 / 38.36 | 12.09 / 22.80 |
+| Remote data input to ACK flush | 20.49 / 27.82 | 16.54 / 31.70 |
+| ACK emit to sender KCP input | 25.15 / 32.35 | 9.00 / 20.18 |
+| Data emit to its ACK input | 74.75 / 87.08 | 35.24 / 59.69 |
+| Sender `cwnd` | 38 / 64 | 70 / 108 |
+| Sender real flight (`nxt - una`) | 28 / 60 | 31 / 64 |
+| Sender unsent KCP queue | 121 / 149 | 117 / 150 |
+| Sender smoothed RTT | 58 / 69 | 22 / 41 |
+| KCP retransmissions / duplicate data SN | 0 / 0 | 0 / 0 |
+| Publisher / consumer owner CPU | 19.7% / 16.9% | 39.9% / 33.4% |
+| UDP worker off-CPU p95 (send / receive) | 25.3 / 25.3 | 2.98 / 2.96 |
+
+The wakeup defect is resolved. Seal-to-wire fell by about **23.8 ms at
+p95**, and a rebuilt `netl-wake.c` against v1.4.1 now measures p95
+**0.117-0.140 ms in both the plain and externally woken modes**, versus
+23.42-24.17 ms before. That both modes are now fast confirms the wakeup
+is internal to enqueue rather than supplied by the harness. The live
+`sendto` syscall itself was already 0.023 ms p95 in the baseline, so
+the old tail was time spent waiting for the socket worker to poll, not
+socket cost. The full one-way path fell from 38.36 to 22.80 ms p95 and
+real data-to-ACK feedback from 87.08 to 59.69 ms p95.
+
+The remaining limit is no longer the wakeup or the congestion window.
+At 8.388 Mbps the sender's median `cwnd` was 70 segments while median
+real flight was 31 and the unsent queue stayed near the librstrm
+128-segment admission gate (117 median, 163 max). The sender's
+advertised peer window was 108/126 segments at p50/p95 and never
+closed. Instead, the feedback loop is paced by three measured stages:
+
+1. **Receiver ACK generation.** Data input to ACK flush was 16.54 / 31.70
+    ms; ACKs are batched behind the 20 ms KCP flush. This is now the
+    largest single contribution to feedback delay and is slightly worse
+    than the baseline p95 because the higher rate batches more ACKs.
+2. **Owner handoff on send and receive.** KCP emit to seal start was
+    8.56 / 18.94 ms and UDP receive to unseal start 2.79 / 5.22 ms.
+    Both are inside the 5 ms owner pass; the send-side tail grows because
+    the owner serializes about 1,020 seals/s at 0.34-0.43 ms each.
+3. **ACK return handoff.** ACK emit to sender KCP input was 9.00 / 20.18
+    ms, again dominated by owner passes rather than wire time.
+
+At these rates the publisher owner was busy 39.9% of wall time and the
+consumer 33.4%, with each record costing about 0.34-0.43 ms to seal or
+0.28-0.37 ms to unseal. That is capacity headroom, not the current
+throughput limit, and changing the security mechanism is out of scope
+here.
+
+The queue trial on v1.4.1 (40-second reverse, 20-second trace) found
+bounded queues and no drops: publisher emit pending records were
+p50/p95/max 17/46/64 (bytes 15,640/43,103/60,149) and consumer ingress
+7/15/18 (bytes 9,173/20,181/24,768), with zero oversize records, zero
+enqueue failures and all `net_enqueue` returns zero. `RcvbufErrors`
+stayed at 1,265 and `SndbufErrors` at 0 in the before/after SNMP
+samples. The baseline untraced queue trial at 3.355 Mbps had publisher emit min/p50/max
+12/40/61 and consumer ingress 12/40/56. The faster run kept the send
+p95 near that level (46 vs 49) while the receive queue fell to
+7/15/18 at p50/p95/max.
+
+Exact finite transfers still pass. Four `bridge-experiment.mjs tcp`
+jobs of 8 MiB delivered every byte with matching digests in both
+directions (delivery 11.75-11.85 s, TTFB 1.40-1.62 s). The native UDP
+fixture improved slightly at 2 and 8 Mbps and is unchanged at 16 Mbps:
+at 2 Mbps the on-time ratio rose from 0.993 to 0.998, at 8 Mbps from
+0.989 to 0.998, and at 16 Mbps both are about 0.73 with the same
+after-drain loss. The 16 Mbps UDP ceiling is therefore a separate
+owner/queue limit, not the TCP wakeup.
+
+Condition differences: the baseline instrumented run is 40 seconds
+and the v1.4.1 run 60 seconds, so their steady windows and warm-up
+differ; the stage comparison uses the same probes but not identical
+elapsed time. Instrumentation adds load; the v1.4.1 traced run still
+delivered 8.388 Mbps and accumulated no trace overruns or drops. The
+single v1.4.1 lifecycle failure was one four-stream reverse attempt
+that hung to the server timeout; the rest of the matrix completed. The
+same-day baseline peer was restarted from a saved copy of the
+preserved executable, not from a fresh build of `b7e9116`; its hash
+matches the original process image exactly.
 
 ## Build and environment
 
@@ -73,6 +213,10 @@ byte for byte (`rebuild-deps.sha256`).
 KCP and Monocypher are vendored in the pinned librstrm and libpact
 trees, respectively (`0df87924b5819b3422ee48b2c890b1797376178f` and
 `da7016e5bd7a0f8325db4321a2ac950c6d18d8fe`).
+
+The table above is the baseline pin set. The v1.4.1 validation keeps
+every other pin and changes only libnetl to v1.4.1,
+`3dee74291ee0a9eb6e73df27b5659732c573848c`.
 
 ## Baseline and network path
 
@@ -552,6 +696,17 @@ are in `direct-*.json`, `udp-5202-*.json`, `tcp-5204-*.json` and
 `clean-rev-*.json`. `rebuild.log` records the local artifact
 comparison. The evidence directory contains no Pact stores.
 
+The v1.4.1 A/B evidence is under
+`/var/tmp/redp2p-performance-libnetl-141`. It holds the saved
+baseline executables, same-day `reference/` and `new/` iperf3
+series, the `trace/` flow and queue traces with `analyze.py`, the
+finite `bridge-fixture`/`bridge-experiment.mjs` results, the rebuilt
+`netl-wake` trials and the generalized `probes2.sh`, `trace-run.sh`
+and `peers.sh` harnesses. The baseline traces above were not
+modified; `probes2.sh` is a copy adapted to take PIDs and a binary
+path. The old-binary trace ran both roles from one path so the
+uprobe set covered both processes.
+
 No `perf` or `pidstat` executable was installed. A narrow
 `perf_event_open` software CPU-clock sampler collected 22 seconds
 of per-TID instruction pointers and kernel/user callchain records
@@ -663,18 +818,42 @@ node "$evidence/account.mjs" "$scratch/kernel.trace" \
     1240.69 1276.05 10415 0x7fb0e8033080 0x7fb0e8065f00 0x7f32e80072b0
 ```
 
+The v1.4.1 A/B uses the generalized harnesses in the second evidence
+directory. `peers.sh` takes the two executables and stages the same
+identity and stores; `trace-run.sh` starts a fresh one-shot iperf3
+server, runs a reverse transfer, attaches `probes2.sh` to the current
+peer PIDs and writes the JSON, SNMP and socket snapshots beside the
+trace. `probes2.sh` needs root for tracefs. The analysis reads the
+trace without any process attached.
+
+```sh
+evidence=/var/tmp/redp2p-performance-libnetl-141
+# PASS is the existing index authentication for the retained identity.
+PASS=... "$evidence/peers.sh" start \
+    "$evidence/old-publisher" "$evidence/old-consumer" old
+PASS=... "$evidence/peers.sh" start \
+    bin/linux/x86_64/redp2p bin/linux/x86_64/redp2p new
+"$evidence/run_runs.sh" "$evidence/new" new-rev reverse 3 15
+"$evidence/run_runs.sh" "$evidence/new" new-fwd forward 3 15
+BIN=... CON_BIN=... TRACE_KERNEL=1 MODE=flow \
+    "$evidence/trace-run.sh" label 60 30
+python3 "$evidence/trace/analyze.py" "$evidence/trace/label.trace"
+node "$evidence/bridge-experiment.mjs" tcp
+node "$evidence/bridge-experiment.mjs" udp
+```
+
 ## Implementation objectives and acceptance criteria
 
-1. **Reduce wakeup and feedback latency first.** Start with netl
-    UDP output readiness and measure REDP2P emit/ingress owner
-    handoffs separately. Preserve queue bounds, consent deadlines,
-    authentication and wire bytes. Require default-configuration
-    A/B runs with a p95 enqueue-to-wire time below 5 ms on the
-    same host, a clear drop in matched RTT and a receiver-goodput
-    improvement consistent with the measured effective window.
-    Check 3/15/35 s, both directions, `-P 4`, and a shaped lossy
-    link. Confirm ACK traffic gets timely service under concurrent
-    publication work. A dependency change requires its own scope.
+1. **Reduce wakeup and feedback latency first - validated.** The
+    dependency-only libnetl v1.4.1 A/B above meets the same-host
+    criterion: seal-to-wire p95 fell from 23.83 ms to 0.044 ms,
+    matched RTT p50 fell from 58 ms to 22 ms, and receiver goodput
+    rose from 2.84-3.22 to 6.01-6.29 Mbps at 15 seconds and to
+    7.70-8.39 Mbps sustained. Default single-stream runs in both
+    directions completed without control closure; exact 8 MiB
+    transfers still delivered byte for byte. The shaped lossy link
+    and cross-host RTX-L15 repetition have not been run on v1.4.1
+    and remain open acceptance work.
 2. **Validate end-of-transfer behavior independently.** Retain
     exact 8 MiB/EOF and pressure/reuse tests in each direction.
     Add synchronized accounting at both FIN and abort. Require
@@ -682,13 +861,21 @@ node "$evidence/account.mjs" "$scratch/kernel.trace" \
     abrupt reset visible as abort with no success claim for queued
     bytes. Investigate premature control closure and timeouts
     separately before interpreting failed iperf attempts as
-    low-throughput samples.
-3. **Re-evaluate KCP after delay falls.** Recompute the ceiling
-    from measured windows, ACK cadence and feedback delay. Any
-    proposal affecting congestion or timing needs controlled
-    evidence that it improves startup or steady goodput under
-    loss and concurrency while preserving bounded queues and
-    reliability. No KCP parameter change was evaluated here.
+    low-throughput samples. One four-stream reverse attempt still
+    hung to the server timeout with v1.4.1.
+3. **Reduce reliable-stream feedback cadence next.** This is the next
+    justified objective after the wakeup fix. In the v1.4.1 steady
+    trace the sender's median `cwnd` (70) was more than twice real
+    flight (31), the unsent queue sat near the 128-segment admission
+    gate, and the advertised window stayed open. The remaining delay
+    is therefore receiver ACK generation (31.70 ms p95), owner
+    handoff on emit (18.94 ms p95) and ACK return (20.18 ms p95),
+    not the socket wakeup or congestion window. Any proposal that
+    changes KCP flush/ACK timing, the KCP interval or the librstrm
+    admission gate needs separate authorization and controlled
+    evidence under loss and concurrency while preserving bounded
+    queues and reliability. No KCP parameter change was evaluated
+    here.
 4. **Re-profile Pact at the improved rate.** Compare real
     seal/unseal capacity, ACK workload and loop budget. Consider
     a separately designed alternative only if the residual cost
