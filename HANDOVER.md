@@ -7,8 +7,8 @@ bridge. The complete functional matrix passed for the librstrm v1.2.1
 integration at `ff15db70`. The same-host performance comparison is
 complete, including the operator's subsequent privileged live trace.
 The event-driven runtime owner scheduler is implemented in this
-checkpoint. Local functional validation is complete on RTX. The
-performance comparison remains pending.
+checkpoint. Functional validation and the same-host scheduler A/B
+are complete on RTX. Owner handoff tracing was not performed.
 Preserve bounded resource use, authenticated direct routes,
 consent deadlines, the public API and wire protocol. Work on
 `slave`. Any implementation change in a dependency needs separate
@@ -219,7 +219,7 @@ The scheduler implementation is based on source checkpoint `8ec245ec`
 notifications, and the owner waits for the earliest actionable deadline.
 The steady periodic sleep is removed; synchronous establishment and
 final close drains retain their previous cadence. The scope below is
-implemented and functionally validated. Performance acceptance remains pending.
+implemented and validated with the functional matrix and same-host A/B.
 
 - Replace unconditional steady owner sleeps in src/runtime.c
     with coalesced event notifications and deadline-driven waits.
@@ -260,17 +260,21 @@ transfer and graceful shutdown. The ingress burst case also verifies
 management, held-signaling and self-close tests remain in the suite.
 
 KCS, all builds, both test suites and distributions passed on RTX.
-The next performance checkpoint is a focused same-host comparison
-against ff15db70. Measure goodput, handoff latency, CPU per
-MiB and exact delivery. Do not repeat the full historical audit
-or optimize Pact in this increment.
+The private same-host A/B against ff15db70 measured 13.144 to 18.012
+Mbps forward and 13.211 to 17.545 Mbps reverse (15 s medians). The
+60 s reverse rate went from 13.911 to 17.756 Mbps (+27.6%).
+Sustained reverse CPU cost was 0.832 to 0.821 CPU s/MiB. Established
+idle CPU for both peers was 0.58 to 0.39 s in 30 s. Exact 8 MiB
+delivery with both EOFs was 4/4 at baseline and 3/4 with the
+scheduler in the timed fixture; the candidate's first forward trial
+reset. The independent finite recheck passed 8/8. See
+[Runtime scheduler A/B on RTX](PERFORMANCE.md#runtime-scheduler-ab-on-rtx).
+No handoff latency, KCP retransmissions or WAN behavior was measured.
 
 Local checkout: /home/kaisar/work/kaisarcode/kcbin/redp2p.
-The remote session cannot access RTX scratch files or build
-toolchain. The local agent should run benchmarks autonomously.
-Tracefs access previously failed in its sandbox; use unprivileged
-throughput, CPU and exact-delivery measurements when necessary.
-The operator can run the existing privileged trace separately.
+The private scheduler A/B used unprivileged measurement and did
+not require tracefs. The operator can run the existing privileged
+trace separately if packet-level handoff measurements are needed.
 Retain publication w476uv9p@index.redp2p.com and leave other
 publications alone. Verify peer executable hashes before tracing.
 
@@ -319,8 +323,8 @@ not reproduced or assigned a cause, and the case was left unchanged.
 The final standard gate passed: KCS, all 21 builds, 102/102 native
 tests, 102/102 Wine tests and all 21 distributions. All distribution
 ZIPs passed their integrity check. No production code, dependency,
-release or tag changed. The scheduler performance comparison remains
-pending; these runs were functional validation.
+release or tag changed. These runs were functional validation; the
+same-host A/B is documented separately in PERFORMANCE.md.
 
 Evidence on RTX: final-build.log, final-native.log, final-wine.log,
 final-dist.log and final-artifacts.log in the redp2p-scheduler-PGwozp

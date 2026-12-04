@@ -1035,9 +1035,109 @@ Synchronous opens and final close drains are unchanged.
 
 No dependency, public API, wire, security or KCP configuration change
 is included. See [the functional validation](HANDOVER.md#scheduler-fixture-follow-up)
-for the test results. The focused same-host A/B against the preceding
-v1.2.1 checkpoint is pending. No scheduler throughput, CPU or handoff
-improvement is claimed before measurement.
+for the test results and the comparison below for measured performance.
+
+## Runtime scheduler A/B on RTX
+
+The baseline is REDP2P `ff15db70` and the candidate is
+`efd55875`, whose production sources are identical to
+scheduler commit `3d81161`. Both use libnetl v1.4.1 and librstrm v1.2.1.
+Two independent native Release builds used GCC 14.2.0
+(`-O3 -DNDEBUG -fPIC`); the 25 shared core translation units had
+identical compile commands after normalizing the build paths.
+All ten dependency archives were byte-identical. One common
+fixture object from the earlier private TLS/index/STUN harness
+was linked against each REDP2P build. There was no public index,
+traffic shaping, or concurrent baseline/candidate workload.
+
+Measured on RTX (Linux 6.12.118, iperf3 3.18). Forward is
+consumer-to-publisher. Each variant ran three 15 s single-stream
+transfers per direction and one 60 s reverse transfer. Rates are
+receiver bytes over receiver time. CPU is total process time,
+including all peer threads, from Linux `/proc` at receiver
+seconds 5-13 (15 s runs) or 15-45 (60 s run), at 100 Hz.
+CPU percentages are relative to one logical CPU, publisher /
+consumer. CPU s/MiB divides the combined peer CPU time by bytes
+delivered in the same sample window. The index and iperf3 CPU
+are excluded.
+
+| Metric | Baseline | Scheduler | Change |
+| --- | ---: | ---: | ---: |
+| Forward 15 s median (Mbps) | 13.144 | 18.012 | +37.0% |
+| Reverse 15 s median (Mbps) | 13.211 | 17.545 | +32.8% |
+| Reverse 60 s (Mbps) | 13.911 | 17.756 | +27.6% |
+| Sustained reverse CPU s/MiB | 0.832 | 0.821 | -1.3% |
+| Established idle CPU seconds (both peers) | 0.580 | 0.390 | -32.8% |
+
+The earlier v1.2.1 reference was 13.014 / 13.141 Mbps for the
+15 s forward / reverse medians, 13.876 Mbps for 60 s reverse,
+and 0.840 CPU s/MiB. Deltas above use the fresh baseline, not
+the historical reference.
+
+| Revision | Trial | Receiver bytes | Receiver s | Mbps | CPU window bytes | Peer CPU % | Busiest thread % | CPU s/MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ff15db70 | forward-1 | 24,772,608 | 15.078 | 13.144 | 14,024,704 | 66.4 / 76.6 | 62.9 / 73.4 | 0.855 |
+| ff15db70 | reverse-1 | 24,772,608 | 15.001 | 13.211 | 14,155,776 | 77.2 / 65.2 | 73.2 / 62.4 | 0.844 |
+| ff15db70 | forward-2 | 24,641,536 | 15.074 | 13.078 | 13,893,632 | 65.4 / 75.8 | 62.3 / 72.5 | 0.852 |
+| ff15db70 | reverse-2 | 24,379,392 | 15.001 | 13.001 | 14,024,704 | 76.5 / 64.3 | 72.6 / 61.8 | 0.842 |
+| ff15db70 | forward-3 | 24,903,680 | 15.068 | 13.222 | 14,155,776 | 65.1 / 75.5 | 61.9 / 72.2 | 0.833 |
+| ff15db70 | reverse-3 | 24,772,608 | 15.001 | 13.211 | 14,155,776 | 76.8 / 64.6 | 73.1 / 62.1 | 0.838 |
+| ff15db70 | reverse 60 s | 104,333,312 | 60.001 | 13.911 | 53,084,160 | 76.3 / 64.2 | 72.7 / 61.6 | 0.832 |
+| efd55875 | forward-1 | 33,816,576 | 15.019 | 18.012 | 18,087,936 | 83.8 / 95.9 | 79.5 / 91.5 | 0.833 |
+| efd55875 | reverse-1 | 32,899,072 | 15.001 | 17.545 | 17,825,792 | 94.7 / 80.7 | 90.4 / 77.1 | 0.826 |
+| efd55875 | forward-2 | 34,209,792 | 15.020 | 18.221 | 18,743,296 | 84.5 / 98.1 | 80.5 / 93.9 | 0.817 |
+| efd55875 | reverse-2 | 33,030,144 | 15.001 | 17.615 | 18,087,936 | 94.9 / 81.1 | 90.4 / 77.6 | 0.816 |
+| efd55875 | forward-3 | 33,685,504 | 15.019 | 17.943 | 18,219,008 | 83.3 / 95.8 | 79.3 / 91.6 | 0.824 |
+| efd55875 | reverse-3 | 32,899,072 | 15.001 | 17.545 | 18,087,936 | 95.0 / 81.3 | 90.5 / 77.8 | 0.817 |
+| efd55875 | reverse 60 s | 133,169,152 | 60.001 | 17.756 | 66,453,504 | 93.6 / 79.9 | 89.3 / 76.6 | 0.821 |
+
+In the sustained reverse CPU window, publisher / consumer usage was
+76.3% / 64.2% at baseline and 93.6% / 79.9% with the scheduler.
+The busiest publisher thread changed from 72.7% to 89.3% of one
+logical CPU. The candidate delivered more bytes while using more
+total CPU under load; the cost per delivered MiB changed little.
+The idle sample measures a separate no-application-data condition.
+
+### Exact delivery and established idle
+
+Each successful finite trial delivered 8 MiB, verified the opposite
+direction (empty or two-byte request), and observed both directional
+EOFs. The payload SHA-256 was:
+`f13d15daf73f02dbfafec0c0424cdbc251193fc529739b2ace088e87db2395d2`.
+
+| Run | Revision | Forward elapsed | Reverse elapsed | Exact with both EOFs |
+| --- | --- | ---: | ---: | ---: |
+| After timed tests | ff15db70 | 6.90 s / 6.91 s | 6.86 s / 6.95 s | 4/4 |
+| Fresh fixture per attempt | ff15db70 | 7.10 s / 7.06 s | 7.16 s / 7.10 s | 4/4 |
+| After timed tests | efd55875 | failed / 5.06 s | 4.92 s / 5.44 s | 3/4 |
+| Fresh fixture per attempt | efd55875 | 5.06 s / 4.92 s | 5.18 s / 5.20 s | 4/4 |
+
+The first candidate forward finite trial after timed traffic ended with
+`Connection reset by peer`. The remaining outcomes are reported
+separately; the recheck does not erase that reset. No correlated trace
+was taken, so its cause was not established.
+
+Idle sampling held one established TCP bridge open with no application
+bytes between markers for 30 s. Each peer exchanged the markers and
+observed EOF when the sample ended. Maintenance traffic was not
+disabled. The fixture index, publisher and consumer then exited with
+status zero and no forced termination, for both revisions.
+
+| Revision | Sample s | Peer CPU seconds | Peer CPU % |
+| --- | ---: | ---: | ---: |
+| ff15db70 | 30.001 | 0.41 / 0.17 | 1.37 / 0.57 |
+| efd55875 | 30.001 | 0.32 / 0.07 | 1.07 / 0.23 |
+
+### Scope and evidence
+
+This A/B measures same-host delivered throughput, peer CPU and exact
+TCP completion. No tracefs probes were used, so it does not measure
+owner handoff latency, per-packet ACK timing or KCP retransmissions.
+It does not establish WAN or shaped-loss performance.
+
+Raw iperf3 JSON, per-thread snapshots, exact and idle results,
+dependency and executable hashes, and compiler commands are under
+`~/dump/codex/redp2p-scheduler-ab-ff15db70` on RTX.
 
 ## Implementation objectives and acceptance criteria
 
