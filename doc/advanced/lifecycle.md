@@ -232,9 +232,10 @@ channel. The consumer binds a listener and reserves independent channel
 slots for TCP peers or UDP source endpoints. Consumer bridge readiness is
 verified discovery, matching authentication mode and a bound listener;
 each local peer establishes its own authenticated channel afterward.
-A consumer authentication failure during channel establishment terminates
-the consumer bridge and releases its listener; publishers continue serving
-independent peers. The direct channel API retains its
+An explicitly rejected shared secret during consumer channel establishment
+terminates the consumer bridge and releases its listener. Other channel
+failures do not by themselves terminate the bridge; publishers continue
+serving independent peers. The direct channel API retains its
 synchronous establishment contract. Consumer bridge port zero requests an
 assigned listener port, and the actual port is returned by the bridge port
 query. Local endpoints default to loopback. Bridge mode uses the role error
@@ -244,13 +245,15 @@ uses only the public bridge operations and never manages individual sockets.
 The runtime copies accepted outgoing bytes to bounded per-channel queues.
 Reliable streams additionally retain their own bounded protocol buffers.
 Only the owning runtime submits peer records and each submission checks
-current consent. libnetl v1.3.0 additionally enforces the immutable
-deadline on already queued UDP output; expiry is a terminal channel
-timeout rather than an index failure.
-A drain notification allows retry after the rejected write fits. Local TCP
-output waits for libnetl's drain callback and retains the original bytes.
-Local TCP receive overflow terminates the affected association because the
-pinned libnetl API cannot pause reads; UDP overflow may lose datagrams.
+current consent. libnetl also enforces the immutable deadline on already
+queued UDP output; expiry is a terminal channel timeout rather than an
+index failure.
+
+Local TCP reads pause when their byte credit is exhausted. Credit returns
+when the reliable stream accepts bytes. Stream receive credit returns when
+the local TCP destination accepts output. If the destination cannot accept
+a write, the bridge retains the bytes and waits for libnetl's drain
+callback. UDP overflow may still lose datagrams.
 UDP close records are best effort on the unreliable transport. The owner
 joins its workers and releases network state while retaining owned public
 handles until their explicit close. The bridge API supports concurrent

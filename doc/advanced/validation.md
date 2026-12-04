@@ -24,8 +24,8 @@ enumeration, with a deterministic selected-route callback. It does not
 verify OS-specific route APIs against actual VPN hardware. The translated
 port fixture simulates a changed NAT source port, not every NAT type.
 Live multi-interface, VPN and physical iOS validation require an
-appropriate environment. All native/Wine/JavaScript suites passed as
-recorded below.
+appropriate environment. The native and Wine suites include the
+JavaScript host adapter cases.
 
 ## Validation matrix
 
@@ -34,6 +34,16 @@ Run from the repository checkout:
 ```sh
 make deps && kcs . && make all && make test && make test wine && make dist all
 ```
+
+### Latest recorded validation
+
+The version 0.3.0 checkout passed on RTX: KCS, all 21 builds, 102 Linux
+tests, 102 Wine tests and 21 distribution archives. The native and
+Wine runs used the same test list. The CLI reported version 0.3.0
+and all archive integrity checks passed. These results do not
+establish WAN or physical device coverage for this version.
+
+### Historical automated validation
 
 The operator validated commit `d5ee4ad71f477ce468db3acf6108abd88ff828b5`
 in the local checkout. Dependency resolution had already completed

@@ -77,7 +77,7 @@ rendezvous and record sequence windows.
 
 | Capability | Owning dependency or component |
 | --- | --- |
-| Socket transport and UDP output expiry | libnetl v1.3.0 |
+| Socket transport and UDP output expiry | libnetl |
 | HTTP framing | libhttp |
 | TLS signaling | libtls |
 | Proof of work | libpow |
@@ -103,6 +103,12 @@ relationships, replay checks and direct dispatch. The connection
 controller coordinates establishment; the runtime owns application
 channels, local bridges and callbacks. The stream adapter connects
 authenticated peer records to librstrm.
+
+Each runtime owner wakes on transport and stream events, local endpoint
+callbacks and public operations. It services bounded batches and waits
+until the next actionable monotonic deadline. A bounded retry interval
+covers pending STUN transactions and output paths that do not provide
+readiness notifications.
 
 Private modules and wire formats are implementation details. The
 supported interfaces are [the C API](../api.md), [CLI](../cli.md) and
