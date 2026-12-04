@@ -9,6 +9,8 @@ BIN_DIR := bin
 BUILD_DIR := .build
 DIST_DIR := dist
 WINE ?= wine
+VALGRIND ?= valgrind
+VALGRIND_FLAGS ?= --tool=memcheck --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=99
 WINE_X86_64_CC ?= x86_64-w64-mingw32-gcc
 WINE_BIN_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64" 2>/dev/null)
 WINE_CLI_PATH ?= $(shell winepath -w "$(CURDIR)/$(BIN_DIR)/windows/x86_64/redp2p.exe" 2>/dev/null)
@@ -68,7 +70,7 @@ DIST_ENTRY = $(strip $(if $(filter windows/%,$(1)),redp2p.exe,\
     $(if $(filter ios/% iossim/%,$(1)),redp2p.app,redp2p)))
 
 .DEFAULT_GOAL := $(NATIVE_TARGET)
-.PHONY: all test wine test-wine clean dist build-target check-deps deps-build \
+.PHONY: all test wine valgrind test-wine clean dist build-target check-deps deps-build \
     deps $(SUPPORTED_TARGETS)
 
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
@@ -353,8 +355,26 @@ $(TEST_CLI): src/redp2p.c src/test.c src/libredp2p.h $(NATIVE_STATIC)
 		src/redp2p.c src/test.c $(NATIVE_STATIC) -pthread -ldl -lm
 
 test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
+	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ] && \
+		[ -n "$(filter valgrind,$(MAKECMDGOALS))" ]; then \
+		echo "Run Wine and Valgrind tests separately." >&2; exit 1; \
+	fi
 	@if [ -n "$(filter wine,$(MAKECMDGOALS))" ]; then \
 		$(MAKE) -s --no-print-directory test-wine; \
+	elif [ -n "$(filter valgrind,$(MAKECMDGOALS))" ]; then \
+		if ! command -v "$(VALGRIND)" >/dev/null 2>&1; then \
+			echo "Missing Valgrind runtime: $(VALGRIND)" >&2; exit 1; \
+		fi; \
+		log="$(BUILD_DIR)/test/valgrind.log"; \
+		rm -f "$log"; \
+		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
+			REDP2P_TEST_CLI="$(CURDIR)/$(TEST_CLI)" \
+			"$(VALGRIND)" $(VALGRIND_FLAGS) --log-file="$log" "$(BUILD_DIR)/test/redp2p-test"; \
+		status=$?; \
+		if [ "$status" -ne 0 ]; then \
+			if [ -f "$log" ]; then cat "$log" >&2; fi; \
+			exit "$status"; \
+		fi; \
 	else \
 		REDP2P_CLI="$(CURDIR)/$(BIN_DIR)/$(NATIVE_TARGET)/$(call DIST_ENTRY,$(NATIVE_TARGET))" \
 			REDP2P_TEST_CLI="$(CURDIR)/$(TEST_CLI)" "$(BUILD_DIR)/test/redp2p-test"; \
@@ -363,6 +383,12 @@ test: $(BUILD_DIR)/test/redp2p-test $(TEST_CLI)
 wine:
 	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
 		echo "Use 'make test wine' to run tests through Wine." >&2; exit 1; \
+	fi
+	@:
+
+valgrind:
+	@if [ -z "$(filter test,$(MAKECMDGOALS))" ]; then \
+		echo "Use 'make test valgrind' to run tests through Valgrind." >&2; exit 1; \
 	fi
 	@:
 

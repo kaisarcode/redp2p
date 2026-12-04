@@ -10,7 +10,7 @@ Use Git, GNU Make, CMake 3.19 or later for dependency resolution,
 Ninja and the appropriate C compiler and archiver. Cross-builds require
 the selected platform SDKs and toolchains. ZIP packaging requires
 `zip`. Windows tests on Linux require Wine, winepath and the x86_64
-MinGW toolchain.
+MinGW toolchain. Native memory checks require Valgrind.
 
 Runtime dependency for the prebuilt Linux x86_64 CLI and shared library:
 glibc 2.38 or later.
@@ -120,7 +120,23 @@ include the wrapper or fixture trust root. Tests also check that
 unmodified system trust rejects the fixture certificate and that
 a mismatched hostname is rejected.
 
-Both test runners include the native JavaScript host adapter cases.
+For Valgrind memory checks on the native build:
+
+```sh
+make
+make test valgrind
+```
+
+This runs the same native test executable against the existing build
+artifacts under Memcheck, preserving the standard test output. Valgrind
+diagnostics are written to `.build/test/valgrind.log` and printed only
+on failure. The default options enable full leak checks, all leak kinds,
+origin tracking and a nonzero error exit code. Override `VALGRIND` or
+`VALGRIND_FLAGS` as needed. By default, Memcheck instruments the test
+runner, including its in-process library calls, rather than separately
+executed CLI processes. Run Wine and Valgrind tests separately.
+
+Both native and Wine test runners include the native JavaScript host adapter cases.
 The JavaScript projection is distributed with the native library;
 no separate JavaScript runtime or test target is required.
 
