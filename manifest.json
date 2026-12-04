@@ -25,7 +25,7 @@
     },
     "libnetl": {
       "repository": "https://gitlab.com/kaisarcode/libnetl.c.git",
-      "ref": "v1.4.0",
+      "ref": "v1.4.1",
       "path": "lib/kaisarcode/libnetl.c"
     },
     "libpake": {

@@ -19,8 +19,10 @@ authorization.
     the installed RTX peers and a scratch native rebuild matched byte for
     byte. See [Performance diagnosis](PERFORMANCE.md) for the measurements,
     dependency commits, and remaining gaps.
-- libnetl v1.4.0 and librstrm v1.2.0 have been validated, pushed and tagged
-    by the operator. Their new versions are pinned in the REDP2P manifest.
+- libnetl v1.4.1 and librstrm v1.2.0 are published and pinned in the
+    REDP2P manifest. The libnetl wakeup implementation passed 30 native
+    and 30 Wine cases and the 21-target build matrix before versioning.
+    REDP2P integration remains to be validated.
 - No separate JavaScript test target is required. Native adapter coverage
     is included in the regular suite.
 
@@ -163,13 +165,17 @@ an unvalidated alternative, not the next implementation objective.
 
 ## Next implementation and validation
 
-First seek authorization for a libnetl wakeup change that allows
-new UDP output interests to interrupt an already sleeping poll.
-Validate the unchanged harness against the same RTX baseline.
-Require p95 enqueue-to-wire below 5 ms, a lower observed KCP
-feedback delay, and a repeatable receiver-goodput improvement.
-Then measure the remaining REDP2P owner-pass and ACK timing before
-changing any KCP defaults. Keep graceful-drain and abort
+The authorized libnetl wakeup change is published as v1.4.1.
+The isolated RTX UDP benchmark measured p95 of 0.130-0.136 ms
+across three runs of 150 samples, versus 23.42-24.17 ms before.
+TCP output p95 fell from 23.887 to 0.226 ms and credit resumption
+p95 from 20.286 to 0.106 ms. Two seconds of idle process CPU time
+rounded to 0.000 s, versus 0.002 s before.
+
+Validate the dependency-only REDP2P integration and repeat the
+original same-host reverse iperf3 test. Measure receiver goodput,
+KCP feedback delay and remaining owner-pass and ACK timing before
+changing any REDP2P runtime or KCP defaults. Keep graceful-drain and abort
 accounting independent of throughput acceptance. See
 [implementation objectives and acceptance criteria](PERFORMANCE.md#implementation-objectives-and-acceptance-criteria).
 
