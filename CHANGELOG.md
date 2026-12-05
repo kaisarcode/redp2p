@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.1
+
+REDP2P updates its ten pinned KCLib dependencies to newer patch releases.
+
+- Update libb64, libhttp, libkv, libpow, and libstun to 1.0.2.
+- Update libnetl to 1.4.3, libpact to 1.5.1, libpake to 0.1.2,
+    librstrm to 1.2.3, and libtls to 1.0.4.
+
 ## Version 0.5.0
 
 REDP2P publishers receive rendezvous notifications over an authenticated
