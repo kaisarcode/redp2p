@@ -42,8 +42,9 @@ cryptographic limitations.
 
 ## Quick start
 
-Use the same REDP2P version at both ends. Version 0.4.0 changes the
-direct peer protocol and cannot exchange payloads with 0.3.x peers.
+Use the same REDP2P version at both ends. A current publisher needs
+a WebSocket-capable index. When upgrading, update the index first and
+check [proxy configuration](doc/deployment.md#external-https-termination).
 
 With a running HTTPS index at `index.example.com` and a web service on
 port 8080, publish the service:

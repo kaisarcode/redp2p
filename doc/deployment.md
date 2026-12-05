@@ -1,8 +1,9 @@
 # Deployment
 
 A REDP2P deployment has two index-facing transports: HTTPS signaling
-over TCP and authenticated private STUN over UDP. Publishers and
-consumers also exchange UDP directly with one another.
+over TCP, including secure WebSocket notifications for publishers, and
+authenticated private STUN over UDP. Publishers and consumers exchange
+application data directly with one another.
 
 ## Public endpoints
 
@@ -35,13 +36,24 @@ redp2p idx 127.0.0.1:9876 --url https://index.example.com --proxy 127.0.0.1 --st
 ```
 
 Configure the proxy to serve the certificate for `index.example.com`.
-For an NGINX HTTPS server on the same host, the following location
-forwards the signaling requests:
+Allow HTTP/1.1 WebSocket upgrades on `/v1/watch` and preserve the
+`Authorization` header without logging its value. With NGINX, add the
+following map to the `http` context and the location to the HTTPS
+`server` block. See [NGINX WebSocket proxying](https://nginx.org/en/docs/http/websocket.html).
+
+```nginx
+map $http_upgrade $redp2p_connection {
+    default upgrade;
+    '' close;
+}
+```
 
 ```nginx
 location /v1/ {
     proxy_pass http://127.0.0.1:9876;
     proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $redp2p_connection;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
@@ -55,10 +67,19 @@ appended chain. The proxy should overwrite incoming forwarding headers.
 Protect the proxy-to-index hop and restrict backend access to trusted
 infrastructure. Disable proxy caching of signaling responses.
 
-An HTTP tunnel such as Cloudflare Tunnel can carry the HTTPS signaling
-requests, but does not automatically expose the private STUN UDP
-listener. Provide a separately reachable UDP endpoint. If the UDP
-endpoint is inaccessible, the publication cannot activate.
+An HTTP tunnel such as Cloudflare Tunnel can carry HTTPS signaling and
+WebSocket notifications. It does not expose the private STUN listener
+in this configuration. Provide a separately reachable UDP endpoint.
+If that endpoint is inaccessible, the publication cannot activate.
+
+## Upgrade an index
+
+Update the index and confirm that any proxy or tunnel passes WebSocket
+upgrades before updating publishers. Keep the listening endpoint and
+credential store to retain publication ownership. The index still
+accepts polling from older publishers, but a 0.5.0 publisher requires
+WebSocket support and does not fall back to polling. No additional
+TCP listener is needed.
 
 ## Peer networks
 

@@ -81,6 +81,15 @@ address and local contract. Revoked ownership requires administrative
 resolution or a new ordinary publication. Invalid retained peer trust
 fails authentication instead of silently enrolling again.
 
+## Publication is visible but new connections time out
+
+A publication can remain discoverable even when its publisher cannot
+receive rendezvous notifications. Check that the index was upgraded
+before the publisher. Behind a proxy or tunnel, verify that
+`/v1/watch` passes the HTTP/1.1 WebSocket upgrade and authorization
+header to the index. Ordinary HTTPS requests can succeed even when
+the upgrade fails. See [deployment](deployment.md#external-https-termination).
+
 ## Capacity exhausted or deadline expired
 
 The index and peer runtimes enforce separate bounds. A full index or

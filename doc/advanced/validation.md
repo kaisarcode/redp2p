@@ -17,7 +17,7 @@ for entire lease or rate retention intervals.
 | Actual traffic ceilings | UDP send fixture counts accepted packets and charged bytes near packet and byte lifetime exhaustion, including expired submissions; authenticated challenge fixture counts actual protected replies under repeated challenges, replay and rotating source ports. |
 | Unauthorized delivery | Pending payload rejection, cross-session substitution, wrong source and replay rejection; no delivery before exact path selection. |
 | Consent | Fresh response renewal, expired/wrong-source responses, replay, terminal expiry and queued TCP/UDP gating with index outage and mapping invalidation. |
-| Lifecycle | Existing native and JavaScript ownership, resume, revocation, private STUN, held index poll, direct and bridge regression suites. |
+| Lifecycle | Existing native and JavaScript ownership, resume, revocation, private STUN, publisher watch recovery, direct and bridge regression suites. |
 
 The interface fixture verifies the same policy evaluation used by native
 enumeration, with a deterministic selected-route callback. It does not
@@ -36,6 +36,16 @@ make deps && kcs . && make all && make test && make test wine && make dist all
 ```
 
 ### Latest recorded validation
+
+The WebSocket implementation for 0.5.0 at commit `1d44c32` passed
+KCS, all 21 builds, 102 Linux tests and 102 Wine tests on RTX.
+The suites covered established TCP and UDP channels during an index
+outage and later watch recovery. A live VPS-to-RTX UDP echo through a
+test Cloudflare Tunnel also completed with WSS signaling and a
+separately reachable STUN listener. These checks do not validate 0.5.0
+distribution archives.
+
+### Version 0.4.0 validation
 
 The version 0.4.0 code at commit `77aa576` passed KCS, all 21 builds,
 102 Linux tests, 102 Wine tests and integrity checks for all 21

@@ -1,7 +1,9 @@
 # Run an index
 
 The index coordinates publication discovery, admission and connection
-establishment. It also runs the authenticated private STUN service.
+establishment. Publishers wait for rendezvous notifications over a
+WebSocket on the HTTPS listener. The index also runs the authenticated
+private STUN service.
 This guide configures native HTTPS. For reverse proxies, see
 [deployment](deployment.md).
 

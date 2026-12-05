@@ -1,5 +1,21 @@
 # Changelog
 
+## Version 0.5.0
+
+REDP2P publishers receive rendezvous notifications over an authenticated
+WebSocket instead of polling the index every 500 milliseconds.
+
+- Open one notification connection per publisher. Reconnect and check
+    for pending work when the connection returns.
+- Use a short-lived, single-use ticket issued over the existing
+    authenticated index control channel. Fetch pending requests over
+    that same control channel after a notification.
+- Keep private STUN and application traffic on their existing paths.
+    The index does not relay application data. No dependencies added.
+- Upgrade the index before publishers. Reverse proxies and tunnels
+    must forward WebSocket upgrades for `/v1/watch`. The index still
+    accepts polling requests from older publishers.
+
 ## Version 0.4.0
 
 REDP2P reuses authenticated peer links for concurrent TCP connections

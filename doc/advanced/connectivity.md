@@ -356,14 +356,16 @@ serialize access and keep application admission separate from path proof.
 The private connection controller composes the existing index and UDP
 components without owning the shared transport. The consumer discovers
 the publisher, creates an inactive pending rendezvous, obtains private STUN authorization,
-maps and activates it, and reserves a session slot. The publisher reserves an ID delivered by authenticated
-polling before consuming its mailbox. The consumer posts its candidate
+maps and activates it, and reserves a session slot. A WebSocket notice
+prompts the publisher to fetch pending IDs through authenticated
+control. The publisher reserves an ID before consuming its mailbox.
+The consumer posts its candidate
 snapshot, the publisher consumes it and posts its own, and both progress
 to the enrollment exchange. The publisher's invitation can only occupy
 the mailbox once the candidate record has been consumed.
 
-The owner supplies the publisher's original local deadline at poll
-receipt, capped by the connection timeout and 30 seconds. The index
+The owner supplies the publisher's original local deadline when it
+fetches the pending work, capped by the connection timeout and 30 seconds. The index
 retains its independent authoritative pending deadline. Consumer
 establishment uses the original rendezvous deadline. The controller
 paces signaling separately from the shared UDP service; the latter

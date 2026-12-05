@@ -75,7 +75,7 @@ before verification or decryption.
 | list | No payload; returns live public IDs only. |
 | heartbeat | Sealed control frame with updated candidates; renews the lease and returns its duration as an unsigned 32-bit big-endian millisecond value inside the authenticated response. |
 | punch_req | Publication ID and new connection ID; admits one bounded pending slot. |
-| punch_poll | Sealed control frame; returns only pending work owned by that publisher. |
+| punch_poll | Sealed control frame; fetches the publisher's pending work or issues its watch ticket. |
 | signaling | Connection ID and enrollment or candidate record; one-use exchange scoped to that connection. |
 | deregister | Sealed control frame; retires the active grant and dependent transient state, retaining durable publisher ownership. |
 | stun_challenge | Sealed control frame; returns a grant-bound HashWX challenge. |
@@ -97,7 +97,7 @@ status.
 
 The index listener accepts one bounded HTTP/1.1 request per TCP connection,
 rejects conflicting, chunked, oversized and truncated framing, and closes the
-connection after the response. Native TLS is inserted between libnetl and
+connection after the response unless it upgrades to WebSocket. Native TLS is inserted between libnetl and
 libhttp only when a certificate and private key are configured. A listener with
 an `https://` public URL and no native TLS terminates externally forwarded
 HTTPS: `X-Forwarded-Proto: https` is required for protected operations and
@@ -136,6 +136,23 @@ The bind proof is an authenticated control record with field id `8`, payload
 becomes locally bound. A control record binds the request and response contexts as described
 in the control record section. Exact retries return the cached sealed response;
 a stale sequence, repeated nonce or altered context is rejected.
+
+## Publisher notifications
+
+A publisher with an eligible active grant requests a ticket with a
+sealed `punch_poll` body containing the single byte `1`. It opens
+`GET /v1/watch` on the HTTPS listener with a WebSocket upgrade and
+`Authorization: Bearer <ticket>`. The ticket expires after 15 seconds
+and is consumed on accepted upgrade. The index allows one watch per
+publisher identity.
+
+A notice indicates pending work may be available. It carries no
+publication payload or rendezvous record. The publisher checks for
+pending work when the watch opens and again on notice, using the
+ordinary sealed `punch_poll` request with an empty body. This operation
+also remains available to older polling publishers.
+
+## Rendezvous mailboxes
 
 Signaling uses a one-byte record prefix followed by the opaque message: type
 `1` posts into the target's mailbox, type `2` takes one message, and type `3`

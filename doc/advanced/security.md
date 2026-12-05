@@ -139,6 +139,12 @@ rendezvous, heartbeats, polling, signaling, deregistration and private
 STUN control require protected signaling. Even over HTTPS, authenticated
 control frames are Pact-sealed and scoped to the confirmed relationship.
 
+A publisher obtains a short-lived, single-use WebSocket ticket through
+its Pact-sealed relationship with the index. Keep the ticket out of
+proxy logs. The notification connection reveals that work may be
+pending; retrieving the pending work still requires authenticated
+control. It never carries application data.
+
 ## Admission and state
 
 The index checks the global password or the named VIP credential,

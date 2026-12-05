@@ -59,7 +59,7 @@ current mapping evidence and cannot replace explicit activation.
 | RECEIVED | Rate, capacity and active-publication checks pass. Moves to RESERVED or CLOSED. |
 | RESERVED | Slot and ID reserved; consumer Pact enrollment incomplete. Moves to INACTIVE or EXPIRED. |
 | INACTIVE | Confirmed consumer grant; obtain authorization and mapping and activate before the original deadline. Moves to QUEUED or EXPIRED. |
-| QUEUED | Activated slot eligible for publisher polling. Moves to DELIVERED, CLOSED or EXPIRED. |
+| QUEUED | Activated slot eligible for retrieval by its publisher. Moves to DELIVERED, CLOSED or EXPIRED. |
 | DELIVERED | Retrieved once by the owning publisher. Moves to AUTHORIZED, CLOSED or EXPIRED. |
 | AUTHORIZED | Scoped candidate exchange and peer enrollment. Retire the grant on establishment or failure. |
 | EXPIRED / CLOSED | Slot freed, control/STUN credentials and mailboxes revoked. |
@@ -130,10 +130,12 @@ of UDP reachability.
 - A lost lease response moves the publisher to RECOVERING. Recovery
     authenticates the saved index relationship with a fresh challenge.
     Absent or revoked ownership fails rather than enrolling a replacement.
-- Pending requests have a 30-second TTL, are polled every 500 milliseconds and
-    are returned four at a time. Enrollment and authenticated path checks are also
-    bounded by `connect_timeout_ms`. Expired slots are pruned, connection IDs
-    are one-use and repeated signaling returns the stored result.
+- Pending requests have a 30-second TTL and are returned four at a
+    time. The publisher fetches them on WebSocket notification and
+    checks for pending work after reconnecting. Enrollment and
+    authenticated path checks are bounded by `connect_timeout_ms`.
+    Expired slots are pruned, connection IDs are one-use and repeated
+    signaling returns the stored result.
 - `close` cancels timers, pending calls and all clients. In-flight work
     observes `KC_REDP2P_ECANCELED`; the final disconnect is delivered before
     release. Callback-driven termination follows the same path.

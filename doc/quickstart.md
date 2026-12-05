@@ -5,10 +5,11 @@ service or its client. This example uses TCP. The same roles apply to UDP.
 
 ## Requirements
 
-- The same REDP2P version on both machines. The direct peer protocol
-    changed in 0.4.0. See [build](build.md) if you need an executable.
-- An HTTPS REDP2P index with a reachable advertised UDP endpoint. If you
-    do not have one, [run an index](index.md) first.
+- The same REDP2P version on both machines. See [build](build.md)
+    if you need an executable.
+- An HTTPS REDP2P index that supports publisher WebSockets, with a
+    reachable advertised UDP endpoint. See [run an index](index.md)
+    or [upgrade an existing index](deployment.md#upgrade-an-index).
 - An HTTP service listening on the publisher machine at port 8080.
 - Networks that permit direct UDP communication.
 

@@ -25,8 +25,10 @@ Publisher bridge         Consumer bridge
 Each index owns a persistent registry of publisher identities and VIP
 reservations, with bounded in-memory grants, admission, authenticated
 control and scoped rendezvous mailboxes. Its private UDP STUN responder
-records verified mappings for activation. Application bytes do not pass
-through it.
+records verified mappings for activation. An authenticated WebSocket
+notifies each publisher of new rendezvous work. The publisher fetches
+the work through sealed index control. Application bytes do not pass
+through the index.
 
 A publisher owns a shared direct UDP transport and separate peer
 relationships. Direct consumers own a channel each. A consumer bridge
