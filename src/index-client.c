@@ -315,7 +315,7 @@ static void *job_worker(void *context) {
  * Join before exposing the completion or releasing any borrowed arguments.
  * @return Operation status.
  */
-static int run_job(const redp2p_index_target *target,
+int redp2p_index_job(const redp2p_index_target *target,
     int (*run)(void *context), void *context) {
     if (!target || !target->progress) return run(context);
     index_job job = {.run = run, .context = context};
@@ -365,7 +365,7 @@ static int solve_job(void *context) {
 static int solve(const redp2p_index_target *target, const void *challenge,
     size_t size, void **proof, size_t *proof_size) {
     proof_job job = {challenge, size, proof, proof_size};
-    return run_job(target, solve_job, &job);
+    return redp2p_index_job(target, solve_job, &job);
 }
 
 /**
@@ -455,7 +455,7 @@ int redp2p_index_request(const redp2p_index_target *target, uint8_t operation,
         x.request = request;
         x.request_size = request_size;
         x.reply = reply;
-        rc = run_job(target, exchange, &x);
+        rc = redp2p_index_job(target, exchange, &x);
     }
     kc_http_free(request);
     if (rc) {

@@ -8,6 +8,7 @@
  */
 
 #include "listener.h"
+#include "websocket.h"
 #include "libnetl.h"
 #include "libhttp.h"
 #include "libtls.h"
@@ -23,7 +24,10 @@
 #endif
 
 #define HEADER_LIMIT 8192u
-#define PEER_LIMIT 64u
+#define HTTP_PEERS 64u
+#define WATCH_PEERS 512u
+#define PEER_LIMIT (HTTP_PEERS + WATCH_PEERS)
+#define WATCH_MS 60000u
 #define TLS_LIMIT (3u * REDP2P_MESSAGE_MAX)
 
 typedef struct {
@@ -40,7 +44,9 @@ typedef struct {
     int framed;
     size_t encrypted;
     size_t header_size;
-    uint8_t header[HEADER_LIMIT];
+    uint8_t header[HEADER_LIMIT + 1];
+    redp2p_ws_input ws;
+    char owner[KC_PACT_UID_SIZE + 1];
     int done;
 } connection;
 
@@ -52,6 +58,9 @@ struct redp2p_listener {
     size_t maximum;
     int terminated;
     redp2p_dispatch_fn dispatch;
+    redp2p_watch_fn watch;
+    size_t http_peers;
+    size_t watch_peers;
     void *context;
     kc_redp2p_error_fn error;
     void *userdata;
@@ -247,6 +256,131 @@ static int frame_request(connection *c) {
 }
 
 /**
+ * Queue one response over the listener's existing protected transport.
+ * @return Nonzero on successful enqueue.
+ */
+static int send_raw(connection *c, const void *data, size_t size) {
+    return !(c->tls ? kc_tls_send(c->tls, data, size) :
+        kc_netl_peer_send(c->peer, data, size));
+}
+
+/**
+ * Send one notification or WebSocket control response.
+ * @return Nonzero on successful enqueue.
+ */
+static int send_frame(connection *c, unsigned op, const uint8_t *data,
+    size_t size) {
+    uint8_t wire[REDP2P_WS_FRAME];
+    size_t n = redp2p_ws_frame(wire, op, 0, data, size);
+    return n && send_raw(c, wire, n);
+}
+
+/**
+ * Send a notice to the current socket for one authenticated publisher.
+ * @return void.
+ */
+void redp2p_listener_notify(redp2p_listener *listener, const char *owner) {
+    if (!listener || !owner) return;
+    const uint8_t notice = 1;
+    for (size_t i = 0; i < PEER_LIMIT; ++i) {
+        connection *c = &listener->peers[i];
+        if (!c->peer || c->done || strcmp(c->owner, owner)) continue;
+        if (!send_frame(c, 2, &notice, 1)) {
+            c->done = 1;
+            kc_netl_peer_abort(c->peer);
+        }
+        break;
+    }
+}
+
+/**
+ * Adopt one authenticated watch without consuming another HTTP slot.
+ * @return Nonzero once the HTTP upgrade response is queued.
+ */
+static int upgrade(connection *c) {
+    const char *http = (const char *)c->header;
+    char key[REDP2P_WS_KEY], accept[REDP2P_WS_ACCEPT];
+    char version[8], option[128], ticket[REDP2P_WS_TICKET + 7];
+    char host[264], identity[KC_PACT_UID_SIZE + 1], forwarded[16];
+    char length[8];
+    source_address source;
+    if (!c->listener->watch || strncmp(http, "GET /v1/watch HTTP/1.1\r\n", 24) ||
+        redp2p_ws_header(http, "host", host, sizeof(host)) != 1 ||
+        redp2p_ws_header(http, "connection", option, sizeof(option)) != 1 ||
+        !redp2p_ws_token(option, "upgrade") ||
+        redp2p_ws_header(http, "upgrade", option, sizeof(option)) != 1 ||
+        !redp2p_ws_token(option, "websocket") ||
+        redp2p_ws_header(http, "sec-websocket-version", version, sizeof(version)) != 1 ||
+        strcmp(version, "13") ||
+        redp2p_ws_header(http, "sec-websocket-key", key, sizeof(key)) != 1 ||
+        !redp2p_ws_accept(key, accept) ||
+        redp2p_ws_header(http, "authorization", ticket, sizeof(ticket)) != 1 ||
+        strncmp(ticket, "Bearer ", 7) || strlen(ticket + 7) != REDP2P_WS_TICKET - 1 ||
+        redp2p_ws_header(http, "transfer-encoding", option, sizeof(option)) != 0)
+        return 0;
+    int has_length = redp2p_ws_header(http, "content-length", length, sizeof(length));
+    if (has_length < 0 || (has_length && strcmp(length, "0"))) return 0;
+    if (!c->tls) {
+        int trusted = 0;
+        if (!c->listener->terminated ||
+            !parse_address(&source, kc_netl_peer_host(c->peer)) ||
+            redp2p_ws_header(http, "x-forwarded-proto", forwarded,
+                sizeof(forwarded)) != 1 || strcmp(forwarded, "https")) return 0;
+        for (size_t i = 0; i < c->listener->proxy_count; ++i)
+            if (source.family == c->listener->proxies[i].family &&
+                !memcmp(source.bytes, c->listener->proxies[i].bytes, 16))
+                trusted = 1;
+        if (!trusted) return 0;
+    }
+    if (c->listener->watch_peers >= WATCH_PEERS ||
+        !c->listener->watch(c->listener->context, ticket + 7, identity))
+        return 0;
+    for (size_t i = 0; i < PEER_LIMIT; ++i) {
+        connection *old = &c->listener->peers[i];
+        if (old->peer && !old->done && !strcmp(old->owner, identity)) {
+            old->done = 1;
+            kc_netl_peer_close(old->peer);
+            break;
+        }
+    }
+    char response[256];
+    int n = snprintf(response, sizeof(response),
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept);
+    if (n < 0 || (size_t)n >= sizeof(response) ||
+        kc_netl_peer_set_deadline(c->peer, WATCH_MS) ||
+        !send_raw(c, response, (size_t)n)) return 0;
+    strcpy(c->owner, identity);
+    --c->listener->http_peers;
+    ++c->listener->watch_peers;
+    redp2p_listener_notify(c->listener, identity);
+    return 1;
+}
+
+/**
+ * Process only masked control input after a publisher subscribes.
+ * @return void.
+ */
+static void watcher_input(connection *c, const uint8_t *data, size_t size) {
+    while (size && !c->done) {
+        unsigned op;
+        const uint8_t *body;
+        size_t length;
+        int rc = redp2p_ws_read(&c->ws, &data, &size, 1, &op, &body, &length);
+        if (!rc) return;
+        if (rc < 0 || op == 2 || (op == 9 && !send_frame(c, 10, body, length)) ||
+            kc_netl_peer_set_deadline(c->peer, WATCH_MS)) {
+            c->done = 1;
+            kc_netl_peer_abort(c->peer);
+        } else if (op == 8) {
+            (void)send_frame(c, 8, body, length);
+            c->done = 1;
+            kc_netl_peer_close(c->peer);
+        }
+    }
+}
+
+/**
  * Enforce HTTP/1 header and body budgets before feeding the HTTP parser.
  * @return void.
  */
@@ -254,17 +388,22 @@ static void plaintext(const void *data, size_t size, void *context) {
     connection *c = context;
     const uint8_t *bytes = data;
     if (c->done) return;
+    if (c->owner[0]) {
+        watcher_input(c, bytes, size);
+        return;
+    }
     if (!c->http) return;
     while (size && !c->framed) {
         uint8_t ch = *bytes++;
         --size;
-        if (c->header_size == HEADER_LIMIT || (!c->header_size && ch != 'P') ||
+        if (c->header_size == HEADER_LIMIT || (!c->header_size && ch != 'P' && ch != 'G') ||
             (ch < 32 && ch != '\r' && ch != '\n' && ch != '\t')) {
             respond(c, 400, NULL, 0);
             return;
         }
         c->header[c->header_size++] = ch;
-        if (c->header_size == 5 && memcmp(c->header, "POST ", 5)) {
+        if (c->header_size == 5 && memcmp(c->header, "POST ", 5) &&
+            memcmp(c->header, "GET /", 5)) {
             respond(c, 400, NULL, 0);
             return;
         }
@@ -275,6 +414,11 @@ static void plaintext(const void *data, size_t size, void *context) {
         }
         if (c->header_size < 4 || memcmp(c->header + c->header_size - 4,
             "\r\n\r\n", 4)) continue;
+        if (c->header[0] == 'G') {
+            c->header[c->header_size] = 0;
+            if (size || !upgrade(c)) respond(c, 403, NULL, 0);
+            return;
+        }
         if (!frame_request(c)) {
             respond(c, 400, NULL, 0);
             return;
@@ -321,13 +465,14 @@ static connection *slot(redp2p_listener *listener, kc_netl_peer_t *peer) {
 static void connected(kc_netl_peer_t *peer, void *context) {
     redp2p_listener *listener = context;
     connection *c = slot(listener, NULL);
-    if (!c) {
+    if (!c || listener->http_peers >= HTTP_PEERS) {
         kc_netl_peer_abort(peer);
         return;
     }
     c->listener = listener;
     c->peer = peer;
-    if (kc_netl_peer_set_deadline(peer, 15000) ||
+    ++listener->http_peers;
+    if (kc_netl_peer_set_deadline(peer, 5000) ||
         kc_http_parser_open(&c->http, request_ready, NULL, parser_error, c) ||
         (listener->tls.role && kc_tls_open(&c->tls, &listener->tls,
         plaintext, ciphertext, c))) kc_netl_peer_abort(peer);
@@ -345,11 +490,11 @@ static void received(kc_netl_peer_t *peer, const void *data, size_t size,
         plaintext(data, size, c);
         return;
     }
-    if (size > TLS_LIMIT - c->encrypted) {
+    if (!c->owner[0] && size > TLS_LIMIT - c->encrypted) {
         kc_netl_peer_abort(peer);
         return;
     }
-    c->encrypted += size;
+    if (!c->owner[0]) c->encrypted += size;
     int rc = kc_tls_receive(c->tls, data, size);
     if (c->done) {
         kc_tls_close(c->tls);
@@ -363,6 +508,8 @@ static void received(kc_netl_peer_t *peer, const void *data, size_t size,
  * @return void.
  */
 static void clear_connection(connection *c) {
+    if (c->owner[0]) --c->listener->watch_peers;
+    else --c->listener->http_peers;
     c->peer = NULL;
     c->done = 1;
     kc_tls_close(c->tls);
@@ -443,9 +590,9 @@ static int copy_identity(redp2p_listener *listener,
  * Bind the configured TCP endpoint with no client-mode fallback.
  * @return Public status.
  */
-int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
+int redp2p_listener_open_watch(redp2p_listener **out, uint16_t *port,
     const kc_redp2p_index_options_t *options, redp2p_dispatch_fn dispatch,
-    void *context) {
+    redp2p_watch_fn watch, void *context) {
     kc_netl_options_t net = {0};
     redp2p_listener *listener;
     int status;
@@ -460,6 +607,7 @@ int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
     listener = calloc(1, sizeof(*listener));
     if (!listener) return KC_REDP2P_ENOMEM;
     listener->dispatch = dispatch;
+    listener->watch = watch;
     listener->context = context;
     listener->error = options->error;
     listener->userdata = options->userdata;
@@ -485,10 +633,10 @@ int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
     net.protocol = KC_NETL_TCP;
     net.tcp_mode = KC_NETL_TCP_LISTEN;
     net.host = options->listen_host ? options->listen_host : "127.0.0.1";
-    net.max_active_connections = PEER_LIMIT;
+    net.max_active_connections = watch ? PEER_LIMIT : HTTP_PEERS;
     net.max_queued_bytes = TLS_LIMIT;
     net.max_total_queued_bytes = 4u * 1024u * 1024u;
-    net.idle_timeout_ms = 5000;
+    net.idle_timeout_ms = watch ? WATCH_MS : 5000;
     net.connect = connected;
     net.disconnect_ex = disconnected;
     for (unsigned i = 0; !status && i < 16; ++i) {
@@ -510,6 +658,16 @@ int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
     }
     redp2p_listener_close(listener);
     return status ? status : KC_REDP2P_ENET;
+}
+
+/**
+ * Open a request-only listener for HTTP transport fixtures.
+ * @return Public status.
+ */
+int redp2p_listener_open(redp2p_listener **out, uint16_t *port,
+    const kc_redp2p_index_options_t *options, redp2p_dispatch_fn dispatch,
+    void *context) {
+    return redp2p_listener_open_watch(out, port, options, dispatch, NULL, context);
 }
 
 /**

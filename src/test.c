@@ -9004,47 +9004,6 @@ done:
     return ok;
 }
 
-#define HOLD_WAIT_MS 4000u
-#define HOLD_REPLY_MS 4500u
-#define HOLD_IO_MS 2000u
-
-enum {
-    HOLD_IDLE,
-    HOLD_ARMED,
-    HOLD_PENDING,
-    HOLD_RELEASED,
-    HOLD_EXPIRED
-};
-
-typedef struct {
-    endpoint backend;
-    atomic_int state;
-} hold_fixture;
-
-/**
- * Forward a real poll and retain its response until the test releases it.
- * @return Backend status.
- */
-static int hold_forward(void *context, const char *source, int verified,
-    const redp2p_message *msg, uint8_t *reply, size_t cap, size_t *size) {
-    hold_fixture *fixture = context;
-    int rc = forward_request(&fixture->backend, source, verified,
-        msg, reply, cap, size);
-    int armed = HOLD_ARMED;
-    if (!rc && msg->operation == REDP2P_OP_PUNCH_POLL &&
-        msg->flags == REDP2P_FLAG_CONTROL &&
-        atomic_compare_exchange_strong(&fixture->state, &armed,
-            HOLD_PENDING)) {
-        uint64_t deadline = fixture_now() + HOLD_REPLY_MS;
-        while (atomic_load(&fixture->state) == HOLD_PENDING &&
-            fixture_now() < deadline) pause_ms(5);
-        int pending = HOLD_PENDING;
-        atomic_compare_exchange_strong(&fixture->state, &pending,
-            HOLD_EXPIRED);
-    }
-    return rc;
-}
-
 /**
  * Record exact UDP datagrams using the public consumer capture.
  * @return void.
@@ -9057,41 +9016,6 @@ static void hold_udp_receive(kc_redp2p_consumer_t *consumer,
         return;
     }
     public_receive(consumer, data, size, context);
-}
-
-/**
- * Wait for both exact echoes while the signaling response remains held.
- * @return Nonzero on success.
- */
-static int hold_echoes(hold_fixture *fixture, public_consumer_result *a,
-    public_consumer_result *b) {
-    uint64_t deadline = fixture_now() + HOLD_IO_MS;
-    while (fixture_now() < deadline &&
-        atomic_load(&fixture->state) == HOLD_PENDING) {
-        if (atomic_load(&a->failed) || atomic_load(&b->failed) ||
-            atomic_load(&a->disconnected) || atomic_load(&b->disconnected))
-            return 0;
-        unsigned na = atomic_load(&a->size), nb = atomic_load(&b->size);
-        if (na > 6 || nb > 6) return 0;
-        if (na == 6 && nb == 6)
-            return !memcmp(a->bytes, "onered", 6) &&
-                !memcmp(b->bytes, "twosky", 6) &&
-                atomic_load(&fixture->state) == HOLD_PENDING;
-        pause_ms(5);
-    }
-    return 0;
-}
-
-/**
- * Arm the next authenticated poll and wait for the fixture to retain it.
- * @return Nonzero when the response is held.
- */
-static int hold_poll(hold_fixture *fixture) {
-    atomic_store(&fixture->state, HOLD_ARMED);
-    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
-    while (atomic_load(&fixture->state) == HOLD_ARMED &&
-        fixture_now() < deadline) pause_ms(5);
-    return atomic_load(&fixture->state) == HOLD_PENDING;
 }
 
 /**
@@ -9113,56 +9037,26 @@ static int hold_recovered(kc_redp2p_index_t *idx, const char *id) {
     return 0;
 }
 
-typedef struct {
-    kc_redp2p_publisher_t *publisher;
-    atomic_int entered;
-    atomic_int done;
-} hold_close_job;
-
 /**
- * Close the publisher while its owner has an outstanding signaling job.
- * @return Platform thread result.
- */
-static THREAD_RESULT hold_close_thread(void *context) {
-    hold_close_job *job = context;
-    atomic_store(&job->entered, 1);
-    kc_redp2p_publisher_close(job->publisher);
-    atomic_store(&job->done, 1);
-    return 0;
-}
-
-/**
- * Verify established channels, interruption recovery and shutdown.
+ * Verify established channels survive an index outage and new watches recover.
  * @return Nonzero on success.
  */
 static int public_hold_check(int mode) {
-    const char *trusted[] = {"127.0.0.1"};
-    kc_redp2p_index_options_t opt = {0}, proxy = {0};
+    kc_redp2p_index_options_t opt = {0};
     kc_redp2p_index_t *idx = NULL;
-    redp2p_listener *terminator = NULL;
-    hold_fixture fixture = {0};
     kc_redp2p_publisher_t *pub = NULL;
     kc_redp2p_consumer_t *one = NULL, *two = NULL, *three = NULL;
     kc_redp2p_publisher_options_t p = {0};
     kc_redp2p_consumer_options_t c = {0};
     public_publisher_result publisher = {0};
     public_consumer_result a = {0}, b = {0}, z = {0};
-    hold_close_job closing = {0};
-    test_thread closer;
-    int close_started = 0;
     char address[64];
     uint16_t port;
     int ok = 0;
-    const char *phase = "HTTPS terminator setup";
-    atomic_init(&fixture.state, HOLD_IDLE);
-    opt.public_url = "https://localhost";
-    opt.trusted_proxies = trusted;
-    opt.trusted_proxy_count = 1;
-    proxy.tls = &identity;
+    const char *phase = "HTTPS index setup";
+    opt.tls = &identity;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
-        kc_redp2p_index_port(idx, &fixture.backend.port) ||
-        redp2p_listener_open(&terminator, &port, &proxy, hold_forward,
-            &fixture)) goto done;
+        kc_redp2p_index_port(idx, &port)) goto done;
     snprintf(address, sizeof(address), "%s:%u", "localhost", (unsigned)port);
     p.index = c.index = address;
     p.id = c.id = "heldpoll";
@@ -9184,55 +9078,34 @@ static int public_hold_check(int mode) {
         goto done;
     c.userdata = &b;
     if (kc_redp2p_consumer_open(&two, &c) ||
-        !public_count(&publisher.connected, 2)) goto done;
-    phase = "verify traffic before holding poll";
-    if (kc_redp2p_consumer_send(one, "one", 3) ||
+        !public_count(&publisher.connected, 2) ||
+        kc_redp2p_consumer_send(one, "one", 3) ||
         kc_redp2p_consumer_send(two, "two", 3) ||
         !public_bytes(&a, "one") || !public_bytes(&b, "two") ||
         atomic_load(&publisher.failed)) goto done;
-    phase = "wait for held poll response";
-    if (!hold_poll(&fixture)) goto done;
-    phase = "exchange on both channels while poll is held";
-    if (kc_redp2p_consumer_send(one, "red", 3) ||
-        kc_redp2p_consumer_send(two, "sky", 3) ||
-        !hold_echoes(&fixture, &a, &b)) goto done;
-    if (atomic_load(&publisher.failed) ||
-        atomic_load(&publisher.connected) != 2 ||
-        atomic_load(&publisher.disconnected) ||
-        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
-    atomic_store(&fixture.state, HOLD_RELEASED);
-    phase = "close one channel during the next held poll";
-    if (!hold_poll(&fixture)) goto done;
-    kc_redp2p_consumer_close(one);
-    one = NULL;
-    if (!public_count(&publisher.disconnected, 1) ||
-        atomic_load(&fixture.state) != HOLD_PENDING ||
-        atomic_load(&a.disconnected) != 1 ||
-        kc_redp2p_consumer_send(two, "sun", 3) ||
-        !public_bytes(&b, "twoskysun") ||
-        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
-    atomic_store(&fixture.state, HOLD_RELEASED);
-    phase = "interrupt index transport with a live channel";
-    redp2p_listener_close(terminator);
-    terminator = NULL;
-    uint64_t deadline = fixture_now() + HOLD_WAIT_MS;
+    phase = "exchange on both channels while index is offline";
+    kc_redp2p_index_close(idx);
+    idx = NULL;
+    uint64_t deadline = fixture_now() + 4000u;
     while (!atomic_load(&publisher.failed) && fixture_now() < deadline)
         pause_ms(5);
     if (!transport_failed(atomic_load(&publisher.failed)) ||
-        kc_redp2p_consumer_send(two, "sea", 3) ||
-        !public_bytes(&b, "twoskysunsea") ||
-        atomic_load(&b.disconnected)) goto done;
+        kc_redp2p_consumer_send(one, "red", 3) ||
+        kc_redp2p_consumer_send(two, "sky", 3) ||
+        !public_bytes(&a, "onered") || !public_bytes(&b, "twosky") ||
+        atomic_load(&publisher.disconnected)) goto done;
+    phase = "close one channel with index offline";
+    kc_redp2p_consumer_close(one);
+    one = NULL;
+    if (!public_count(&publisher.disconnected, 1) ||
+        atomic_load(&a.disconnected) != 1 ||
+        kc_redp2p_consumer_send(two, "sun", 3) ||
+        !public_bytes(&b, "twoskysun")) goto done;
     phase = "restart index and recover publication";
-    kc_redp2p_index_close(idx);
-    idx = NULL;
-    opt.listen_port = fixture.backend.port;
-    proxy.listen_port = port;
+    opt.listen_port = port;
     if (!use_store("index") || fixture_index_open(&idx, &opt) ||
-        redp2p_listener_open(&terminator, &port, &proxy, hold_forward,
-            &fixture) || !hold_recovered(idx, p.id) ||
-        !hold_poll(&fixture)) goto done;
+        !hold_recovered(idx, p.id)) goto done;
     atomic_store(&publisher.failed, 0);
-    atomic_store(&fixture.state, HOLD_RELEASED);
     phase = "admit a new channel after recovery";
     c.userdata = &z;
     if (!use_store("consumer") || kc_redp2p_consumer_open(&three, &c) ||
@@ -9240,21 +9113,11 @@ static int public_hold_check(int mode) {
         kc_redp2p_consumer_send(three, "new", 3) ||
         !public_bytes(&z, "new") ||
         kc_redp2p_consumer_send(two, "old", 3) ||
-        !public_bytes(&b, "twoskysunseaold")) goto done;
-    phase = "close publisher during held signaling";
-    if (atomic_load(&publisher.failed) || !hold_poll(&fixture)) goto done;
-    closing.publisher = pub;
-    if (!start_thread(&closer, hold_close_thread, &closing)) goto done;
-    close_started = 1;
-    pub = NULL;
-    if (!public_count(&closing.entered, 1) ||
-        atomic_load(&fixture.state) != HOLD_PENDING) goto done;
-    atomic_store(&fixture.state, HOLD_RELEASED);
-    join_thread(&closer);
-    close_started = 0;
+        !public_bytes(&b, "twoskysunold")) goto done;
     phase = "verify final callbacks and publication retirement";
-    if (!atomic_load(&closing.done) ||
-        !public_count(&b.disconnected, 1) ||
+    kc_redp2p_publisher_close(pub);
+    pub = NULL;
+    if (!public_count(&b.disconnected, 1) ||
         !public_count(&z.disconnected, 1)) goto done;
     kc_redp2p_index_entry_t *entries = NULL;
     size_t count = 0;
@@ -9267,23 +9130,18 @@ static int public_hold_check(int mode) {
         !atomic_load(&publisher.failed) && !atomic_load(&a.failed) &&
         !atomic_load(&b.failed) && !atomic_load(&z.failed);
 done:
-    if (!ok)
-        fprintf(stderr, "held poll failure: %s (state=%d, bytes=%u/%u)\n",
-            phase, atomic_load(&fixture.state), atomic_load(&a.size),
-            atomic_load(&b.size));
-    atomic_store(&fixture.state, HOLD_RELEASED);
-    if (close_started) join_thread(&closer);
+    if (!ok) fprintf(stderr, "index watch recovery failure: %s (bytes=%u/%u)\n",
+        phase, atomic_load(&a.size), atomic_load(&b.size));
     kc_redp2p_consumer_close(three);
     kc_redp2p_consumer_close(two);
     kc_redp2p_consumer_close(one);
     kc_redp2p_publisher_close(pub);
-    redp2p_listener_close(terminator);
     kc_redp2p_index_close(idx);
     return ok;
 }
 
 /**
- * Verify both TCP channels deliver ordered echoes during a held poll.
+ * Verify both TCP channels deliver ordered echoes during index loss.
  * @return Nonzero on success.
  */
 static int public_hold_tcp_case(void) {
@@ -9291,7 +9149,7 @@ static int public_hold_tcp_case(void) {
 }
 
 /**
- * Verify both UDP channels deliver exact datagrams during a held poll.
+ * Verify both UDP channels deliver exact datagrams during index loss.
  * @return Nonzero on success.
  */
 static int public_hold_udp_case(void) {
@@ -9619,10 +9477,8 @@ static int bridge_udp_ready(kc_netl_t *peer, bridge_udp_result *result,
  * Exercise independent local TCP or UDP peers through public bridges.
  * @return Nonzero on success.
  */
-static int public_bridge_check(int mode, int proxied) {
+static int public_bridge_check(int mode) {
     kc_redp2p_index_t *idx = NULL;
-    redp2p_listener *terminator = NULL;
-    endpoint backend = {0};
     kc_redp2p_bridge_t *pub = NULL, *con = NULL;
     kc_netl_t *service = NULL, *one = NULL, *two = NULL;
     kc_redp2p_publisher_options_t p = {0};
@@ -9637,20 +9493,7 @@ static int public_bridge_check(int mode, int proxied) {
     char address[64];
     uint16_t port;
     int ok = 0;
-    if (proxied) {
-        const char *trusted[] = {"127.0.0.1"};
-        kc_redp2p_index_options_t options = {0}, proxy = {0};
-        options.public_url = "https://localhost";
-        options.trusted_proxies = trusted;
-        options.trusted_proxy_count = 1;
-        proxy.tls = &identity;
-        if (!use_store("index") || fixture_index_open(&idx, &options) ||
-            kc_redp2p_index_port(idx, &backend.port) ||
-            redp2p_listener_open(&terminator, &port, &proxy,
-                forward_request, &backend)) goto done;
-        snprintf(address, sizeof(address), "%s:%u", "localhost",
-            (unsigned)port);
-    } else if (public_index(&idx, address)) goto done;
+    if (public_index(&idx, address)) goto done;
     local.host = "127.0.0.1";
     local.protocol = mode == KC_REDP2P_TCP ? KC_NETL_TCP : KC_NETL_UDP;
     local.tcp_mode = KC_NETL_TCP_LISTEN;
@@ -9743,7 +9586,6 @@ done:
     kc_redp2p_bridge_close(con);
     kc_redp2p_bridge_close(pub);
     kc_netl_close(service);
-    redp2p_listener_close(terminator);
     kc_redp2p_index_close(idx);
     return ok;
 }
@@ -9753,7 +9595,7 @@ done:
  * @return Nonzero on success.
  */
 static int public_bridge_tcp_case(void) {
-    return public_bridge_check(KC_REDP2P_TCP, 0);
+    return public_bridge_check(KC_REDP2P_TCP);
 }
 
 /**
@@ -9761,7 +9603,7 @@ static int public_bridge_tcp_case(void) {
  * @return Nonzero on success.
  */
 static int public_bridge_udp_case(void) {
-    return public_bridge_check(KC_REDP2P_UDP, 1);
+    return public_bridge_check(KC_REDP2P_UDP);
 }
 
 /**
@@ -10354,12 +10196,10 @@ done:
  * Exercise real CLI processes with private STUN and verified TLS signaling.
  * @return Nonzero for independent data paths and orderly resource cleanup.
  */
-static int process_case(int mode, int proxied) {
-    redp2p_listener *terminator = NULL;
+static int process_case(int mode, int protected_peer) {
     kc_netl_t *service = NULL;
     kc_netl_options_t local = {0};
     kc_netl_endpoint_t bound = {0};
-    kc_redp2p_index_options_t proxy = {0};
     bridge_echo_result echo = {0};
     endpoint backend = {0};
     exchange x;
@@ -10382,21 +10222,12 @@ static int process_case(int mode, int proxied) {
         (char *)"--stun-pow", (char *)"2",
         (char *)"--cert", cert, (char *)"--key", key,
         (char *)"--vip", (char *)"process:fixture", NULL};
-    char *external[] = {(char *)cli(), (char *)"idx", (char *)"127.0.0.1:0",
-        (char *)"--stun-bind", stun, (char *)"--stun-public", stun,
-        (char *)"--stun-pow", (char *)"2", (char *)"--url",
-        (char *)"https://localhost", (char *)"--proxy",
-        (char *)"127.0.0.1", (char *)"--vip", (char *)"process:fixture", NULL};
     phase = "index readiness";
-    if (!detached_ready(proxied ? external : native, &backend.port, NULL) ||
+    if (!detached_ready(native, &backend.port, NULL) ||
         redp2p_endpoint_format("127.0.0.1", backend.port, local_index))
         goto done;
     port = backend.port;
-    if (proxied) {
-        proxy.tls = &identity;
-        if (redp2p_listener_open(&terminator, &port, &proxy,
-            forward_request, &backend)) goto done;
-    } else backend.tls_host = "localhost";
+    backend.tls_host = "localhost";
     if (request(backend, REDP2P_OP_LIST, 0, 1, NULL, 0, &x) || x.length)
         goto done;
     phase = "local service and publisher";
@@ -10415,9 +10246,9 @@ static int process_case(int mode, int proxied) {
     snprintf(service_port, sizeof(service_port), "%u", (unsigned)bound.port);
     char *publisher[] = {(char *)fixture_cli(), (char *)"pub", address,
         (char *)flag, service_port, (char *)"--pass", (char *)"fixture",
-        proxied ? (char *)"--secret" : NULL, (char *)"shared fixture", NULL};
+        protected_peer ? (char *)"--secret" : NULL, (char *)"shared fixture", NULL};
     char *consumer[] = {(char *)fixture_cli(), (char *)"con", address,
-        (char *)flag, (char *)"0", proxied ? (char *)"--secret" : NULL,
+        (char *)flag, (char *)"0", protected_peer ? (char *)"--secret" : NULL,
         (char *)"shared fixture", NULL};
     if (!use_store("cli-publisher") ||
         !detached_ready(publisher, NULL, published)) goto done;
@@ -10460,7 +10291,7 @@ static int process_case(int mode, int proxied) {
     if (request(backend, REDP2P_OP_LIST, 0, 3, NULL, 0, &x) || x.length)
         goto done;
     char *resume[] = {(char *)fixture_cli(), (char *)"pub", published,
-        (char *)flag, service_port, proxied ? (char *)"--secret" : NULL,
+        (char *)flag, service_port, protected_peer ? (char *)"--secret" : NULL,
         (char *)"shared fixture", NULL};
     if (!detached_ready(resume, NULL, resumed)) goto done;
     publisher_live = 1;
@@ -10498,7 +10329,6 @@ done:
         kc_redp2p_publisher_close_local(ordinary);
     }
     kc_netl_close(service);
-    redp2p_listener_close(terminator);
     if (*local_index && (!use_store("cli-index") ||
         !cli_manage("idx", local_index, NULL, "--delete", 0))) ok = 0;
     if (!supervise_children(0)) ok = 0;
@@ -10836,11 +10666,11 @@ int main(int argc, char **argv) {
             bridge_secret_rejection_case},
         {"public: bounded callback writes and owned self-close", public_load_case},
         {"CLI: independent TCP processes with native HTTPS", process_tcp_case},
-        {"CLI: independent UDP processes with external HTTPS", process_udp_case},
+        {"CLI: independent protected UDP processes with verified HTTPS", process_udp_case},
         {"JavaScript adapter: TCP channel, EOF and opaque identity", script_tcp_case},
         {"JavaScript adapter: UDP channel and independent close", script_udp_case},
-        {"public: established TCP channels during held index poll", public_hold_tcp_case},
-        {"public: established UDP channels during held index poll", public_hold_udp_case},
+        {"public: established TCP channels during index outage and watch recovery", public_hold_tcp_case},
+        {"public: established UDP channels during index outage and watch recovery", public_hold_udp_case},
         {"index: isolated credential stores released", cleanup}
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);

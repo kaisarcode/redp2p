@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "listener.h"
+#include "websocket.h"
 #include "control.h"
 #include "registration.h"
 #include "candidate.h"
@@ -66,6 +67,8 @@ typedef struct stun_replay {
 typedef struct grant {
     struct grant *next;
     struct grant *owner;
+    struct grant *children;
+    struct grant *sibling;
     redp2p_registration registration;
     char connection[KC_REDP2P_ID_MAX + 1];
     char remote[KC_PACT_UID_SIZE + 1];
@@ -89,12 +92,15 @@ typedef struct grant {
     int active;
     int activated_once;
     int delivered;
+    int claimed;
     int snapshot_posted;
     int vip;
     int managed;
     int confirmed;
     int resumed;
     uint8_t session[REDP2P_CONTROL_SESSION];
+    char watch_ticket[REDP2P_WS_TICKET];
+    uint64_t watch_until;
     char admission_source[48];
     buffer mail[2];
 } grant;
@@ -371,6 +377,19 @@ static void clear_credential(kc_redp2p_index_t *idx, grant *g) {
 }
 
 /**
+ * Unlink a pending grant from its publisher's bounded list.
+ * @return void.
+ */
+static void detach_pending(grant *g) {
+    if (!g->owner) return;
+    grant **link = &g->owner->children;
+    while (*link && *link != g) link = &(*link)->sibling;
+    if (*link) *link = g->sibling;
+    g->owner = NULL;
+    g->sibling = NULL;
+}
+
+/**
  * Remove a grant and its cached responses, retaining revocation failures.
  * @return Nonzero when the record was removed.
  */
@@ -378,6 +397,11 @@ static int remove_grant(kc_redp2p_index_t *idx, grant **link) {
     grant *g = *link;
     g->active = 0;
     g->deadline = 0;
+    detach_pending(g);
+    while (g->children) {
+        g->children->deadline = 0;
+        detach_pending(g->children);
+    }
     clear_challenge(idx, g);
     clear_credential(idx, g);
     int rc = KC_REDP2P_OK;
@@ -495,7 +519,7 @@ static void prune(kc_redp2p_index_t *idx, uint64_t now) {
         }
         if (g->owner && g->owner->deadline <= now) {
             g->deadline = 0;
-            g->owner = NULL;
+            detach_pending(g);
         }
     }
     grant **link = &idx->grants;
@@ -528,7 +552,7 @@ static void prune(kc_redp2p_index_t *idx, uint64_t now) {
         }
         for (grant *g = idx->grants; g; g = g->next)
             if (g->owner && !g->owner->deadline) {
-                g->owner = NULL;
+                detach_pending(g);
                 g->deadline = 0;
             }
         grant **expired = &idx->grants;
@@ -674,8 +698,11 @@ static int invite(kc_redp2p_index_t *idx, grant *g, uint8_t *reply,
     g->deadline = now_ms() + PENDING_MS;
     g->next = idx->grants;
     idx->grants = g;
-    if (g->connection[0]) ++idx->pending;
-    else ++idx->publications;
+    if (g->owner) {
+        g->sibling = g->owner->children;
+        g->owner->children = g;
+        ++idx->pending;
+    } else ++idx->publications;
     if (rc) remove_grant(idx, &idx->grants);
     kc_pact_free(remote);
     kc_pact_free(code);
@@ -978,6 +1005,7 @@ static int resume(kc_redp2p_index_t *idx, const char *source,
 typedef struct {
     grant *actor;
     grant *target;
+    char watch_ticket[REDP2P_WS_TICKET];
     grant *polled[4];
     size_t poll_count;
     redp2p_registration update;
@@ -1195,6 +1223,25 @@ static int activation(kc_redp2p_index_t *idx, mutation *m,
 }
 
 /**
+ * Mint a short-lived opaque ticket over the existing sealed control path.
+ * @return Public status.
+ */
+static int watch_ticket(mutation *m, uint8_t *reply, size_t *size) {
+    static const char hex[] = "0123456789abcdef";
+    uint8_t random[32];
+    int rc = redp2p_stun_random(random, sizeof(random));
+    if (rc) return rc;
+    for (size_t i = 0; i < sizeof(random); ++i) {
+        m->watch_ticket[2 * i] = hex[random[i] >> 4];
+        m->watch_ticket[2 * i + 1] = hex[random[i] & 15u];
+    }
+    erase(random, sizeof(random));
+    *size = REDP2P_WS_TICKET - 1;
+    memcpy(reply, m->watch_ticket, *size);
+    return KC_REDP2P_OK;
+}
+
+/**
  * Plan a control operation without changing state before sealing its reply.
  * @return Operation status for the authenticated response.
  */
@@ -1235,12 +1282,13 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
             return KC_REDP2P_EAUTH;
         case REDP2P_OP_PUNCH_POLL: {
             uint64_t now = now_ms();
-            if (!eligible(g, now) || consumer || r->connection[0] || length)
+            if (!eligible(g, now) || consumer || r->connection[0])
                 return KC_REDP2P_EAUTH;
+            if (length == 1 && body[0] == 1) return watch_ticket(m, reply, size);
+            if (length) return KC_REDP2P_EPROTO;
             redp2p_field fields[4];
-            for (grant *p = idx->grants; p && m->poll_count < 4; p = p->next) {
-                if (p->owner != g || !p->connection[0] || p->delivered ||
-                    !eligible(p, now)) continue;
+            for (grant *p = g->children; p && m->poll_count < 4; p = p->sibling) {
+                if (p->delivered || !eligible(p, now)) continue;
                 size_t i = m->poll_count++;
                 fields[i] = (redp2p_field){(uint8_t)(i + 1), REDP2P_FIELD_BYTES,
                     (const uint8_t *)p->connection, strlen(p->connection)};
@@ -1306,6 +1354,10 @@ static int prepare(kc_redp2p_index_t *idx, mutation *m,
  */
 static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
     grant *g = m->actor;
+    if (m->watch_ticket[0]) {
+        memcpy(g->watch_ticket, m->watch_ticket, sizeof(g->watch_ticket));
+        g->watch_until = now + 15000u;
+    }
     if (m->issue_stun) {
         clear_challenge(idx, g);
         g->stun_challenge = m->stun_challenge;
@@ -1331,9 +1383,11 @@ static void apply(kc_redp2p_index_t *idx, mutation *m, uint64_t now) {
         m->actor->activated = 1;
         m->actor->active = 1;
         m->actor->activated_once = 1;
+        if (g->owner) redp2p_listener_notify(idx->listener, g->owner->remote);
     }
     for (size_t i = 0; i < m->poll_count; ++i) m->polled[i]->delivered = 1;
     if (m->take) {
+        if (!g->connection[0]) m->target->claimed = 1;
         free(m->target->mail[m->mailbox].bytes);
         m->target->mail[m->mailbox] = (buffer){0};
     }
@@ -1582,6 +1636,37 @@ static int dispatch(void *context, const char *source, int protected_path,
     } else rc = KC_REDP2P_EAUTH;
     unlock(idx);
     return rc;
+}
+
+/**
+ * Consume one live publisher's ticket on the same listener worker.
+ * @return Nonzero when this watch belongs to a currently eligible publisher.
+ */
+static int subscribe_watch(void *context, const char *ticket,
+    char owner[KC_PACT_UID_SIZE + 1]) {
+    kc_redp2p_index_t *idx = context;
+    uint64_t now = now_ms();
+    int ok = 0;
+    lock(idx);
+    if (atomic_load(&idx->ready) && !atomic_load(&idx->stopping)) {
+        for (grant *g = idx->grants; g; g = g->next) {
+            if (g->owner || !g->watch_ticket[0] || g->watch_until <= now)
+                continue;
+            unsigned mismatch = 0;
+            for (size_t i = 0; i < REDP2P_WS_TICKET - 1; ++i)
+                mismatch |= (unsigned char)ticket[i] ^ (unsigned char)g->watch_ticket[i];
+            if (mismatch || !eligible(g, now)) continue;
+            erase(g->watch_ticket, sizeof(g->watch_ticket));
+            g->watch_until = 0;
+            for (grant *p = g->children; p; p = p->sibling)
+                if (!p->claimed) p->delivered = 0;
+            strcpy(owner, g->remote);
+            ok = 1;
+            break;
+        }
+    }
+    unlock(idx);
+    return ok;
 }
 
 /**
@@ -1939,7 +2024,7 @@ static int delete_identity(const char *id, void *context) {
         if (strcmp(g->registration.id, id)) continue;
         g->active = 0;
         g->deadline = 0;
-        g->owner = NULL;
+        detach_pending(g);
         clear_challenge(idx, g);
         clear_credential(idx, g);
     }
@@ -2079,8 +2164,8 @@ int kc_redp2p_index_open(kc_redp2p_index_t **out,
     transport.error = on_error;
     transport.userdata = idx;
     char host[64];
-    if (!rc) rc = redp2p_listener_open(&idx->listener, &idx->port, &transport,
-        dispatch, idx);
+    if (!rc) rc = redp2p_listener_open_watch(&idx->listener, &idx->port, &transport,
+        dispatch, subscribe_watch, idx);
     if (!rc) rc = redp2p_listener_host(idx->listener, host);
     if (!rc) rc = redp2p_instance_open(&idx->instance, &idx->trust,
         host, idx->port);

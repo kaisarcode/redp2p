@@ -63,7 +63,7 @@ endif()
 separate_arguments(KC_SYSTEM_LIBS NATIVE_COMMAND "${KC_SYSTEM_LIBS}")
 
 set(KC_SOURCES src/libredp2p.c src/registration.c src/protocol.c
-    src/listener.c src/control.c src/index.c src/index-client.c src/publication.c
+    src/listener.c src/websocket.c src/watch-client.c src/control.c src/index.c src/index-client.c src/publication.c
     src/rendezvous.c src/transport.c src/candidate.c src/session.c
     src/enrollment.c src/record.c src/route.c src/connection.c src/rate.c
     src/entropy.c src/byte-queue.c src/stream.c src/wake.c src/runtime.c
@@ -180,7 +180,7 @@ add_library(redp2p STATIC ${KC_SOURCES})
 set_target_properties(redp2p PROPERTIES
     OUTPUT_NAME "redp2p-core"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-target_include_directories(redp2p PRIVATE src ${KC_DEP_INCLUDES})
+target_include_directories(redp2p PRIVATE src ${KC_DEP_INCLUDES} "${DEP_PATH_libtls}/lib/mbedtls/include")
 target_compile_definitions(redp2p PRIVATE
     KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
 add_custom_command(
@@ -199,7 +199,7 @@ add_custom_target(redp2p_static DEPENDS "${KC_STATIC_LIB}")
 add_library(redp2p_shared SHARED ${KC_SOURCES})
 set_target_properties(redp2p_shared PROPERTIES
     OUTPUT_NAME "redp2p" C_VISIBILITY_PRESET hidden)
-target_include_directories(redp2p_shared PRIVATE src ${KC_DEP_INCLUDES})
+target_include_directories(redp2p_shared PRIVATE src ${KC_DEP_INCLUDES} "${DEP_PATH_libtls}/lib/mbedtls/include")
 target_compile_definitions(redp2p_shared PRIVATE KC_REDP2P_SHARED
     KC_REDP2P_VERSION="${KC_VERSION}" ${KC_DEFINITIONS})
 target_link_options(redp2p_shared PRIVATE ${KC_LINK_FLAGS})

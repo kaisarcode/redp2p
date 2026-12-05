@@ -58,6 +58,13 @@ int redp2p_index_target_init(redp2p_index_target *out, const char *address,
     unsigned timeout);
 
 /**
+ * Run bounded index I/O while established runtime channels can progress.
+ * @return Public status.
+ */
+int redp2p_index_job(const redp2p_index_target *target,
+    int (*run)(void *context), void *context);
+
+/**
  * Send one request over HTTPS and return its correlated response envelope.
  * @return Transport or protocol status; wire status is separate.
  */

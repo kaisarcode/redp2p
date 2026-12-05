@@ -11,6 +11,7 @@
 #define REDP2P_PUBLICATION_H
 
 #include "index-client.h"
+#include "watch-client.h"
 #include "transport.h"
 #include "candidate.h"
 
@@ -32,6 +33,12 @@ typedef struct {
     uint64_t renew_at;
     uint64_t expires_at;
     uint64_t poll_at;
+    uint64_t watch_at;
+    unsigned watch_failures;
+    redp2p_watch *watch;
+    void (*watch_wake)(void *);
+    void *watch_context;
+    int watch_drain;
     uint64_t stun_retry_at;
     uint64_t recover_at;
     unsigned failures;

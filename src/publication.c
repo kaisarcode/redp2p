@@ -11,6 +11,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "publication.h"
+#include "watch-client.h"
+#include "websocket.h"
+#include "entropy.h"
 #include "candidate.h"
 #include <stdlib.h>
 #include <string.h>
@@ -88,10 +91,22 @@ static int heartbeat(redp2p_publication *pub) {
 }
 
 /**
+ * Close the old subscription before replacing its grant or credentials.
+ * @return void.
+ */
+static void stop_watch(redp2p_publication *pub) {
+    redp2p_watch_close(pub->watch);
+    pub->watch = NULL;
+    pub->watch_drain = 0;
+}
+
+/**
  * Enroll and map a fresh relationship before the first heartbeat.
  * @return Public status.
  */
 static int activate(redp2p_publication *pub, int resume_only) {
+    stop_watch(pub);
+    pub->watch_at = 0;
     uint64_t deadline = now_ms() + pub->target->timeout;
     int rc = redp2p_candidates_collect(pub->direct, &pub->registration);
     if (!rc) {
@@ -244,6 +259,78 @@ static int poll_pending(redp2p_publication *pub, redp2p_pending_batch *batch) {
     kc_pact_free(body);
     pub->poll_at = now_ms() + POLL_MS;
     return rc;
+}
+
+/**
+ * Obtain a fresh sealed ticket and start the WebSocket handshake.
+ * @return Public status.
+ */
+static int start_watch(redp2p_publication *pub) {
+    const uint8_t subscribe = 1;
+    void *body = NULL;
+    size_t size;
+    int rc = redp2p_index_command(pub->target, &pub->grant,
+        REDP2P_OP_PUNCH_POLL, "", &subscribe, 1, &body, &size);
+    if (!rc) {
+        char ticket[REDP2P_WS_TICKET] = {0};
+        if (size != sizeof(ticket) - 1) rc = KC_REDP2P_EPROTO;
+        else {
+            memcpy(ticket, body, size);
+            for (size_t i = 0; !rc && i < size; ++i)
+                if (!strchr("0123456789abcdef", ticket[i]) || !ticket[i])
+                    rc = KC_REDP2P_EPROTO;
+            if (!rc) rc = redp2p_watch_open(&pub->watch, pub->target, ticket,
+                pub->watch_wake, pub->watch_context);
+        }
+    }
+    kc_pact_free(body);
+    return rc;
+}
+
+/**
+ * Back off failed subscriptions without delaying existing peer traffic.
+ * @return Original index status, when there is a failure to report.
+ */
+static int retry_watch(redp2p_publication *pub, int status) {
+    stop_watch(pub);
+    unsigned step = pub->watch_failures;
+    if (step < 5) ++pub->watch_failures;
+    uint64_t delay = 500u << step;
+    uint8_t jitter = 0;
+    (void)redp2p_stun_random(&jitter, 1);
+    pub->watch_at = now_ms() + delay + jitter;
+    return status;
+}
+
+/**
+ * Service the notification socket and fetch the pending queue only on notice.
+ * @return Public status.
+ */
+static int service_watch(redp2p_publication *pub, redp2p_pending_batch *batch,
+    uint64_t now) {
+    if (!pub->watch) {
+        if (now < pub->watch_at) return KC_REDP2P_OK;
+        int rc = start_watch(pub);
+        if (rc) return retry_watch(pub, rc);
+        pub->watch_at = now_ms() + 20000u;
+        return KC_REDP2P_OK;
+    }
+    int rc = redp2p_watch_status(pub->watch);
+    if (rc == KC_REDP2P_NOT_FOUND)
+        return now < pub->watch_at ? KC_REDP2P_OK : retry_watch(pub, KC_REDP2P_ETIMEOUT);
+    if (rc) return retry_watch(pub, rc);
+    pub->watch_failures = 0;
+    if (now >= pub->watch_at) {
+        rc = redp2p_watch_ping(pub->watch);
+        if (rc) return retry_watch(pub, rc);
+        pub->watch_at = now_ms() + 20000u;
+    }
+    int notice = redp2p_watch_take(pub->watch);
+    if (!notice && !pub->watch_drain) return KC_REDP2P_OK;
+    rc = poll_pending(pub, batch);
+    if (rc) return retry_watch(pub, rc);
+    pub->watch_drain = batch->count == REDP2P_POLL_MAX;
+    return KC_REDP2P_OK;
 }
 
 /**
@@ -448,8 +535,9 @@ int redp2p_publication_service(redp2p_publication *pub,
         if (rc) return rc;
     }
     if (!redp2p_publication_ready(pub, now_ms())) return KC_REDP2P_OK;
-    if (now_ms() >= pub->poll_at) {
-        rc = poll_pending(pub, batch);
+    if (pub->watch_wake || now_ms() >= pub->poll_at) {
+        rc = pub->watch_wake ? service_watch(pub, batch, now_ms()) :
+            poll_pending(pub, batch);
         if (rc == KC_REDP2P_EAUTH) {
             pub->suspended = 1;
             rc = heartbeat(pub);
@@ -476,7 +564,12 @@ uint64_t redp2p_publication_deadline(const redp2p_publication *pub,
         if (pub->dirty) return now;
         at = redp2p_deadline_min(at, pub->expires_at);
         at = redp2p_deadline_min(at, pub->grant.stun_expires_at);
-        at = redp2p_deadline_min(at, pub->poll_at);
+        if (pub->watch_wake) {
+            if (pub->watch && (pub->watch_drain ||
+                redp2p_watch_pending(pub->watch) ||
+                redp2p_watch_status(pub->watch) < 0)) return now;
+            at = redp2p_deadline_min(at, pub->watch_at);
+        } else at = redp2p_deadline_min(at, pub->poll_at);
     }
     uint64_t stun = pub->suspended ? now : pub->grant.stun_renew_at;
     if (stun < pub->stun_retry_at) stun = pub->stun_retry_at;
@@ -495,6 +588,7 @@ int redp2p_publication_close(redp2p_publication *pub) {
     int rc = KC_REDP2P_OK;
     int first = !pub->closing;
     pub->closing = 1;
+    stop_watch(pub);
     pub->suspended = 1;
     redp2p_direct_revoke(pub->direct);
     pub->candidates = (redp2p_candidate_state){0};

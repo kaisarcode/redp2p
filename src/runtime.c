@@ -1449,6 +1449,17 @@ static void publication_service(runtime *r) {
     }
     r->index_error = 0;
     for (size_t i = 0; i < batch.count; ++i) {
+        int seen = 0;
+        lock(r);
+        for (size_t j = 0; j < r->capacity; ++j) {
+            kc_redp2p_client_t *open = bridge_links(r) ? r->links[j] : r->clients[j];
+            if (open && !strcmp(open->connection.id, batch.ids[i])) {
+                seen = 1;
+                break;
+            }
+        }
+        unlock(r);
+        if (seen) continue;
         kc_redp2p_client_t *c;
         if (bridge_links(r)) c = reserve_link(r);
         else {
@@ -1927,6 +1938,15 @@ static int recover_peer_authentication(runtime *r) {
 }
 
 /**
+ * Wake the publisher owner on a watch notice or disconnect.
+ * @return void.
+ */
+static void publisher_notice(void *context) {
+    runtime *r = context;
+    redp2p_wake_notify(r->wake);
+}
+
+/**
  * Initialize the publisher's shared socket, session table and publication.
  * @return Status.
  */
@@ -1962,7 +1982,11 @@ static int publisher_start(runtime *r) {
     if (!rc && !r->management.holder)
         rc = redp2p_role_guard_open(&r->management, r->directory,
             REDP2P_STORE_PUBLISHER, r->address);
-    if (!rc) rc = recover_peer_authentication(r);
+    if (!rc) {
+        r->publication.watch_wake = publisher_notice;
+        r->publication.watch_context = r;
+        rc = recover_peer_authentication(r);
+    }
     redp2p_owner_unlock(guard);
     return rc;
 }
