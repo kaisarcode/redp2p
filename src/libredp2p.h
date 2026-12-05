@@ -274,8 +274,9 @@ typedef struct {
  * registration challenges. Zero stun_pow_effort selects a positive default.
  * Proof of work uses HashWX without backend fallback.
  * Only listed trusted proxies may supply forwarded client addresses.
- * A NULL stun_bind_host uses the effective listen_host; zero stun_bind_port
- * uses the effective TCP listener port. A NULL stun_public_host uses the
+ * A NULL stun_bind_host uses 0.0.0.0 for IPv4 or the IPv6 listen host.
+ * Zero stun_bind_port uses the effective TCP listener port.
+ * A NULL stun_public_host uses the
  * public URL host; zero stun_public_port uses the bound UDP port.
  * stun_credential_ms bounds each temporary STUN credential's lifetime;
  * no credential outlives its grant. Zero selects the library default.

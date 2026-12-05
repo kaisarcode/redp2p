@@ -58,8 +58,7 @@ port.
 | `--cert FILE` | Native TLS server certificate. |
 | `--key FILE` | Matching private key, required with the certificate. |
 | `--proxy IP` | Trusted numeric proxy address; repeatable. |
-| `--stun-bind HOST:PORT` | Private UDP listener; defaults to the signaling bind host and actual TCP port. |
-| `--stun-public HOST:PORT` | Advertised UDP endpoint; defaults to the public URL host or listen host, and actual UDP port. |
+| `--stun HOST[:PORT]` | Advertised endpoint of the integrated STUN listener. The port defaults to 3478. |
 | `--pass PASS` | Global index authentication password for publishers; omitted means no global password. |
 | `--vip ID:PASS` | Named publication credential; repeatable, with unique IDs. |
 | `--reserved N` | Seats reserved from ordinary admission; zero selects the VIP count. |
@@ -70,13 +69,15 @@ port.
 | `--max-request N` | Maximum binary request size in bytes; default and maximum 65536. |
 | `--lease MS` | Publication lease; default 120000 milliseconds. |
 | `--pow N` | Registration HashWX effort; zero disables registration challenges. |
-| `--stun-pow N` | Mandatory STUN HashWX effort; minimum 2, default 64 when omitted. |
-| `--stun-lease MS` | STUN credential lifetime; 15000 to 600000, default 120000 milliseconds. |
 
-Numeric options accept unsigned decimal values. For STUN bind, port zero
-uses the actual TCP port; for the advertised endpoint, zero uses the
-actual UDP port. Use an explicit reachable hostname or address when
-binding a wildcard.
+Numeric options accept unsigned decimal values. The integrated STUN listener
+uses UDP port 3478 by default. `--stun` selects the address advertised to peers
+and uses the same UDP port locally. It accepts `HOST[:PORT]` or
+`stun://HOST[:PORT]`; enclose IPv6 addresses in brackets. This option does not
+delegate discovery to a third-party STUN server.
+
+Existing scripts may still use the legacy STUN options. Use either `--stun`
+or the legacy address options, not both.
 
 Without a certificate and key, the index listens on HTTP. External
 HTTPS requires an HTTPS public URL and explicitly trusted proxies.

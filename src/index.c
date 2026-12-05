@@ -1925,8 +1925,9 @@ static int stun_open(kc_redp2p_index_t *idx,
     kc_netl_endpoint_t local = {0};
     int rc = stun_host(idx, o);
     if (rc) return rc;
-    net.host = o->stun_bind_host ? o->stun_bind_host :
-        (o->listen_host ? o->listen_host : "127.0.0.1");
+    net.host = o->stun_bind_host;
+    if (!net.host) net.host = o->listen_host && strchr(o->listen_host, ':') ?
+        o->listen_host : "0.0.0.0";
     net.port = o->stun_bind_port ? o->stun_bind_port : idx->port;
     net.protocol = KC_NETL_UDP;
     net.udp_mode = KC_NETL_UDP_BIND;

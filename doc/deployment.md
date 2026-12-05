@@ -11,11 +11,11 @@ Choose a DNS name and signaling port for the index. Make its advertised
 STUN address and UDP port reachable from the peer networks. The HTTPS
 and STUN endpoints may have different hosts or ports.
 
-For native HTTPS, see [run an index](index.md). For independent UDP
-routing, configure the bind and advertised endpoint separately:
+For native HTTPS, see [run an index](index.md). Configure the address
+peers use for the integrated STUN listener:
 
 ```sh
-redp2p idx 0.0.0.0:9876 --url https://index.example.com:9876 --cert cert.pem --key key.pem --stun-bind 0.0.0.0:3478 --stun-public stun.example.com:3478
+redp2p idx 0.0.0.0:9876 --url https://index.example.com:9876 --cert cert.pem --key key.pem --stun stun.example.com:3478
 ```
 
 Here the host accepts TCP 9876 and UDP 3478. The peers use
@@ -23,7 +23,7 @@ Here the host accepts TCP 9876 and UDP 3478. The peers use
 `stun.example.com:3478` from the index.
 
 If the index is behind NAT, forward the corresponding public UDP port
-to its private listener. Set `--stun-public` to the endpoint peers
+to its private listener. Set `--stun` to the endpoint peers
 actually reach, not the private bind address.
 
 ## External HTTPS termination
@@ -32,7 +32,7 @@ A reverse proxy can terminate TLS on port 443 and forward HTTP to an
 index bound to loopback. The private UDP listener remains separate:
 
 ```sh
-redp2p idx 127.0.0.1:9876 --url https://index.example.com --proxy 127.0.0.1 --stun-bind 0.0.0.0:3478 --stun-public stun.example.com:3478
+redp2p idx 127.0.0.1:9876 --url https://index.example.com --proxy 127.0.0.1 --stun stun.example.com:3478
 ```
 
 Configure the proxy to serve the certificate for `index.example.com`.

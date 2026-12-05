@@ -392,18 +392,26 @@ static int numeric(const char *s, size_t maximum, size_t *out) {
  * Parse a positional host and port, including bracketed IPv6.
  * @return Nonzero for a valid endpoint.
  */
-static int endpoint(char *value, const char **out_host, uint16_t *out_port) {
+static int parse_endpoint(char *value, const char **out_host, uint16_t *out_port,
+    uint16_t default_port) {
     char *host = value, *separator;
-    size_t port;
+    size_t port = default_port;
     if (*host == '[') {
         ++host;
         separator = strchr(host, ']');
-        if (!separator || separator[1] != ':' ||
-            !numeric(separator + 2, UINT16_MAX, &port)) return 0;
+        if (!separator) return 0;
+        if (separator[1]) {
+            if (separator[1] != ':' ||
+                !numeric(separator + 2, UINT16_MAX, &port)) return 0;
+        } else if (!default_port) return 0;
     } else {
         separator = strchr(host, ':');
-        if (!separator || !numeric(separator + 1, UINT16_MAX, &port))
-            return 0;
+        if (separator) {
+            if (!numeric(separator + 1, UINT16_MAX, &port)) return 0;
+        } else {
+            if (!default_port) return 0;
+            separator = host + strlen(host);
+        }
     }
     if (separator == host) return 0;
     for (const char *p = host; p < separator; ++p)
@@ -413,6 +421,14 @@ static int endpoint(char *value, const char **out_host, uint16_t *out_port) {
     *out_host = host;
     *out_port = (uint16_t)port;
     return 1;
+}
+
+/**
+ * Parse a listener endpoint with a required explicit port.
+ * @return Nonzero for a valid endpoint.
+ */
+static int endpoint(char *value, const char **out_host, uint16_t *out_port) {
+    return parse_endpoint(value, out_host, out_port, 0);
 }
 
 /**
@@ -479,17 +495,14 @@ static void idx_help(void) {
     puts("  --max-request <n>         Maximum request size in bytes");
     puts("  --lease <ms>              Publication lease in milliseconds");
     puts("  --pow <n>                 Registration HashWX effort (0 disables it)");
-    puts("  --stun-bind <endpoint>    Private UDP bind host and port");
-    puts("  --stun-public <endpoint>  Advertised UDP host and port");
-    puts("  --stun-pow <n>            STUN HashWX effort (minimum 2)");
-    puts("  --stun-lease <ms>         STUN credential lifetime in milliseconds");
+    puts("  --stun <host>[:<port>]    Advertised integrated STUN endpoint");
     puts("  -l, --list                List local indexes or retained identities");
     puts("  -c, --close               Stop an index without deleting state");
     puts("  -d, --delete              Delete an index or its selected identity");
     puts("  -h, --help                Show this help");
     puts("\nOmit the endpoint for loopback with an ephemeral port.");
     puts("Use [::1]:9876 for IPv6.");
-    puts("STUN defaults to the signaling host and port, with positive PoW.");
+    puts("Integrated STUN uses UDP port 3478 unless specified.");
 }
 
 /**
@@ -512,6 +525,7 @@ static int run_index(int argc, char **argv) {
     options.vips = vips;
     options.trusted_proxies = proxies;
     options.error = runtime_error;
+    int stun = 0, legacy_stun_address = 0;
     int first = 2;
     if (first < argc && argv[first][0] != '-') {
         if (!endpoint(argv[first], &options.listen_host,
@@ -534,12 +548,22 @@ static int run_index(int argc, char **argv) {
         else if (!strcmp(name, "--pass")) options.password = value;
         else if (!strcmp(name, "--cert")) cert = value;
         else if (!strcmp(name, "--key")) key = value;
-        else if (!strcmp(name, "--stun-bind")) {
-            if (!endpoint(value, &options.stun_bind_host,
+        else if (!strcmp(name, "--stun")) {
+            if (stun || legacy_stun_address) goto done;
+            if (!strncmp(value, "stun://", 7)) value += 7;
+            if (!parse_endpoint(value, &options.stun_public_host,
+                &options.stun_public_port, 3478) ||
+                !options.stun_public_port) goto done;
+            options.stun_bind_port = options.stun_public_port;
+            stun = 1;
+        } else if (!strcmp(name, "--stun-bind")) {
+            if (stun || !endpoint(value, &options.stun_bind_host,
                 &options.stun_bind_port)) goto done;
+            legacy_stun_address = 1;
         } else if (!strcmp(name, "--stun-public")) {
-            if (!endpoint(value, &options.stun_public_host,
+            if (stun || !endpoint(value, &options.stun_public_host,
                 &options.stun_public_port)) goto done;
+            legacy_stun_address = 1;
         } else if (!strcmp(name, "--proxy"))
             proxies[options.trusted_proxy_count++] = value;
         else if (!strcmp(name, "--vip")) {
@@ -565,6 +589,7 @@ static int run_index(int argc, char **argv) {
             options.stun_credential_ms = (unsigned)n;
         else goto done;
     }
+    if (!stun && !legacy_stun_address) options.stun_bind_port = 3478;
     if (!!cert != !!key) goto done;
     result = 1;
     if (cert) {
