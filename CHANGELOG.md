@@ -1,5 +1,18 @@
 # Changelog
 
+## Version 0.6.0
+
+REDP2P simplifies configuration of the integrated STUN listener.
+
+- Use `--stun HOST[:PORT]` to set the address advertised to peers and
+    select the local UDP port. The default UDP port is 3478.
+- Listen on all IPv4 interfaces by default for STUN. The index TCP
+    listener is unchanged.
+- Keep accepting the legacy STUN options for existing deployments.
+    `--stun` configures the integrated listener, not an external server.
+- Keep the existing `--url` and `--proxy` options when HTTPS terminates
+    at a reverse proxy.
+
 ## Version 0.5.1
 
 REDP2P updates its ten pinned KCLib dependencies to newer patch releases.
